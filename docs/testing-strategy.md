@@ -424,8 +424,14 @@ converted to safetensors and fetched through the manifest (§3.4; owner decision
   check (#85) and with `cargo test --release -p polypous -p polypous-cli -- --ignored mnist`, after
   `python tools/reference/fetch_fixtures.py mnist-train mnist-test`. The reference comparison takes 10 steps and may run in CI once the data is
   available there. GPU runs (CUDA, Vulkan) are part of the exit check: on a GPU the accuracy criterion
-  applies, and the reference losses are reported but, for CUDA's f32 `matmul` on TF32 (#64), not
-  required to meet the tolerance (owner decision 1 for M2).
+  applies (`polyp train` runs), and `mnist_reference_losses_on_gpus` runs the reference comparison
+  on every available GPU device (#120), training and the exported model's inference on that device,
+  with one `SUMMARY mnist_reference <device>:` line per device. **On Vulkan (and Metal) the
+  reference losses must meet `rtol = 1e-3`, as on the CPU; on CUDA they are reported only and must
+  be finite**, because CUDA's f32 `matmul` runs on TF32 (#64; owner decisions of M2 and of
+  2026-11-28). It is compiled only with a GPU feature:
+  `cargo test --release -p polypous --features polypous/cuda,polypous/vulkan --test mnist -- --ignored mnist_reference_losses_on_gpus`
+  (software rasterizers only with `POLYPOUS_TEST_SOFTWARE_VULKAN=1`).
 
 ### 3.9 Initial-value fixtures (schema version 1)
 
