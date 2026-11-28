@@ -94,6 +94,13 @@ mnist-train mnist-test`:
 cargo test --release -p polypous -p polypous-cli -- --ignored mnist
 ```
 
+The reference losses on every GPU device (Vulkan within `rtol = 1e-3`, CUDA reported only;
+testing-strategy.md §3.8) need a GPU feature, which the command above doesn't set:
+
+```bash
+cargo test --release -p polypous --features polypous/cuda,polypous/vulkan --test mnist -- --ignored mnist_reference_losses_on_gpus
+```
+
 Each crate gates its GPU tests on its **own** backend features. They are forwarded down the
 dependency chain, `polypous-cli` → `polypous` → `polypous-runtime` → `polypous-backend`, so naming
 the CLI's features enables them in all four crates, and in a workspace build cargo compiles every
