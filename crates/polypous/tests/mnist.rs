@@ -148,12 +148,6 @@ struct Loss {
     expected: f64,
 }
 
-impl Loss {
-    fn relative_error(&self) -> f64 {
-        (self.actual - self.expected).abs() / self.expected.abs()
-    }
-}
-
 /// The reference's tolerance (`rtol`).
 fn reference_rtol() -> f64 {
     fixture_json(MANIFEST_DIR, "reference.json")["tolerance"]["rtol"]
@@ -193,7 +187,12 @@ fn reference_losses(
     let config = TrainingConfig::from_json(&config.to_string()).unwrap();
     let weights = fixture_dir(MANIFEST_DIR).join("reference.safetensors");
     let trainer = engine
-        .trainer(&graph, config, options(Some(weights)), &CancellationToken::new())
+        .trainer(
+            &graph,
+            config,
+            options(Some(weights)),
+            &CancellationToken::new(),
+        )
         .map_err(|e| failed("trainer", e))?;
     assert_eq!(trainer.info().device, device, "the trainer's device");
 
@@ -222,7 +221,10 @@ fn reference_losses(
         });
     }
 
-    let dir = dir(&format!("reference-{}", device.to_string().replace(':', "-")));
+    let dir = dir(&format!(
+        "reference-{}",
+        device.to_string().replace(':', "-")
+    ));
     let (graph_path, weights_path) = (dir.join("graph.json"), dir.join("weights.safetensors"));
     trainer
         .export(&graph_path, &weights_path)
@@ -275,8 +277,8 @@ fn mnist_reference_losses_match_pytorch() {
     let cache = require_cache(MANIFEST_DIR);
     let rtol = reference_rtol();
     let started = Instant::now();
-    let losses = reference_losses(&cpu_engine(), DeviceId::Cpu, &cache)
-        .unwrap_or_else(|e| panic!("{e}"));
+    let losses =
+        reference_losses(&cpu_engine(), DeviceId::Cpu, &cache).unwrap_or_else(|e| panic!("{e}"));
     let mut worst = 0.0f64;
     for loss in &losses {
         worst = worst.max(assert_close(&loss.what, loss.actual, loss.expected, rtol));
@@ -340,7 +342,7 @@ fn mnist_reference_losses_on_gpus() {
         let mut worst = 0.0f64;
         let mut parts = Vec::new();
         for loss in &losses {
-            let rel = loss.relative_error();
+            let rel = (loss.actual - loss.expected).abs() / loss.expected.abs();
             worst = worst.max(rel);
             parts.push(format!("{} {:.9} ({rel:.2e})", loss.what, loss.actual));
             if !loss.actual.is_finite() {
