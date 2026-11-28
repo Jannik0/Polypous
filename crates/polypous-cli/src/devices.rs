@@ -141,7 +141,7 @@ mod tests {
         };
         let available = r#"{"state":"available","isolated":false}"#;
         let json = format!(
-            "[{},{},{},{}]",
+            "[{},{},{},{},{}]",
             device(
                 r#"{"backend":"cuda","index":0}"#,
                 "cuda",
@@ -175,6 +175,18 @@ mod tests {
                 "1",
                 false
             ),
+            // Debian 13 lists lavapipe; discovery skips it by default (never probed).
+            device(
+                r#"{"backend":"vulkan","adapter":"cpu","index":0}"#,
+                "vulkan",
+                "vulkan:cpu:0",
+                "cpu",
+                "null",
+                true,
+                r#"{"state":"unavailable","reason":{"code":"software_rasterizer_skipped"},"isolated":false}"#,
+                "null",
+                false
+            ),
             device(
                 r#"{"backend":"cpu"}"#,
                 "cpu",
@@ -198,6 +210,7 @@ mod tests {
 *  0    cuda     NVIDIA GeForce RTX 3060 Laptop GPU    discrete    6.00 GiB   no       available, not isolated
    0    vulkan   NVIDIA GeForce RTX 3060 Laptop GPU    discrete    6.00 GiB   no       available, not isolated
    1    vulkan   Intel(R) Iris(R) Xe Graphics          integrated  512 MiB    yes      unavailable: crashed during probe
+   -    vulkan   vulkan:cpu:0                          cpu         -          yes      unavailable: software rasterizer skipped (set software_rasterizers to probe it)
    -    cpu      12th Gen Intel(R) Core(TM) i7-12800H  cpu         -          yes      available, not isolated
 
 * primary GPU: NVIDIA GeForce RTX 3060 Laptop GPU (cuda:0)
@@ -207,7 +220,7 @@ mod tests {
 
     #[test]
     fn cpu_only_table() {
-        let devices: Vec<DeviceInfo> = reference_machine().into_iter().skip(3).collect();
+        let devices: Vec<DeviceInfo> = reference_machine().into_iter().skip(4).collect();
         let table = render_table(&devices);
         let expected =
             "   GPU  BACKEND  NAME                                  KIND  DEDICATED  UNIFIED  STATUS
