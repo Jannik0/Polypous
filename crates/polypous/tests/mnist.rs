@@ -1,10 +1,12 @@
-//! The MNIST training test through the facade, on the CPU (testing-strategy.md §3.8, roadmap M2
-//! exit, issue #84). The CLI side is `crates/polypous-cli/tests/train_mnist.rs`.
+//! The MNIST training test through the facade (testing-strategy.md §3.8, roadmap M2 exit, issue
+//! #84). The CLI side is `crates/polypous-cli/tests/train_mnist.rs`.
 //!
 //! - **Reference:** the reference graph (every dropout at `p = 0`) and config, from the generator's
 //!   initial weights: the first 10 training losses and the inference-mode loss of the first 64
 //!   test images after step 10, against PyTorch in f64 (`fixtures/small/mnist/reference.json`),
-//!   within `rtol = 1e-3`.
+//!   within `rtol = 1e-3`, on the CPU. With a GPU feature, `mnist_reference_losses_on_gpus` runs
+//!   the same comparison on every available GPU device (#120): Vulkan and Metal within the same
+//!   `rtol`, CUDA reported only (TF32, #64).
 //! - **Accuracy and resume:** `train.json` reaches `val.accuracy ≥ 0.98` within 5 epochs; a second
 //!   run cancelled in the middle of an epoch and continued with `Engine::resume_trainer` ends with
 //!   the same params, optimizer state (the final checkpoint's bytes), history and best checkpoint
@@ -12,7 +14,9 @@
 //!
 //! These tests need the converted MNIST data in `fixtures/cache/` (`fetch_fixtures.py`) and take
 //! minutes, so they are `#[ignore = "mnist"]`: CI doesn't run them; the M2 exit check (#85) does,
-//! with `cargo test --release -p polypous -p polypous-cli -- --ignored mnist`. Without the data
+//! with `cargo test --release -p polypous -p polypous-cli -- --ignored mnist` (the GPU variant:
+//! `cargo test --release -p polypous --features polypous/cuda,polypous/vulkan --test mnist --
+//! --ignored mnist_reference_losses_on_gpus`). Without the data
 //! they fail at once with a message that says how to get it. Only the check of that message runs
 //! in CI.
 
@@ -27,10 +31,12 @@ use std::time::Instant;
 
 use mnist::*;
 use polypous::training::StopReason;
+#[cfg(any(feature = "vulkan", feature = "cuda", feature = "metal"))]
+use polypous::{BackendKind, EngineConfig};
 use polypous::{
-    CancellationToken, DeviceId, Dtype, Graph, GraphLoadOptions, NamedTensor, ResumeOptions,
-    TensorData, Trainer, TrainerOptions, TrainingConfig, TrainingEvent, TrainingOutcome,
-    tensor_file,
+    CancellationToken, DeviceId, Dtype, Engine, Graph, GraphLoadOptions, NamedTensor,
+    ResumeOptions, TensorData, Trainer, TrainerOptions, TrainingConfig, TrainingEvent,
+    TrainingOutcome, tensor_file,
 };
 use serde_json::Value;
 
@@ -135,17 +141,41 @@ fn a_missing_mnist_cache_is_a_clear_error() {
 
 // ---- reference ----
 
-/// The first 10 training losses and the inference-mode loss after them, against PyTorch in f64.
-/// Each loss comes from the `step` event of its own `run` call: the first step of a run is never
-/// throttled (training.md §4.2), so the test cancels after it and calls `run` again (§4.3: the
-/// same results as an uninterrupted run). The inference loss runs the exported model
+/// One loss of the reference comparison.
+struct Loss {
+    what: String,
+    actual: f64,
+    expected: f64,
+}
+
+impl Loss {
+    fn relative_error(&self) -> f64 {
+        (self.actual - self.expected).abs() / self.expected.abs()
+    }
+}
+
+/// The reference's tolerance (`rtol`).
+fn reference_rtol() -> f64 {
+    fixture_json(MANIFEST_DIR, "reference.json")["tolerance"]["rtol"]
+        .as_f64()
+        .unwrap()
+}
+
+/// The first 10 training losses and the inference-mode loss after them on `device`, with the
+/// PyTorch f64 values they are compared with. Training and the exported model's inference both
+/// run on `device` (checked with `Trainer::info().device` and `Model::info().device`). Each
+/// training loss comes from the `step` event of its own `run` call: the first step of a run is
+/// never throttled (training.md §4.2), so the test cancels after it and calls `run` again (§4.3:
+/// the same results as an uninterrupted run). The inference loss runs the exported model
 /// (`Engine::load_graph`, training.md §5.5) on the first 64 test images, cross-entropy in f64.
-#[test]
-#[ignore = "mnist"]
-fn mnist_reference_losses_match_pytorch() {
-    let cache = require_cache(MANIFEST_DIR);
+/// An error of the facade is `Err` with the device named, so a GPU run can go on with the next
+/// device.
+fn reference_losses(
+    engine: &Engine,
+    device: DeviceId,
+    cache: &MnistCache,
+) -> Result<Vec<Loss>, String> {
     let expected = fixture_json(MANIFEST_DIR, "reference.json");
-    let rtol = expected["tolerance"]["rtol"].as_f64().unwrap();
     let steps = expected["steps"].as_u64().unwrap();
     let want: Vec<f64> = expected["losses"]
         .as_array()
@@ -154,12 +184,20 @@ fn mnist_reference_losses_match_pytorch() {
         .map(|v| v.as_f64().unwrap())
         .collect();
     assert_eq!(want.len() as u64, steps);
+    let failed = |step: &str, e: polypous::Error| format!("{device}: {step}: {e:?}");
 
-    let started = Instant::now();
-    let config = fixture_json(MANIFEST_DIR, "reference_train.json");
+    let mut config = fixture_json(MANIFEST_DIR, "reference_train.json");
+    config["device"] = Value::String(device.to_string());
+    let graph = Graph::from_file(fixture_dir(MANIFEST_DIR).join("reference_cnn.graph.json"))
+        .map_err(|e| failed("graph", e))?;
+    let config = TrainingConfig::from_json(&config.to_string()).unwrap();
     let weights = fixture_dir(MANIFEST_DIR).join("reference.safetensors");
-    let trainer = trainer("reference_cnn.graph.json", &config, Some(weights));
-    let mut worst = 0.0f64;
+    let trainer = engine
+        .trainer(&graph, config, options(Some(weights)), &CancellationToken::new())
+        .map_err(|e| failed("trainer", e))?;
+    assert_eq!(trainer.info().device, device, "the trainer's device");
+
+    let mut losses = Vec::new();
     for k in 0..steps {
         let cancel = CancellationToken::new();
         let mut loss = None;
@@ -171,33 +209,35 @@ fn mnist_reference_losses_match_pytorch() {
                     cancel.cancel();
                 }
             })
-            .unwrap_or_else(|e| panic!("{e:?}"));
+            .map_err(|e| failed(&format!("step {k}"), e))?;
         assert_eq!(
             (outcome.stop_reason, outcome.step),
             (StopReason::Cancelled, k + 1)
         );
-        let loss = loss.unwrap_or_else(|| panic!("no step event in run {k}"));
-        worst = worst.max(assert_close(
-            &format!("loss of step {k}"),
-            loss,
-            want[usize::try_from(k).unwrap()],
-            rtol,
-        ));
+        let loss = loss.unwrap_or_else(|| panic!("{device}: no step event in run {k}"));
+        losses.push(Loss {
+            what: format!("loss of step {k}"),
+            actual: loss,
+            expected: want[usize::try_from(k).unwrap()],
+        });
     }
 
-    let dir = dir("reference");
+    let dir = dir(&format!("reference-{}", device.to_string().replace(':', "-")));
     let (graph_path, weights_path) = (dir.join("graph.json"), dir.join("weights.safetensors"));
-    trainer.export(&graph_path, &weights_path).unwrap();
+    trainer
+        .export(&graph_path, &weights_path)
+        .map_err(|e| failed("export", e))?;
     let mut load = GraphLoadOptions::default();
     load.weights = Some(weights_path);
-    load.device = Some(DeviceId::Cpu);
-    let model = cpu_engine()
+    load.device = Some(device);
+    let model = engine
         .load_graph(
             &Graph::from_file(&graph_path).unwrap(),
             load,
             &CancellationToken::new(),
         )
-        .unwrap();
+        .map_err(|e| failed("load", e))?;
+    assert_eq!(model.info().device, device, "the exported model's device");
     let first = usize::try_from(expected["inference"]["first"].as_u64().unwrap()).unwrap();
     let test = tensor_file::read(&cache.test).unwrap();
     let field = |name: &str| &test.iter().find(|t| t.name == name).unwrap().tensor;
@@ -216,20 +256,118 @@ fn mnist_reference_losses_match_pytorch() {
             vec![],
             &CancellationToken::new(),
         )
-        .unwrap()
+        .map_err(|e| failed("inference", e))?
         .outputs;
     let logits = &outputs.iter().find(|t| t.name == "logits").unwrap().tensor;
     assert_eq!(logits.shape, vec![first as u64, 10]);
-    let inference = cross_entropy(&f32s(logits), labels, 10);
-    worst = worst.max(assert_close(
-        "inference loss after step 10",
-        inference,
-        expected["inference"]["loss"].as_f64().unwrap(),
-        rtol,
-    ));
+    losses.push(Loss {
+        what: "inference loss after step 10".to_string(),
+        actual: cross_entropy(&f32s(logits), labels, 10),
+        expected: expected["inference"]["loss"].as_f64().unwrap(),
+    });
+    Ok(losses)
+}
+
+/// The reference comparison on the CPU, within `rtol = 1e-3` (testing-strategy.md §3.8).
+#[test]
+#[ignore = "mnist"]
+fn mnist_reference_losses_match_pytorch() {
+    let cache = require_cache(MANIFEST_DIR);
+    let rtol = reference_rtol();
+    let started = Instant::now();
+    let losses = reference_losses(&cpu_engine(), DeviceId::Cpu, &cache)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut worst = 0.0f64;
+    for loss in &losses {
+        worst = worst.max(assert_close(&loss.what, loss.actual, loss.expected, rtol));
+    }
     eprintln!(
         "polypous (CPU) vs PyTorch f64: worst relative error {worst:.2e} (rtol {rtol}); {:.1} s",
         started.elapsed().as_secs_f64()
+    );
+}
+
+/// The reference comparison on every available GPU device (testing-strategy.md §3.8, issue
+/// #120). Devices as in the facade's other GPU tests: every available non-CPU device of a probed
+/// engine, software rasterizers only with `POLYPOUS_TEST_SOFTWARE_VULKAN=1`. Per device it prints
+/// one `SUMMARY mnist_reference <device>:` line with every loss, its relative error and the worst.
+/// Vulkan and Metal devices must meet the reference's `rtol` (owner decision, 2026-11-28); on CUDA
+/// the losses are reported only and must be finite (TF32, #64). The test runs every device and
+/// then fails with every miss listed.
+///
+/// ```text
+/// cargo test --release -p polypous --features polypous/cuda,polypous/vulkan --test mnist -- --ignored mnist_reference_losses_on_gpus
+/// ```
+#[cfg(any(feature = "vulkan", feature = "cuda", feature = "metal"))]
+#[test]
+#[ignore = "mnist"]
+fn mnist_reference_losses_on_gpus() {
+    let cache = require_cache(MANIFEST_DIR);
+    let rtol = reference_rtol();
+    let dir = dir("reference-gpu");
+    let mut config = EngineConfig::default();
+    config.software_rasterizers =
+        std::env::var("POLYPOUS_TEST_SOFTWARE_VULKAN").is_ok_and(|v| v == "1");
+    config.probe_cache_dir = Some(dir.join("probe-cache"));
+    let engine = Engine::new(config).unwrap();
+    let devices: Vec<DeviceId> = engine
+        .devices()
+        .into_iter()
+        .filter(|d| d.backend != BackendKind::Cpu)
+        .filter(|d| {
+            let available = d.status.is_available();
+            if !available {
+                eprintln!("SKIP device {}: {:?}", d.id, d.status);
+            }
+            available
+        })
+        .map(|d| d.id)
+        .collect();
+    assert!(!devices.is_empty(), "no available GPU device");
+
+    let mut misses = Vec::new();
+    for device in devices {
+        let started = Instant::now();
+        let enforced = device.backend() != BackendKind::Cuda;
+        let losses = match reference_losses(&engine, device, &cache) {
+            Ok(losses) => losses,
+            Err(error) => {
+                eprintln!("SUMMARY mnist_reference {device}: failed: {error}");
+                misses.push(error);
+                continue;
+            }
+        };
+        let mut worst = 0.0f64;
+        let mut parts = Vec::new();
+        for loss in &losses {
+            let rel = loss.relative_error();
+            worst = worst.max(rel);
+            parts.push(format!("{} {:.9} ({rel:.2e})", loss.what, loss.actual));
+            if !loss.actual.is_finite() {
+                misses.push(format!("{device}: {} is {}", loss.what, loss.actual));
+            } else if enforced && rel > rtol {
+                misses.push(format!(
+                    "{device}: {}: {} vs the reference {}: relative error {rel:.3e} > rtol {rtol}",
+                    loss.what, loss.actual, loss.expected
+                ));
+            }
+        }
+        let rule = if enforced {
+            format!("must meet rtol {rtol}")
+        } else {
+            "reported only (TF32, #64)".to_string()
+        };
+        eprintln!(
+            "SUMMARY mnist_reference {device}: worst relative error {worst:.2e}, {rule}; {}; {:.1} s",
+            parts.join(", "),
+            started.elapsed().as_secs_f64()
+        );
+    }
+    assert!(
+        misses.is_empty(),
+        "{} miss(es):\n{}",
+        misses.len(),
+        misses.join("\n")
     );
 }
 
