@@ -388,6 +388,8 @@ impl DeviceStatus {
 }
 
 impl fmt::Display for DeviceStatus {
+    /// The text of placement.md §1. A skipped software rasterizer was never probed, so its text
+    /// has no isolation note.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let isolation = |isolated: bool| if isolated { "" } else { ", not isolated" };
         match self {
@@ -395,6 +397,14 @@ impl fmt::Display for DeviceStatus {
             DeviceStatus::Available { isolated } => {
                 write!(f, "available{}", isolation(*isolated))
             }
+            DeviceStatus::Unavailable {
+                reason: UnavailableReason::SoftwareRasterizerSkipped,
+                ..
+            } => write!(
+                f,
+                "unavailable: {}",
+                UnavailableReason::SoftwareRasterizerSkipped
+            ),
             DeviceStatus::Unavailable { reason, isolated } => {
                 write!(f, "unavailable: {reason}{}", isolation(*isolated))
             }
@@ -514,9 +524,15 @@ mod tests {
         assert_eq!(serde_json::from_str::<DeviceStatus>(&json).unwrap(), status);
         assert_eq!(
             status.to_string(),
-            "unavailable: software rasterizer skipped (set software_rasterizers to probe it), \
-             not isolated"
+            "unavailable: software rasterizer skipped (set software_rasterizers to probe it)"
         );
+        // Never probed, so no isolation note, whatever `isolated` says (#121).
+        let isolated = DeviceStatus::Unavailable {
+            reason: UnavailableReason::SoftwareRasterizerSkipped,
+            isolated: true,
+        };
+        assert_eq!(isolated.to_string(), status.to_string());
+        assert_eq!(DeviceStatus::NotProbed.to_string(), "not probed");
         assert!(!status.is_available());
     }
 

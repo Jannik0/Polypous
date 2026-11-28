@@ -22,6 +22,24 @@ const FINGERPRINT: &str = "POLYPOUS_TEST_FINGERPRINT";
 /// Fake devices of the reference machine (no driver is loaded).
 const FAKES: &str = "fake_devices=cuda:0,vulkan:discrete_gpu:0,vulkan:integrated_gpu:0,cpu";
 
+/// The working directory of every `polyp` these tests start: a temporary directory, not the
+/// crate directory cargo runs tests in. The fault injection aborts `polyp` and its prober on
+/// purpose (`crash`, `crash_enumeration`), and with core dumps on (`ulimit -c unlimited`,
+/// `core_pattern` `core`) the dumps land in the working directory of the crashing process; the
+/// prober inherits `polyp`'s (#121). Every path these tests pass is absolute.
+fn work_dir() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prober-work");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// `polyp`, started in [`work_dir`].
+fn polyp() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_polyp"));
+    command.current_dir(work_dir());
+    command
+}
+
 fn cache_dir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("prober-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -31,7 +49,7 @@ fn cache_dir(name: &str) -> PathBuf {
 /// Runs `polyp devices --json --report` with the given cache directory, faults, fingerprint and
 /// extra arguments.
 fn devices(dir: &Path, faults: &str, fingerprint: &str, extra: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_polyp"));
+    let mut command = polyp();
     command
         .args(["devices", "--json", "--report", "--probe-cache-dir"])
         .arg(dir)
@@ -85,6 +103,42 @@ fn unavailable(code: &str, isolated: bool) -> Value {
 
 fn warnings(report: &Value) -> String {
     report["warnings"].to_string()
+}
+
+/// `polyp` runs in [`work_dir`], not in the crate directory: a relative probe cache directory is
+/// created there (#121). The prober inherits `polyp`'s working directory, so its crash dumps land
+/// there too.
+#[test]
+fn polyp_runs_in_the_work_directory_not_the_crate_directory() {
+    let name = "relative-probe-cache";
+    let in_work = work_dir().join(name);
+    let in_crate = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+    let _ = std::fs::remove_dir_all(&in_work);
+    assert!(
+        !in_crate.exists(),
+        "{} exists before the test",
+        in_crate.display()
+    );
+    let output = polyp()
+        .args(["devices", "--json", "--probe-cache-dir", name])
+        .env_remove("RUST_LOG")
+        .env(FAULTS, "fake_devices=cpu")
+        .env(FINGERPRINT, "fp-a")
+        .output()
+        .expect("polyp runs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(in_work.is_dir(), "no cache in {}", in_work.display());
+    assert!(!in_crate.exists(), "polyp ran in the crate directory");
+    assert_ne!(
+        work_dir().canonicalize().unwrap(),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .unwrap()
+    );
 }
 
 #[test]
@@ -289,7 +343,7 @@ fn journal_leftover_marks_the_device_in_the_fallback() {
     assert_eq!(journals, 0);
 
     // The table says that probing was not isolated.
-    let table = Command::new(env!("CARGO_BIN_EXE_polyp"))
+    let table = polyp()
         .args(["devices", "--isolation", "in_process", "--probe-cache-dir"])
         .arg(&dir)
         .env(FAULTS, &faults)
@@ -330,7 +384,7 @@ fn prober_that_cannot_start_falls_back_or_fails() {
 fn supervised_prober_exits_when_its_stdin_closes() {
     // A prober hanging on a device, whose parent is gone (stdin at end of file at once).
     let started = Instant::now();
-    let status = Command::new(env!("CARGO_BIN_EXE_polyp"))
+    let status = polyp()
         .args(["--polypous-prober", "--request", "{}"])
         .env(FAULTS, "fake_devices=cpu;hang=cpu")
         .stdin(Stdio::null())
@@ -344,7 +398,7 @@ fn supervised_prober_exits_when_its_stdin_closes() {
 
 #[test]
 fn probe_json_writes_the_protocol() {
-    let output = Command::new(env!("CARGO_BIN_EXE_polyp"))
+    let output = polyp()
         .args(["probe", "--json"])
         .env(FAULTS, "fake_devices=vulkan:cpu:0,cpu")
         .output()
@@ -387,7 +441,7 @@ fn probe_json_writes_the_protocol() {
     );
     assert_eq!(probed[1]["device"]["status"], available(true));
 
-    let bad = Command::new(env!("CARGO_BIN_EXE_polyp"))
+    let bad = polyp()
         .args(["probe", "--json", "--request", r#"{"protocol":42}"#])
         .output()
         .unwrap();

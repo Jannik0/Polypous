@@ -345,7 +345,8 @@ impl DeviceStatus {
 
 impl fmt::Display for DeviceStatus {
     /// `available`, `available, not isolated`, `unavailable: probe failed: …, not isolated`,
-    /// `not probed` (the wording of placement.md §1).
+    /// `not probed` (the wording of placement.md §1). A skipped software rasterizer was never
+    /// probed, so its text has no isolation note: `unavailable: software rasterizer skipped (…)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let isolation = |isolated: bool| if isolated { "" } else { ", not isolated" };
         match self {
@@ -353,6 +354,14 @@ impl fmt::Display for DeviceStatus {
             DeviceStatus::Available { isolated } => {
                 write!(f, "available{}", isolation(*isolated))
             }
+            DeviceStatus::Unavailable {
+                reason: UnavailableReason::SoftwareRasterizerSkipped,
+                ..
+            } => write!(
+                f,
+                "unavailable: {}",
+                UnavailableReason::SoftwareRasterizerSkipped
+            ),
             DeviceStatus::Unavailable { reason, isolated } => {
                 write!(f, "unavailable: {reason}{}", isolation(*isolated))
             }
@@ -1101,6 +1110,34 @@ pub(crate) mod tests {
         let parsed: Vec<DeviceInfo> = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.len(), 2);
         assert!(parsed[0].primary);
+    }
+
+    /// A skipped software rasterizer was never probed: its text has no isolation note (#121), its
+    /// JSON keeps `isolated: false` (placement.md §1).
+    #[test]
+    fn skipped_status_text_has_no_isolation_note() {
+        let status = device_status(backend::DeviceStatus::Unavailable {
+            reason: backend::UnavailableReason::SoftwareRasterizerSkipped,
+            isolated: false,
+        });
+        assert_eq!(
+            status.to_string(),
+            "unavailable: software rasterizer skipped (set software_rasterizers to probe it)"
+        );
+        assert_eq!(
+            serde_json::to_string(&status).unwrap(),
+            r#"{"state":"unavailable","reason":{"code":"software_rasterizer_skipped"},"isolated":false}"#
+        );
+        assert_eq!(DeviceStatus::NotProbed.to_string(), "not probed");
+        // Other reasons keep the note.
+        let failed = device_status(backend::DeviceStatus::Unavailable {
+            reason: backend::UnavailableReason::ProbeTimedOut,
+            isolated: false,
+        });
+        assert_eq!(
+            failed.to_string(),
+            "unavailable: probe timed out, not isolated"
+        );
     }
 
     #[test]

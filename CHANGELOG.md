@@ -457,6 +457,13 @@ All notable changes to Polypous are documented here. The format follows
   instead of `PROCESSOR_IDENTIFIER` (new Windows-only dependency `windows-registry`, MIT OR Apache-2.0).
 
 ### Fixed
+- `polyp devices` no longer prints "not isolated" for a skipped software rasterizer (#121): it was
+  never probed, so isolation says nothing about it. The text is now `unavailable: software
+  rasterizer skipped (set software_rasterizers to probe it)`; the JSON is unchanged
+  (`"isolated": false`). The same holds for `DeviceStatus`'s `Display` in `polypous` and
+  `polypous-backend`.
+- The prober tests no longer leave core dumps in `crates/polypous-cli/` (#121): the `polyp`
+  processes they crash on purpose run in a temporary working directory.
 - No more SIGSEGV on Debian 13 when a Vulkan device is first used while another computes (#118,
   register M2-13): the first open of a Vulkan device creates a temporary Vulkan instance inside
   CubeCL, and Debian's Vulkan loader unloads drivers for it without a lock that another thread's

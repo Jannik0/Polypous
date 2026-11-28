@@ -110,6 +110,12 @@ skips the CLI's GPU test, and `--features polypous-backend/vulkan` runs only the
 the per-device `SUMMARY` lines. For Vulkan on lavapipe only (as in CI and the cloud sessions), use
 `--features polypous-cli/vulkan` with the variables in the [Debian notes](#debian-notes).
 
+**Finding `SUMMARY` and `SKIP` lines in a log:** search by substring (`grep -o 'SUMMARY .*'`,
+`Select-String 'SUMMARY '`), not by line start (`^SUMMARY`). With `--nocapture`, libtest writes
+`test … ok` to stdout and the tests write their lines to stderr, and in one log the two interleave,
+so a line can start in the middle of another (`test cpu::core_rsqrt ... okSUMMARY grad core.where
+cpu …`; #121).
+
 **Memory:** a debug build of the whole workspace with GPU features needs about **5 GB per `rustc`
 process** at its peak. With the default parallelism, a 16 GB machine runs out of memory: on Windows
 (16 GB RAM, 7 GB page file) three such processes made the system report "virtual memory low", and
