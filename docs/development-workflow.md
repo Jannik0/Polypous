@@ -309,11 +309,13 @@ out of it:
   hand-off prompt (findings, reproduction on a Burn fork, expected semantics with a PyTorch
   reference, suggested fix, one issue and one PR per finding) and **follow-up prompts** for new
   findings, because the first prompt is already in use. These prompts live outside this repository.
-  - **The upstream agent only gets findings in Burn, CubeCL and cubek** (owner rule). Findings in
-    other projects (Mesa, the Vulkan loader, GPU drivers: M0-6, M0-9, M2-9, M2-13, …) are documented
-    in the register and status.md §4, with Polypous's workaround, and are not handed off.
-  - M2's Burn, CubeCL and cubek findings (M2-1 … M2-8, M2-10 … M2-12) went into one unified
-    hand-off prompt at the end of M2.
+  - **The upstream agent only gets bugs, oversights and clear mistakes in Burn, CubeCL and cubek**
+    (owner rule, 2026-11-30). Quirks and design choices there (M2-1, M2-2, M2-4, M2-5, M2-7, M2-10,
+    M2-12, M0-7), and findings in other projects (Mesa, the Vulkan loader, GPU drivers: M0-6, M0-9,
+    M2-9, M2-13, …), are handled in Polypous and documented in the register and status.md §4, but not
+    handed off. Classify each finding when it enters the register; when unsure, ask the owner.
+  - M2's handed-off findings (M2-3, M2-6, M2-8, M2-11) went into one unified hand-off prompt at the
+    end of M2.
 - **The lead keeps the [register](upstream-findings.md) current:**
   - every finding gets the next ID of its milestone when it is reported, in the same PR or the next
     docs PR;
