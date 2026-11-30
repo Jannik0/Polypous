@@ -51,6 +51,12 @@ small CNN defined as JSON give the same outputs as identical PyTorch models with
 
 ## M2 — Training toolkit
 
+**Status: done (2026-11-30)**, with the same known limitation as M1: f32 `matmul` and `nn.linear`
+on CUDA miss f32 accuracy (TF32 in Burn, [#64](https://github.com/Jannik0/Polypous/issues/64)), which
+also shows in the f32 gradients, the training-mode graphs and the CUDA MNIST reference losses. Exit
+criteria verified on Windows 11 and Debian 13, results in
+[#85](https://github.com/Jannik0/Polypous/issues/85#issuecomment-7272143451).
+
 Scope: [Training spec](specs/training.md).
 
 - Params in a Polypous param store, gradients through Burn's autodiff on `DynTensor`, and own
