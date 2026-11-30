@@ -90,7 +90,9 @@ Stop and report instead of guessing when:
 ## 8. Lead agent and worker agents
 
 A milestone is run by one **lead agent** that plans, delegates, reviews and verifies, and by
-**worker agents** that implement one task each. This is how M0 and M1 ran; the notes below are what worked.
+**worker agents** that implement one task each. This is how M0, M1 and M2 ran; the notes below are what worked.
+A new lead starts from this section, [status.md](status.md) (§4 and "Where … starts"), the
+[register](upstream-findings.md) and the lead hand-off prompt the owner gives it.
 
 ### 8.1 Roles
 
@@ -118,6 +120,16 @@ A milestone is run by one **lead agent** that plans, delegates, reviews and veri
   owner, who runs it and pastes the report (often with attached logs and tables) back. The owner
   often keeps a local worker alive between tasks; then write a **follow-up prompt** for the existing
   session instead of a fresh one, but make it work for a fresh worker too (one sentence of context).
+- **Reusing a cloud worker (M2):** a worker that wrote a module is the best choice for a follow-up in
+  it (#112 went to the #82 worker, #114 and #115 too). Check its context first
+  (`get_session`: `context_usage`); when it is nearly full, start a fresh worker and put the
+  background into the issue body and the prompt (#118). The owner archives finished worker sessions.
+- **Two-phase tasks (M2):** when the cause or the fix isn't clear, phase 1 only reproduces, measures
+  and reports options with a recommendation; no PR. The owner decides; phase 2 implements the chosen
+  option. #114 (stack use: measure where the stack goes, then split the frames) and #118 (the
+  Vulkan loader race: core dumps and a stress test on Debian, then the fix in a cloud PR) ran this
+  way. Write the investigation result and the owner's decision into the issue body, so the
+  implementing worker reads them there.
 
 ### 8.2 Where a task runs
 
@@ -139,6 +151,12 @@ reproduce → fix → verify loop to the local worker) → the local worker reru
 PR description with the reference-machine results and asks the owner for the merge. Pure-Rust,
 runtime, facade and test tasks (#38, #39, #44–#46) needed no reference-machine run before merging;
 the milestone exit check covers them.
+
+**A fix for something only the reference machine shows** (M2: #118) gets a verification run there
+on the PR head before the merge, with the reproduction that failed before (for #118: the harness
+loop that crashed 3 times in 102 runs, now ≥ 210 runs; a stress test through the API; a control
+that shows the underlying bug still exists, so the zeros mean something). Put the results into the
+PR description before the merge.
 
 ### 8.3 What every worker prompt contains
 
@@ -179,7 +197,7 @@ CI log when a report doesn't match).
 ### 8.4 Reviewing and merging
 
 1. **Checks:**
-   - All required checks are green (six; see [status.md §2](status.md#2-what-exists-after-m1)), and Build (macOS, Metal) too when it ran on the PR.
+   - All required checks are green (six; see [status.md §2](status.md#2-what-exists-after-m2)), and Build (macOS, Metal) too when it ran on the PR.
    - Every commit ends with `Co-Authored-By: Claude <noreply@anthropic.com>` and has no session link or model name.
    - Commit authors:
      - Commits from local sessions use the owner's no-reply address.
@@ -215,7 +233,12 @@ CI log when a report doesn't match).
      call, and the harness never changed a merge call's `commit_title` or `commit_message`. Keep
      checking every squash commit as above anyway. Write the JSON body to a file and pass it with
      `gh api -X PUT … --input <file>`.
-5. **A branch behind `main`:** merge `main` into the branch, resolve conflicts (usually `CHANGELOG.md`), re-verify and push. The ruleset forbids force pushes.
+   - **Check the squash message before sending it:** `tools/ci/check_pr_text.check(title, message)`
+     from Python must return no error except "must end with" (squash messages have no footer).
+   - **If the merge call fails** (M2: HTTP 502, then 405 "Merge already in progress"): check with
+     `gh api repos/Jannik0/Polypous/pulls/N --jq '.merged,.head.sha'` whether it merged before
+     retrying, retry once at most, and tell the owner if it still fails. GitHub outages pass.
+5. **A branch behind `main`:** merge `main` into the branch, resolve conflicts (usually `CHANGELOG.md`), re-verify and push. The ruleset forbids force pushes. When two PRs are ready together, merge one, then have the other's worker merge `main` in and wait for CI on the combined head before merging it (PRs 122 and 123).
    - **Reusing a branch whose old commits are already squash-merged** (a lead's designated docs
      branch): start it again from `origin/main`, make the change, then `git merge -s ours
      origin/<branch>` with a message that ends in the co-author line, and push normally. The
@@ -230,7 +253,7 @@ CI log when a report doesn't match).
 
 ### 8.6 Closing a milestone
 
-How M0 (#7) and M1 (#47) closed:
+How M0 (#7), M1 (#47) and M2 (#85) closed:
 1. **Exit check on the reference machine**, Windows first, then Debian, by local workers with a
    verification prompt ([agent-prompts.md](agent-prompts.md)): lint, CPU tests, the GPU command three
    times (failures must be identical), the exit criteria of [roadmap.md](roadmap.md), driver versions
@@ -250,6 +273,25 @@ How M0 (#7) and M1 (#47) closed:
    marks the milestone done in [status.md](status.md) §1 and [roadmap.md](roadmap.md), adds the
    reference-machine results to status.md §3 and describes where the next milestone starts (§5).
 
+What M2 added:
+- **Build the exit-check prompt from every source:** the exit-check issue, the roadmap's exit
+  criteria **and every spec section they name**. M2's first prompts left out the GPU reference
+  losses that testing-strategy.md §3.8 asks for; the final run found the gap (#120).
+- **The expected-failure list is incomplete by nature:** newer tests hit known limitations in new
+  places (M2: `autodiff_gpu` and the training-mode graphs on CUDA, #64). Ask the worker to trace
+  every failure of a known limitation to its cause ("each traced to a `matmul`/`linear` path").
+- **The final run is done by fresh workers that don't know the history** (owner decision, M2): the
+  prompt names only the known limitations and forbids reading status.md §3–§4, the register, the
+  CHANGELOG, issues other than the exit check and the limitation, and earlier logs, until the
+  report is written. Template: [agent-prompts.md §4](agent-prompts.md#4-local-worker-final-exit-check-fresh-and-independent).
+  Their findings are judged by the lead, and settled ones (an old log entry, a deliberate crash of
+  an earlier verification) are explained in the results comment.
+- **Fixes after the final run that change no computation** (tests, docs, a CLI text) get a short
+  check on both systems instead of a full rerun (#120, #121).
+- **No technical debt into the next milestone** (owner, M2): every finding of the exit check is
+  investigated and fixed or settled by an owner decision before the milestone closes. Only
+  limitations the owner explicitly accepts (#64) stay open.
+
 ### 8.7 Upstream (Burn and CubeCL) findings
 
 M1 found 18 problems in Burn 0.22.1 / CubeCL 0.11.3 / cubek 0.3.1, and two in GPU drivers. They are
@@ -267,6 +309,13 @@ out of it:
   hand-off prompt (findings, reproduction on a Burn fork, expected semantics with a PyTorch
   reference, suggested fix, one issue and one PR per finding) and **follow-up prompts** for new
   findings, because the first prompt is already in use. These prompts live outside this repository.
+  - **The upstream agent only gets bugs, oversights and clear mistakes in Burn, CubeCL and cubek**
+    (owner rule, 2026-11-30). Quirks and design choices there (M2-1, M2-2, M2-4, M2-5, M2-7, M2-10,
+    M2-12, M0-7), and findings in other projects (Mesa, the Vulkan loader, GPU drivers: M0-6, M0-9,
+    M2-9, M2-13, …), are handled in Polypous and documented in the register and status.md §4, but not
+    handed off. Classify each finding when it enters the register; when unsure, ask the owner.
+  - M2's handed-off findings (M2-3, M2-6, M2-8, M2-11) went into one unified hand-off prompt at the
+    end of M2.
 - **The lead keeps the [register](upstream-findings.md) current:**
   - every finding gets the next ID of its milestone when it is reported, in the same PR or the next
     docs PR;
@@ -283,7 +332,7 @@ out of it:
   The register's IDs make each hand-off checkable against the list.
 - Never loosen a tolerance or skip a test to get around a Burn bug.
 
-### 8.8 Owner preferences (M1)
+### 8.8 Owner preferences (M1, M2)
 
 - **One task at a time,** and each new task starts on the owner's signal ("start the next task").
 - **Merges only after the owner's explicit go** for that PR. Say what you verified and ask.
@@ -292,6 +341,16 @@ out of it:
 - Don't start sessions, file issues outside the task's needs, or change the roadmap without being
   asked (ONNX import stays under "Later", owner decision in M1).
 - Dependabot alerts 1 and 2 stay open until Burn fixes them (status.md §4).
+- **M2:**
+  - No technical debt carried into the next milestone (§8.6).
+  - Final exit checks by fresh, independent local workers (§8.6).
+  - When unsure, investigate first and decide second (two-phase tasks, §8.1).
+  - Specs over convenience: when a spec asks for something no test does, add the test (#120)
+    rather than drop the sentence; when the spec's promise is wrong, correct it in the same PR
+    (#118 corrected placement.md and register M0-7).
+  - The owner manages worker sessions (archiving) and the local logs.
+  - The PR footer is the harness's generic footer (§5, §8.5); the owner may ask the lead to post a
+    comment.
 
 ### 8.5 Tool quirks seen in M0, M1 and M2
 

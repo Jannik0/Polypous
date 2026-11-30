@@ -1,6 +1,7 @@
 # Worker prompt templates
 
-The templates the M1 lead used ([development-workflow.md §8.3](development-workflow.md#83-what-every-worker-prompt-contains)).
+The templates the M1 and M2 leads used ([development-workflow.md §8.3](development-workflow.md#83-what-every-worker-prompt-contains)).
+Sections 4 and 5 were added in M2.
 Copy one, fill in the `<…>` parts, and adjust it to the task. Each prompt stands on its own: a
 worker starts with no context except the repository.
 
@@ -167,3 +168,69 @@ tolerances.
    the branch moved; push normally (no force push, no rebase). Don't edit the PR description, don't
    comment, don't merge.
 ~~~~
+
+## 4. Local worker: final exit check (fresh and independent)
+
+Used for M2's final runs on both systems (#85, owner decision): a fresh worker judges the code
+without knowing the milestone's history. Fill in the criteria from the exit-check issue, the
+roadmap **and every spec section they name**. The runs, logs and report structure are those of §2.
+
+~~~~markdown
+You are a **local worker on <Windows 11 | Debian 13>** on the Polypous reference machine: Razer
+Blade 15, RTX 3060 Laptop 6 GB, Intel Iris Xe, i7-12800H, 16 GB RAM. You work in the owner's clone.
+
+Please run the **<M> exit check (issue #<N>) on <system>** on commit `<full sha>`, and give an
+**independent verdict**. Verification only: don't change code, commit, push, merge or comment.
+Logs outside the repository; leave `fixtures/cache/` in place.
+
+## Independence
+This check should judge the code as it is, without knowing what earlier runs found. **Until your
+report is written, don't read:** `docs/status.md` §3 and §4; `docs/upstream-findings.md`;
+`CHANGELOG.md`; GitHub issues and PRs other than #<N> and <the known-limitation issues>; logs or
+reports of earlier runs on this machine. Judge every result by the specs and the criteria below.
+Report everything that fails, crashes, hangs, differs between runs, or looks wrong to you, even if
+you think it might be known.
+
+## Criteria
+<each exit criterion, with the device list and the spec sections that define it>
+
+**The known limitation(s):** <#64: on `cuda:0`, f32 `matmul` runs on TF32 …>. Count a failure as
+this limitation only if you can trace it to <its cause> and say how you traced it. Every other
+failure, crash, skip you can't explain, or difference between runs is a finding.
+
+## Setup, Runs, Report
+<as in §2: lint, CPU tests, the GPU command three times, the milestone's own runs, the system or
+kernel log (the CLI's prober tests crash `polyp` on purpose: let the worker find which exit codes
+in `crates/polypous-cli/tests/prober.rs`). The report has a verdict per criterion, every failure
+traced, every SKIP reason with a reason it is expected, and a "Your findings" section.>
+~~~~
+
+## 5. Local worker: investigation (phase 1 of a two-phase task)
+
+Used for #118 (development-workflow.md §8.1, "Two-phase tasks"). It ends with a report, not a fix.
+
+~~~~markdown
+Please **investigate issue #<N>**: <the symptom>. This is phase 1: reproduce and find the cause.
+It ends with a report, not a fix. Don't commit, push, merge or comment. Throwaway changes (a
+stress test, an experiment in a test harness) are allowed to confirm the cause; revert them all.
+
+## What happened
+<the exact output, kernel-log line, commit, drivers, how often>
+
+## The lead's hypothesis (to test, not to assume)
+<the hypothesis, and the other candidates to keep in mind>
+
+## Steps
+1. **Reproduce and get evidence:** a loop of the failing test with core dumps on (`ulimit -c
+   unlimited`; ask the owner for anything that needs root), or a dedicated stress test; for each
+   crash `thread apply all bt` and what every thread was doing.
+2. **Confirm or reject the hypothesis** with an experiment that removes the suspected cause
+   (enough runs for the result to mean something: at least 3× the runs to the first failure).
+3. **Who is affected:** does it reach users, other crates, other harnesses?
+4. **Options for the fix** with what each closes and leaves, and your recommendation.
+
+## Report
+<loops with runs/crashes/time, backtraces, the experiment's result, the options, any upstream
+finding with a proposed register ID, and the cleanup (`git status` clean, cores deleted)>
+~~~~
+
