@@ -309,11 +309,11 @@ out of it:
   hand-off prompt (findings, reproduction on a Burn fork, expected semantics with a PyTorch
   reference, suggested fix, one issue and one PR per finding) and **follow-up prompts** for new
   findings, because the first prompt is already in use. These prompts live outside this repository.
-  - Findings in other projects (M2-9 Mesa lavapipe, M2-13 the Vulkan loader) go into the same
-    prompt, as report drafts with a standalone reproduction; the upstream agent posts nothing there
-    itself. Note where a finding reproduces (M2-13 only on Linux with Mesa's drivers): the upstream
-    agent runs on Windows.
-  - M2's findings (M2-1 … M2-13) went into one unified hand-off prompt at the end of M2.
+  - **The upstream agent only gets findings in Burn, CubeCL and cubek** (owner rule). Findings in
+    other projects (Mesa, the Vulkan loader, GPU drivers: M0-6, M0-9, M2-9, M2-13, …) are documented
+    in the register and status.md §4, with Polypous's workaround, and are not handed off.
+  - M2's Burn, CubeCL and cubek findings (M2-1 … M2-8, M2-10 … M2-12) went into one unified
+    hand-off prompt at the end of M2.
 - **The lead keeps the [register](upstream-findings.md) current:**
   - every finding gets the next ID of its milestone when it is reported, in the same PR or the next
     docs PR;
