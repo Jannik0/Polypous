@@ -151,6 +151,6 @@ training config JSON ─► polypous-train: validate config against graph and da
 - **Logging:** `tracing` throughout. The facade lets apps attach a subscriber. No `println!`.
 - **Threading:** the public API is `Send + Sync`. Heavy work runs on Polypous-managed threads.
   Apps never need an async runtime (async APIs may be added later, on top).
-- **Determinism:** with a fixed seed, CPU results are reproducible on the same machine. GPU results may differ within tolerance.
+- **Determinism:** with a fixed seed, CPU results are reproducible on the same machine, OS and Polypous build (training.md §5.4); builds for different operating systems may differ in the last bits, which add up over a training run. GPU results may differ within tolerance.
 - **Security:** model and `.polyp` files are untrusted input. Parsers check bounds and sizes, and
   limit graph size and expression depth. Untrusted input must never cause unbounded allocation.

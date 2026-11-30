@@ -1,6 +1,6 @@
 # Spec: Public API and Embedding Rules
 
-**Status:** Draft. The facade grows from M1, the C ABI comes in M7. Binding: §1.1–§1.3 and §2 (implemented), §1.4 (M2). **Crates:** `polypous`, `polypous-capi`
+**Status:** Draft. The facade grows from M1, the C ABI comes in M7. Binding: §1.1–§1.4 and §2 (implemented; §1.4 in M2). **Crates:** `polypous`, `polypous-capi`
 **Decision:** [ADR-0008](../adr/0008-wrapper-friendly-api.md)
 
 Primary users are app developers, often building Electron apps through a Node.js native addon they
