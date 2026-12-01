@@ -101,7 +101,12 @@ A new lead starts from this section, [status.md](status.md) (§4 and "Where … 
   also does whatever needs a person: reboots, driver updates, admin rights, `sudo`, and posting
   comments a cloud session can't post (§8.5).
 - **Lead:**
-  - Turns the roadmap into issues on a milestone (task template in §2).
+  - Turns the roadmap into issues on a milestone (task template in §2). **All of a milestone's
+    tasks are filed as issues at its start, as soon as the owner approves the plan** (owner
+    rule, M3), so the milestone shows where the work stands and what comes next. Issues are
+    adjusted later as completed tasks bring new insights: edit the body (scope, dependencies,
+    decisions), split, add or close an issue as not planned, and say why in the issue.
+    Filing a task doesn't start it: each still starts on the owner's signal (§8.8).
   - Decides where each task runs, writes the worker prompts, and reviews PRs.
   - Gets reference-machine results before merging backend, kernel or probing changes.
   - Merges after the owner says so, and keeps [status.md](status.md) current.
@@ -366,7 +371,7 @@ out of it:
   The register's IDs make each hand-off checkable against the list.
 - Never loosen a tolerance or skip a test to get around a Burn bug.
 
-### 8.8 Owner preferences (M1, M2)
+### 8.8 Owner preferences (M1, M2, M3)
 
 - **One task at a time,** and each new task starts on the owner's signal ("start the next task").
 - **Merges only after the owner's explicit go** for that PR. Say what you verified and ask.
@@ -385,3 +390,8 @@ out of it:
   - The owner manages worker sessions (archiving) and the local logs.
   - The PR footer is the harness's generic footer (§5, §8.5); the owner may ask the lead to post a
     comment.
+- **M3:**
+  - Every task of the milestone is filed as an issue as soon as the plan is approved, and kept
+    current as the work brings insights (§8.1, "Lead").
+  - Owner decisions that later tasks build on are recorded in one issue body (M3: the spike #129,
+    "Owner decisions for M3") and named in each task's issue.
