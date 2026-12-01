@@ -23,7 +23,7 @@ This document describes the planned structure of Polypous. Detailed behavior liv
 │ DynTensor, backend enum, device  │ Quantized tensor types, CubeCL GPU     │
 │ discovery, op implementations,   │ kernels, SIMD CPU kernels              │
 │ autodiff                         │                                        │
-│ ── the ONLY crate using Burn ──  │                                        │
+│ ── Burn/CubeCL allowed here ──   │ ── and here, nowhere else (ADR-0007) ──│
 ├──────────────────────────────────┴────────────────────────────────────────┤
 │ polypous-polyp      .polyp parsing, validation, expressions, weight maps  │
 │ polypous-formats    safetensors + GGUF readers (mmap), metadata           │

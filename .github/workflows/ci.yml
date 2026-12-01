@@ -9,7 +9,8 @@
 #   Dependency boundary
 #   Vulkan tests (Linux, lavapipe)
 #
-# The macOS build lives in macos.yml and does not run on PRs (it costs 10x minutes).
+# The macOS build lives in macos.yml and runs only on PRs that touch the backend crates or the
+# dependency set (docs/testing-strategy.md §5).
 #
 # Toolchain: always the one pinned in rust-toolchain.toml (`rustup toolchain install` without
 # arguments reads it).

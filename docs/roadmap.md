@@ -82,8 +82,8 @@ Scope: [Quantization spec](specs/quantization.md), [`.polyp` spec](specs/polyp-f
 - `.polyp` parser, expression evaluator, weight-map resolver; `polyp validate` CLI.
 - Quantized kernels: Q8_0, Q4_K, Q5_K, Q6_K (GPU via CubeCL, CPU via SIMD); dequantize-on-load
   fallback for every other GGUF type.
-- Transformer opset additions: RoPE variants, RMSNorm, grouped-query attention with KV cache,
-  SwiGLU, sliding window.
+- Transformer opset additions: RoPE variants, grouped-query attention with KV cache, SwiGLU,
+  sliding window. RMSNorm exists since M1 (`nn.rms_norm`); M3 checks it covers the M3 models.
 - `polyps/llama.polyp` (covers Llama 2/3, Mistral), then Qwen2/2.5, Gemma 2, Phi-3.
 - Text-generation pipeline: tokenizer from GGUF/`tokenizer.json`, chat template (minijinja),
   samplers, streaming, stop conditions.
