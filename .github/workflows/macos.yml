@@ -1,8 +1,9 @@
 # macOS build-only job: compile-checks the Metal backend (docs/testing-strategy.md §4, §5).
 #
 # Triggers: pushes to `main`, manual dispatch, and only those pull requests that touch the backend
-# crates or the dependency set (paths below). The repository is private on GitHub's free plan, where
-# macOS runner minutes count 10x. To check any other branch, run it by hand ("Run workflow" in the
+# crates or the dependency set (paths below). This filter dates from when the repository was private
+# on GitHub's free plan, where macOS runner minutes counted 10x; it is public now
+# (docs/testing-strategy.md §5). To check any other branch, run it by hand ("Run workflow" in the
 # Actions tab, or
 # `gh api -X POST repos/Jannik0/Polypous/actions/workflows/macos.yml/dispatches -f ref=<branch>`).
 # Because it does not run on every PR, its job cannot be a required status check.

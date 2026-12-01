@@ -229,8 +229,8 @@ upstream state in the [upstream findings register](upstream-findings.md); the ID
 [roadmap.md, M3](roadmap.md#m3--pretrained-llms-gguf-quantization-text-generation): pretrained LLMs.
 The GGUF reader, the `.polyp` parser with its expression evaluator and weight-map resolver
 (`polyp validate`), quantized kernels (Q8_0, Q4_K, Q5_K, Q6_K, with dequantize-on-load for every
-other GGUF type), the transformer opset additions (RoPE, RMSNorm, grouped-query attention with a KV
-cache, SwiGLU, sliding window), `polyps/llama.polyp` and the text-generation pipeline, on a single
+other GGUF type), the transformer opset additions (RoPE, grouped-query attention with a KV cache,
+SwiGLU, sliding window; RMSNorm exists since M1 as `nn.rms_norm`), `polyps/llama.polyp` and the text-generation pipeline, on a single
 device. Exit: a Llama-3-8B Q4_K_M GGUF gives the same greedy tokens as llama.cpp for a fixed prompt
 on CPU and CUDA/Vulkan, and the same model loads from HF safetensors (F16).
 

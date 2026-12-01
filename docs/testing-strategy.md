@@ -547,9 +547,11 @@ helper scripts in [`tools/ci/`](../tools/ci/). The toolchain is always the one i
 | `Vulkan tests (Linux, lavapipe)` | `ci.yml` | every PR, push to `main` | `cargo test --workspace --features polypous-cli/vulkan -- --include-ignored --skip mnist --nocapture` on Mesa lavapipe (software Vulkan): the GPU tests of `polypous-backend`, `polypous-runtime`, `polypous` and `polypous-cli` |
 | `Build (macOS, Metal)` | `macos.yml` | push to `main`, manual dispatch, PRs touching `crates/polypous-backend/**`, `crates/polypous-quant/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | `cargo build --workspace --all-targets --features polypous-cli/metal` (build only, no Mac hardware; compiles the Metal-gated test code of the backend, runtime, facade and CLI) |
 
-- **Minutes budget.** The repository is private on the free plan, where macOS minutes count 10×.
-  The macOS job therefore runs only on PRs that touch the backend crates or the dependency set (so it
-  cannot be a required check); trigger it by hand for other branches if needed. Superseded runs on PR
+- **Minutes budget.** The macOS job runs only on PRs that touch the backend crates or the dependency
+  set (so it cannot be a required check); trigger it by hand for other branches if needed. The filter
+  dates from when the repository was private on the free plan, where macOS minutes counted 10×. The
+  repository is public now (checked 2026-12-01), where GitHub-hosted runners use no minutes quota;
+  whether the macOS job should run on every PR and become required is the owner's decision. Superseded runs on PR
   branches are cancelled. Cargo caching (`Swatinem/rust-cache`) keeps a no-change run at roughly
   10 minutes or less.
 - **Backend features.** `tools/ci/backend_feature.py` selects the `cpu` feature of

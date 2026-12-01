@@ -202,8 +202,8 @@ Python are pre-installed.
 
 **One-time setup**
 
-1. Install the Claude GitHub App on the repository (github.com/apps/claude). The repository is
-   private, so sessions need it to clone and push. Auto-fix on PRs also depends on it.
+1. Install the Claude GitHub App on the repository (github.com/apps/claude). Sessions need it to
+   push (and, while the repository was private, to clone). Auto-fix on PRs also depends on it.
 2. Create a cloud environment:
    - **Network access:** *Custom*, keeping the default (Trusted) list, which covers crates.io,
      rustup, PyPI, GitHub and Ubuntu apt. Add `huggingface.co`, `*.hf.co` (test models),
