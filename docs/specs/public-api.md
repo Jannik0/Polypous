@@ -615,7 +615,7 @@ println!("\n{:?} ({} tokens)", result.finish_reason, result.usage.completion_tok
 | `chat.info() -> TextGenerationInfo` | Plain data (below) |
 | `chat.tokenize(text: &str, add_special: bool) -> Result<Vec<u32>, Error>` | The tokenizer's `encode` (pipelines.md §2.3), special tokens parsed |
 | `chat.detokenize(ids: &[u32]) -> Result<String, Error>` | The reply text of these ids (pipelines.md §2.3.5). An id ≥ `n_vocab` is `InvalidInput` |
-| `chat.render_prompt(request: &TextRequest) -> Result<RenderedPrompt, Error>` | The prompt of a request without a session: `{"text": string or null, "tokens": [ids]}` (pipelines.md §2.2, including `special_tokens_in_content`, §2.2.1; `text` is null for `prompt` requests and is the rendered text with the original contents). The request's errors as in `generate`, before any session |
+| `chat.render_prompt(request: &TextRequest) -> Result<RenderedPrompt, Error>` | The prompt of a request without a session: `{"text": string or null, "tokens": [ids]}` (pipelines.md §2.2, including `parse_special_in_content`, §2.2.1; `text` is null for `prompt` requests and is the rendered text with the original contents). The request's errors as in `generate`, before any session |
 | `TextSession` | `Arc` handle: `Clone + Send + Sync + 'static`; clones are the same session |
 | `session.generate(request: TextRequest, cancel: &CancellationToken, on_event: impl FnMut(TextEvent)) -> Result<TextResult, Error>` | One request (pipelines.md §2.6). Blocking. Returns `Ok` also when cancelled (`finish_reason: "cancelled"`) |
 | `session.reset()` | Empties the session (pipelines.md §2.6: tokens and caches, runtime.md §7.5). `InvalidInput` while `generate` runs |
@@ -623,7 +623,7 @@ println!("\n{:?} ({} tokens)", result.finish_reason, result.usage.completion_tok
 | `session.tokens() -> Vec<u32>` | The session tokens (pipelines.md §2.6) |
 | `session.close()` | Frees the KV caches now (§2 rule 2). A running `generate` finishes first; later calls on any clone are `InvalidInput`; `info` still works. Idempotent |
 | `TextSessionOptions` | JSON below |
-| `TextRequest`, `Message`, `TextEvent`, `TextResult`, `RenderedPrompt`, `TextGenerationInfo`, `TextSessionInfo` | Plain data; JSON in pipelines.md §2.1, §2.7 and here. `TextRequest`'s `special_tokens_in_content` (`"parse"`, the default, or `"text"`) is the protection against special-token injection through message contents (pipelines.md §2.2.1); apps that put untrusted text into messages should set `"text"`. `from_json`/`to_json` where they are inputs, `to_json` everywhere |
+| `TextRequest`, `Message`, `TextEvent`, `TextResult`, `RenderedPrompt`, `TextGenerationInfo`, `TextSessionInfo` | Plain data; JSON in pipelines.md §2.1, §2.7 and here. `TextRequest`'s `parse_special_in_content` (default `false`: special-token texts in message contents are plain text, the protection against special-token injection by end users; `true` parses them as llama.cpp and transformers do, pipelines.md §2.2.1). `from_json`/`to_json` where they are inputs, `to_json` everywhere |
 | `Engine::register_polyp(path) -> Result<PolypRegistration, Error>` | Registers a `.polyp` file or the `*.polyp` files of a directory (polyp-format.md §7.3): all or nothing |
 | `Engine::register_polyp_json(text: &str) -> Result<PolypRegistration, Error>` | Registers one definition from a string |
 | `Engine::polyps() -> Vec<PolypInfo>` | The registered definitions: `{"id", "version", "name", "origin": "builtin" \| "registered", "file": path or null}`, sorted by id |
@@ -779,7 +779,7 @@ sessions of one model may generate at the same time (they share the weights, run
 ```text
 polyp validate <file.polyp> [--weights <model>] [--compute-dtype D] [--kv-cache-dtype D] [--json]
 polyp generate <model> [--definition ID | --polyp FILE]
-               (--prompt TEXT | --user TEXT [--system TEXT] | --messages FILE) [--content-as-text]
+               (--prompt TEXT | --user TEXT [--system TEXT] | --messages FILE) [--parse-special-in-content]
                [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--min-p P]
                [--repeat-penalty R] [--repeat-last-n N] [--seed S] [--stop TEXT]...
                [--max-context N] [--context-overflow error|truncate_oldest] [--prefill-chunk N]
@@ -799,8 +799,8 @@ polyp generate <model> [--definition ID | --polyp FILE]
   `--context-overflow`, `--prefill-chunk`) and runs one request: `--prompt` is a `prompt` request;
   `--user` a `messages` request with an optional `--system` message first; `--messages` reads a
   JSON array of messages from a file (≤ 4 MiB). Exactly one of the three is a usage error
-  otherwise, as is `--system` without `--user`. `--content-as-text` sets
-  `special_tokens_in_content: "text"` (pipelines.md §2.2.1; a usage error with `--prompt`). The
+  otherwise, as is `--system` without `--user`. `--parse-special-in-content` sets
+  `parse_special_in_content: true` (pipelines.md §2.2.1; a usage error with `--prompt`). The
   sampling options set the request's fields (absent ones take the defaults).
   - Output: load progress on stderr (each stage, and the weights' percentage); the text on stdout,
     each `text_delta` written and flushed as it arrives, then a newline; a summary on stderr
