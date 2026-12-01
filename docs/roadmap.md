@@ -91,7 +91,10 @@ Scope: [Quantization spec](specs/quantization.md), [`.polyp` spec](specs/polyp-f
 
 **Exit:** a Llama-3-8B Q4_K_M GGUF produces the same greedy tokens as llama.cpp for a fixed prompt
 (first N tokens, within documented logit tolerance), on CPU **[CI-nightly]** and CUDA/Vulkan **[T1]**.
-The same model loads from HF safetensors (F16).
+The same model loads from HF safetensors (F16): its weight map resolves and every shape and dtype
+checks out (`polyp validate --weights`), without running it, because 8B in F16 (about 16 GB) fits
+neither the 6 GB GPU nor 16 GB of RAM on a single device. The HF path is run end to end on the tiny
+test models and on Llama-3.2-1B (F16) against transformers, on every device (owner decision D2, #129).
 
 ## M4 — Tiered placement and streaming → **v1 target**
 
