@@ -31,3 +31,4 @@ on the project over time.
 | [0012](0012-mpl-for-unmodified-dependencies.md) | MPL-2.0 allowed for unmodified dependencies, per crate | Accepted |
 | [0013](0013-crash-safe-device-probing.md) | Crash-safe device probing in a separate prober process | Accepted |
 | [0014](0014-training-on-dyntensor-with-own-optimizers.md) | Training on `DynTensor` with a Polypous param store and own optimizers | Accepted |
+| [0015](0015-quantized-blocks-on-device.md) | Quantized blocks on the device as `i32` `DynTensor`s, kernels launched on their CubeCL client | Accepted |
