@@ -2,7 +2,7 @@
 
 What exists, what is known to be missing or fragile, and where the next milestone starts. Update
 this file when a milestone closes or when a known limitation is fixed or found. Last updated:
-2026-11-30, M2 closed; M3 not started.
+2026-12-01, M3 started (milestone and spike #129 filed).
 
 ## 1. Milestones
 
@@ -11,7 +11,8 @@ this file when a milestone closes or when a known limitation is fixed or found. 
 | M0 — Foundations | **Done** (closed 2026-11-06) | Exit check results: [#7](https://github.com/Jannik0/Polypous/issues/7#issuecomment-6684237754), on Windows 11 and Debian 13 |
 | M1 — Graph IR and interpreter | **Done** (closed 2026-11-18) with one known limitation: f32 `matmul` and `nn.linear` on CUDA (TF32 in Burn, #64, §4) | Exit check results: [#47](https://github.com/Jannik0/Polypous/issues/47#issuecomment-6990026543), on Windows 11 and Debian 13 |
 | M2 — Training toolkit | **Done** (closed 2026-11-30) with the same known limitation: f32 `matmul` and `nn.linear` on CUDA (TF32 in Burn, #64), which now also shows in f32 gradients, training graphs and the CUDA MNIST reference losses (§4) | Exit check results: [#85](https://github.com/Jannik0/Polypous/issues/85#issuecomment-7272143451), on Windows 11 and Debian 13 |
-| M3–M7 | Not started | [roadmap.md](roadmap.md) |
+| M3 — Pretrained LLMs | **In progress** (started 2026-12-01) | Milestone M3 on GitHub; owner decisions in [#129](https://github.com/Jannik0/Polypous/issues/129) |
+| M4–M7 | Not started | [roadmap.md](roadmap.md) |
 
 ## 2. What exists after M2
 
@@ -232,11 +233,12 @@ The GGUF reader, the `.polyp` parser with its expression evaluator and weight-ma
 other GGUF type), the transformer opset additions (RoPE, grouped-query attention with a KV cache,
 SwiGLU, sliding window; RMSNorm exists since M1 as `nn.rms_norm`), `polyps/llama.polyp` and the text-generation pipeline, on a single
 device. Exit: a Llama-3-8B Q4_K_M GGUF gives the same greedy tokens as llama.cpp for a fixed prompt
-on CPU and CUDA/Vulkan, and the same model loads from HF safetensors (F16).
+on CPU and CUDA/Vulkan, and the same model loads from HF safetensors (F16) (validated without
+running; the HF path runs end to end on smaller models, owner decision D2 in #129).
 
 Specs to refine first: [formats.md](specs/formats.md) (GGUF), [quantization.md](specs/quantization.md),
 [polyp-format.md](specs/polyp-format.md), [pipelines.md](specs/pipelines.md) (text generation), and
-graph-ir.md for the transformer ops; runtime.md for sessions and KV caches. M3's issues are not filed yet.
+graph-ir.md for the transformer ops; runtime.md for sessions and KV caches. M3 starts with the spike #129, which also records the owner's decisions for M3 (D1–D11).
 
 Open items to keep in mind:
 - #64 (CUDA f32 `matmul`): a Burn upgrade task once Burn ships the precision switch. M3's exit
