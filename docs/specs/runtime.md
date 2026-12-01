@@ -1,8 +1,10 @@
 # Spec: Runtime (graph interpreter)
 
 **Status:** Binding for M1: §1–§6. Binding for M2 (training): the call's mode (§3.1), params given by
-the caller (§3.2), the running-statistics updates (§3.3) and their rows in §5. Placement across
-devices, streaming (M4), sessions and KV caches (M3) extend it later. Parameter initialization is not
+the caller (§3.2), the running-statistics updates (§3.3) and their rows in §5. Binding for M3:
+quantized and mapped weights (§2), the `past` checks of a call (§3 step 5), inference-only ops
+(§3.1, §3.2), sessions and KV caches (§7) and their rows in §5. Placement across devices and
+streaming (M4) extend it later. Parameter initialization is not
 the runtime's job: graph-ir.md §2.4.1 defines the values and the trainer applies them
 ([training.md](training.md)). **Crate:** `polypous-runtime`
 
@@ -51,42 +53,90 @@ A plan is immutable and is built once; it doesn't hold weights.
 
 ## 2. Weights
 
-A **model** is a plan with its params loaded. Loading reads one safetensors file or a sharded
-checkpoint (`*.safetensors.index.json`) through `polypous-formats` ([formats.md](formats.md) §1),
-which validates the whole header first. The weight file is untrusted.
+A **model** is a plan with its params loaded. The weights come from one of two sources:
+- **A safetensors file** or a sharded checkpoint (`*.safetensors.index.json`) whose tensor names are
+  the graph's param names (M1), read through `polypous-formats` ([formats.md](formats.md) §1).
+- **A resolved weight map** (M3), which the `.polyp` layer builds from a `.polyp` file's weight map
+  and the files it names ([polyp-format.md](polyp-format.md); safetensors or GGUF,
+  [formats.md](formats.md)). For every graph param it gives the source tensor: its file, its name in
+  the file, its storage dtype, its stored shape (in the graph's dim order: GGUF's reversed `ne` order
+  is undone by the reader), the byte range of its data, and an optional host transform that
+  polyp-format.md defines (for example Gemma's `1 + w`). The runtime doesn't parse `.polyp` files and
+  doesn't rename tensors; tensors of a file that the map doesn't name are not loaded and not an
+  error (a GGUF file's `rope_freqs`, for example).
 
-1. **Strict match.** The file's tensor names must be exactly the graph's declared param names
-   (graph-ir.md §2.4). A declared param that the file lacks is `MissingWeight`, a file tensor
-   that no param declares is `ExtraWeight` (both name the tensor). There is no option to allow
-   extra tensors in M1: renaming and dropping tensors is the job of a `.polyp` weight map (M3).
-   Declared but unused params must be present and are checked like the others, but not uploaded.
-2. **Storage dtype.** Every param tensor must be stored as `F32`, `F16` or `BF16`. Another float
-   storage (`F64`, `F8_*`, …) is `UnsupportedWeightDtype`; a non-float tensor (`I64`, `BOOL`, …) is
-   `WeightDtype`. Quantized storage arrives in M3.
+Every file has had its whole header validated by its reader before the runtime sees it. The weight
+files and the map are untrusted.
+
+1. **Strict match.** The source must give exactly the graph's declared param names (graph-ir.md
+   §2.4): for a safetensors source its tensor names, for a weight map its entries. A declared param
+   that the source lacks is `MissingWeight`, a tensor or entry that no param declares is
+   `ExtraWeight` (both name the tensor). Declared but unused params must be present and are checked
+   like the others, but not uploaded.
+2. **Storage dtype.** Every param tensor must be stored as one of:
+   - `F32`, `F16` or `BF16`;
+   - a **native quantized format** (`Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`; graph-ir.md §2.2,
+     [quantization.md §1](quantization.md#1-scope));
+   - another GGUF type that has a **dequantize-on-load fallback** (owner decision D5 for M3: every
+     type `gguf-py` can dequantize; [formats.md](formats.md) lists them).
+
+   Another float or quantized storage (`F64`, `F8_*`, a GGUF type without a fallback) is
+   `UnsupportedWeightDtype` naming the tensor and its type; a non-float tensor (`I64`, `BOOL`, GGUF
+   `I32`, …) is `WeightDtype`.
 3. **Shape.** The stored shape must equal the declared shape exactly (no broadcasting, no
-   squeezing): `WeightShape` naming the tensor, the declared and the stored shape.
+   squeezing): `WeightShape` naming the tensor, the declared and the stored shape. A quantized tensor
+   also needs a last dim (row length) that is a multiple of its format's block size (32 for `Q8_0`,
+   256 for the `_K` formats, the GGUF type's own block size for a fallback type), else `WeightShape`
+   naming the tensor, its format and the row length.
 4. **Checks before allocation.** Steps 1–3 run for every tensor, using only header metadata,
-   before any tensor data is read or uploaded. Each tensor's element count and byte sizes (stored
-   and, for the cast below, `f32`) are computed with checked arithmetic and compared with the
-   tensor's byte range; host buffers are reserved fallibly.
-5. **Cast once.** A param stored in the compute dtype is uploaded as it is. Otherwise `F16`/`BF16`
-   data is widened to `f32` on the host (exact), uploaded, and cast on the device to the compute
-   dtype, so every value is rounded once (round to nearest, ties to even). The device never needs
-   the storage dtype.
+   before any tensor data is read or uploaded. Then, still before reading data, for each tensor:
+   - its element count and byte sizes are computed with checked arithmetic: the stored size (for a
+     quantized format, `rows · (row length / block size) · block bytes`), and the size of what will
+     be uploaded (the compute dtype, or the block bytes rounded up to whole `i32` words for a tensor
+     that stays quantized). The stored size must equal the length of its byte range
+     (`InvalidInput` otherwise: the file is malformed);
+   - **the device's largest buffer**: a tensor that stays quantized is split into row chunks, each
+     strictly below the device's largest buffer ([ADR-0015](../adr/0015-quantized-blocks-on-device.md)
+     decision 4; one row that doesn't fit is an error). Every other tensor (a float param, a
+     dequantized one) must itself be strictly below it. Otherwise `WeightTooLarge` naming the
+     tensor, its size and the device's limit: CubeCL reports a too-large allocation only at the next
+     read, so it must never be attempted (spike of #129, question 4);
+   - host buffers are reserved fallibly.
+5. **Upload.** Each param is uploaded once, in the form its uses need (graph-ir.md §2.2):
+   - **Quantized, kept quantized**: a native-format param without a host transform whose every use
+     (after expanding repeats) is the `weight` of `nn.linear` or `nn.embedding`. Its block bytes go to the device unchanged, as
+     `i32` `DynTensor` words in row chunks (ADR-0015 decision 1), in CubeCL's persistent pool on GPU
+     devices (decision 5; owner decision of 2026-12-01). On the CPU the blocks stay in host memory
+     (a `flex` tensor, read in place by the CPU kernels). Tied params (embedding and output
+     projection) are one upload used by both ops.
+   - **Dequantized when loading**: a native-format param with any other use, and every param of a
+     fallback type. The host dequantizes it to `f32` with the format's reference formula (bit-exact,
+     quantization.md §6). A fallback type is then rounded once to `f16` (quantization.md §1's
+     fallback) and loaded like an `F16` param; a native-format param is loaded like an `F32` param.
+     Either way it is cast as below, and the extra memory is logged as a warning naming the tensor.
+   - **Float** (`F32`, `F16`, `BF16`, and the dequantized params above): cast once. A param stored
+     in the compute dtype is uploaded as it is. Otherwise `F16`/`BF16` data is widened to `f32` on
+     the host (exact), uploaded, and cast on the device to the compute dtype, so every value is
+     rounded once (round to nearest, ties to even). The device never needs the storage dtype.
+   - A host transform of the weight map runs on the host before the cast, on the `f32` values. A
+     native-format param with a transform is dequantized when loading, like one with another use:
+     a transform can't run on blocks.
 6. **Expansion and tying.** Body param references expand to `params_prefix(i) + n` with the
    prefixes of nested repeats concatenated, outer first (graph-ir.md §2.6). Each graph param is
    loaded once, however many nodes or iterations use it.
 
 Weights are loaded once per model and shared, read-only, by every call that doesn't give its own
-params (§3.2).
+params (§3.2), and by every session (§7).
 
 ## 3. Calls
 
-A call takes the graph inputs and the state values (graph-ir.md §2.5) by name, its mode (§3.1,
+A call without a session (a **stateless call**, the M1 contract) takes the graph inputs and the
+state values (graph-ir.md §2.5) by name, its mode (§3.1,
 default `inference`), optionally the params (§3.2), and an optional cancellation token. It returns
 the graph outputs by output name, in declaration order, every root-level state entry (expanded
 names, `Analysis::state` order) in a separate list, and, in training mode, the updated running
-statistics in a third list (§3.3).
+statistics in a third list (§3.3). A call on a session (§7) gives the graph inputs only and returns
+the outputs only; the state stays in the session.
 
 Before the first node runs, in this order:
 
@@ -99,7 +149,18 @@ Before the first node runs, in this order:
    `InvalidInput` naming the value and both devices. The runtime never moves a value between
    devices silently.
 3. **Params:** if the call gives the params, the checks of §3.2.
-4. **Mode:** in training mode, the checks of §3.1, in the order listed there.
+4. **Mode:** in training mode, the checks of §3.1, in the order listed there; in inference mode,
+   the tracked-tensor check of §3.2.
+5. **Attention bounds (M3):** for every `transformer.attention` node with a KV cache whose `past`
+   is a graph input (graph-ir.md §3.4.2), the runtime reads that input to the host (once per call,
+   however many nodes share it) and checks `0 ≤ past` and `past + seq ≤ max_ctx` with the bound
+   `seq` and `max_ctx` of the node, and, on a session, `past ≤ filled` of the node's cache entries
+   (§7.3). The first failure, in plan order (iterations in order), is `InvalidInput` naming the
+   node path, `past`, `seq` and `max_ctx` (or `filled`). A `past` computed by a node is checked the
+   same way when its attention node runs, before the node writes anything.
+
+`transformer.rope` positions are checked when the node runs, before it computes (graph-ir.md
+§3.4.1), like the indices of `core.gather`.
 
 Then every node runs in plan order. Op nodes call their `DynTensor` function with the
 attributes of the analysis (defaults filled in) and the dim attributes evaluated by the binding;
@@ -110,7 +171,11 @@ ports are the last iteration's `carry_out` values.
 
 **State.** A node that reads a state entry sees the value given to the call, in every iteration
 and after any update (graph-ir.md §2.5). The returned state of an entry is the value of its
-update, or the given value unchanged if it has none. A body's `state_updates` of iteration `i`
+update, or the given value unchanged if it has none. A KV cache entry (graph-ir.md §2.5, §3.4.2)
+is written in place by its attention node: a cache value the caller gives to a stateless call is
+consumed, and the call returns the written cache in the state list. If the caller kept a clone of
+the given tensor, that clone is never changed (the backend copies before writing a shared
+buffer). A body's `state_updates` of iteration `i`
 update the expanded entry `state_prefix(i) + n`.
 
 **Outputs** are returned only if the whole call succeeds; a failed or cancelled call returns no
@@ -127,11 +192,14 @@ A call runs in `inference` mode (the default, the behavior of M1) or in
   else. Every `u64` is valid. Two calls with the same graph, inputs, params, `seed` and `step` draw
   the same masks, on every device. Giving each forward pass its own `step` is the caller's job; the
   trainer's rule is in [training.md](training.md).
-- The interpreter stays stateless, as for state until sessions exist (graph-ir.md §2.5): it keeps
-  no step counter, no masks and no running statistics between calls.
+- The interpreter keeps no step counter, no masks and no running statistics between calls; the
+  only state it keeps is a session's (§7), and sessions are inference only.
 
 A training-mode call checks, after binding (§3 steps 1–3) and before any node runs, in this order:
 
+0. **Inference-only ops (M3):** the graph (after expanding repeats) must contain no inference-only
+   op (graph-ir.md §3.1.11: the `transformer` ops). Otherwise `UnsupportedOperation` naming the
+   first such node path in plan order and the op.
 1. **Compute dtype:** the plan's compute dtype must be `f32` in M2 (owner decision 6 for M2;
    graph-ir.md §3.1.11). Otherwise `UnsupportedOperation` naming the mode and the compute dtype.
 2. **One use per running statistic:** after expanding repeats, every param that some
@@ -164,6 +232,11 @@ file (§2):
 
 Nothing is cast, copied or moved, and the tensor values aren't inspected. The checks use only
 metadata, so they allocate nothing.
+
+**Tracked tensors and inference-only ops (M3).** If any given param, input or state tensor carries
+autodiff tracking and the graph contains an inference-only op (graph-ir.md §3.1.11), the call
+fails before any node runs with `UnsupportedOperation` naming the first such node path, in either
+mode. This is a metadata check.
 
 The runtime reads the given tensors and never changes them. If a param, input or state tensor
 carries autodiff tracking (ADR-0014; for example a param the trainer marked as a leaf), the ops
@@ -200,14 +273,19 @@ kinds of binding and device failures.
 | Graph validation (§1 step 1) | `InvalidGraph` |
 | Device lacks the compute dtype or a value dtype (§1 step 2), or an op reports an unsupported dtype or operation while running | `UnsupportedOperation` |
 | The device is not available (backend not compiled in, no such device) | `BackendUnavailable` |
-| Missing, extra, non-float or wrong-shape weight (§2) | `InvalidInput` |
-| Float storage other than `F32`/`F16`/`BF16` (§2 step 2) | `UnsupportedModel` |
+| Missing, extra, non-float or wrong-shape weight, or a quantized row length that isn't a multiple of the block size (§2) | `InvalidInput` |
+| Storage other than `F32`/`F16`/`BF16`, a native quantized format or a fallback type (§2 step 2) | `UnsupportedModel` |
+| A weight (or a row chunk of a quantized one) not strictly below the device's largest buffer (§2 step 4); a state entry of a session likewise (§7.1) | `OutOfMemory` |
 | Weight file can't be read (I/O) | `Io` |
 | Weight file malformed or truncated (header, offsets, index) | `InvalidInput` |
 | Binding or device check of a call (§3) | `InvalidInput` |
 | Given params with a missing or extra name, or a wrong dtype, shape or device (§3.2) | `InvalidInput` |
 | Training mode with a compute dtype other than `f32`, or a running statistic with more than one use (§3.1) | `UnsupportedOperation` |
 | Training-mode `nn.batch_norm` with one value per channel (§3.1) | `InvalidInput` |
+| An inference-only op in a training-mode call, or in a call with tracked tensors (§3.1, §3.2) | `UnsupportedOperation` |
+| `transformer.rope` position outside `[0, 2^31 − 1]`; `transformer.attention` `past` negative, `past + seq > max_ctx`, or `past > filled` on a session (§3 step 5, §7.3) | `InvalidInput` |
+| Session: state symbols missing, extra, out of range or rebound to another value; state given to a session call; training mode on a session; a call on a session that needs a reset; `truncate` with non-cache state (§7) | `InvalidInput` (`truncate`: `UnsupportedOperation`) |
+| Allocating a session's state fails (§7.1) | `OutOfMemory` |
 | Out-of-range index in `core.gather`, `core.index_select` or `nn.embedding` (graph-ir.md §3.1.8) | `InvalidInput` |
 | Cancelled (§4) | `Cancelled` |
 | Backend failure while running or uploading | `Backend` |
@@ -226,3 +304,90 @@ kinds of binding and device failures.
 A call can record, after each executed step (each op node, each `repeat` as a whole, and body
 nodes per iteration), the node path and the names of the values alive at that moment. This is for
 tests and debugging (it shows §1 step 4 at work); it doesn't change results.
+
+## 7. Sessions
+
+A **session** keeps a graph's state between calls (graph-ir.md §2.5), for example the KV caches of
+a text-generation conversation ([pipelines.md](pipelines.md)). It belongs to one model (plan and
+weights) and lives on the plan's device. Many sessions can share one model; each has its own state.
+Calls on one session are sequential (the runtime takes the session exclusively for a call); calls
+on different sessions of a model may run concurrently. Stateless calls (§3) stay available for every
+graph, with or without state.
+
+### 7.1 Creating a session
+
+`Session::new(model, state_dims)` takes a value for **every symbol that appears in a state shape**
+(after expanding repeats; `batch` and `max_ctx` in graph-ir.md §2.5's example), and for no other
+symbol. There is no separate `max_context` setting: the context length is the value of the cache
+shapes' symbol, which the pipeline chooses (pipelines.md's `max_context`).
+
+1. A missing or extra symbol, or a value outside the symbol's `min`/`max`, is `InvalidInput`
+   naming the symbol.
+2. Every state shape is evaluated with checked arithmetic (dims ≥ 1, element counts in `u64` and
+   `usize`, else `InvalidInput` naming the entry), and its byte size in the entry's dtype (`float`
+   resolved to the compute dtype) must be strictly below the device's largest buffer (§2 step 4),
+   else `OutOfMemory` naming the entry, its size and the limit. These checks run for every entry
+   before anything is allocated.
+3. Every entry is allocated once, filled with zeros of its dtype (its `init`, graph-ir.md §2.5), on
+   the plan's device. If an allocation fails, the entries allocated so far are released and the
+   result is `OutOfMemory` naming the entry. State is never reallocated afterwards: a decode step
+   allocates no state ([placement.md §2](placement.md#2-placement-blocks)'s `state_bytes` counts it at creation).
+4. Every KV cache entry gets `filled = 0` (§7.3).
+
+### 7.2 Calls on a session
+
+A call on a session gives the graph inputs (and optionally params, §3.2), never state values
+(`InvalidInput` naming the entry). The checks of §3 run with the session's state in place of given
+state values; a symbol bound at creation must bind to the same value in the call (`InvalidInput`
+naming the symbol, the session's value and the call's). Session calls run in inference mode in M3:
+a training-mode call on a session is `InvalidInput` (training graphs have no state, training.md
+§2.10). The call returns the graph outputs only.
+
+**Updates.** When the call succeeds, every state entry with an update holds its updated value for
+the next call (graph-ir.md §2.5); the others are unchanged. A KV cache entry is updated **in
+place** by its attention node (graph-ir.md §3.4.2): the runtime moves the cache tensor into the node
+so that the backend sees the only reference, and the write touches positions `[past, past + seq)`
+only, with no copy of the cache per call. The implementation task checks this with a test (the
+device's memory use doesn't grow per decode step, and the cache buffer is the same). Every other
+update produces a new tensor; the session swaps it in when the call succeeds and keeps the old
+value until then.
+
+### 7.3 Filled length
+
+For each KV cache entry the session keeps **`filled`**: how many leading positions hold keys or
+values written by successful calls. It starts at `0`.
+- Before its attention node writes, `past ≤ filled` must hold for both of the node's entries (§3
+  step 5); otherwise `InvalidInput` naming the node, `past` and `filled`. So a call can never attend
+  to a position that no call has written, or that was truncated away.
+- After a successful call, each entry's `filled` is `past + seq` of its node, also when that is
+  less than before (rewriting from `past` makes later positions stale).
+- The session reports `filled` per entry and their minimum (in a model with one `past` they are all
+  equal).
+
+### 7.4 Failed and cancelled calls
+
+A call that fails or is cancelled (§4: between nodes, never inside one) returns nothing (§3) and
+leaves the session usable, without any copy kept for it:
+- every state entry that is not a KV cache entry keeps its value from before the call;
+- every KV cache entry keeps positions `[0, past)` unchanged (its node writes only from `past` on),
+  and its `filled` becomes `past` if its node ran, else stays as it was.
+
+So the caller can retry the same call (same `past`, same tokens), or continue from any shorter
+prefix, and gets exactly the results of an uninterrupted run.
+
+**Exception: device errors.** After a `Backend`, `OutOfMemory` or `Internal` error in a session
+call, the device buffers can't be trusted. The session is marked as **needing a reset**: every later
+call fails with `InvalidInput` ("the session needs a reset", naming the original error kind) until
+`reset`. The pipeline acts on the original error kind: reset, then recompute from the prompt.
+
+### 7.5 Reset and truncation
+
+- **`reset()`** fills every state entry with zeros again (no reallocation), sets every `filled` to
+  `0`, and clears the needs-a-reset mark.
+- **`truncate(n)`** sets `filled = min(filled, n)` for every KV cache entry. It moves no data:
+  positions from `n` on are never read before a later call writes them (graph-ir.md §3.4.2). A graph
+  with state entries that are not KV caches can't be truncated (`UnsupportedOperation` naming the
+  entry), because their value has no prefix.
+- **Prefix reuse** (pipelines.md: the session reuses the longest common token prefix):
+  `truncate(n)` to the common prefix, then a call with `past = n` and the remaining tokens.
+
