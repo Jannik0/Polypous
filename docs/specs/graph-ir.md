@@ -809,9 +809,11 @@ draw(key, i)                  = mix(key + (i + 1) * GAMMA)
 |---|---|---|---|
 | `nn.dropout` | the call's `seed` | the call's `step` | `"dropout:"` + the node path of [runtime.md §5](runtime.md#5-errors) (`drop1`, `layers[3]/drop`, `outer[1]/inner[0]/drop`) |
 | `init` (§2.4.1) | the training seed | `0` | `"init:"` + the param name |
+| Text-generation sampling ([pipelines.md §2.5](pipelines.md#25-sampler)) | the request's `seed` | the number of tokens the request sampled before | `"sample"` |
 
 - A node inside a `repeat` has a different path, and so a different stream, in each iteration.
-- `:` appears in neither node paths nor param names, so a dropout label never equals an init label.
+- `:` appears in neither node paths nor param names, so a dropout label never equals an init label,
+  and `"sample"` (without `:`) equals neither. Sampling draws only `U(0)` of each step's key.
   Two different labels hash to the same `fnv1a` value with a probability of about 2^-64 per pair;
   that would only correlate two streams.
 
@@ -1182,8 +1184,9 @@ All take `x`: `C` and return `out`: `C` with `x.shape`. All are differentiable.
 The ops of decoder-only LLMs that `core` and `nn` can't express cheaply: rotary position embeddings
 and scaled dot-product attention with grouped query heads and a KV cache. Declared as
 `"opsets": { "transformer": 1 }`. Not in the catalog until their implementation task (§3); the
-rules of §3.1 apply. Both ops are **inference only** (Diff. "no (inference only)", §3.1.11), have
-no params, and compute in `f32` in every dtype (§3.1.8).
+rules of §3.1 apply. Both ops are **inference only** (Diff. "no (inference only)", §3.1.11) and
+compute in `f32` in every dtype (§3.1.8). `attention` has no params; `rope` has one optional param,
+`freq_factors` (§3.4.1).
 
 Checked against transformers 5.24.1 (`LlamaRotaryEmbedding`, `apply_rotary_pos_emb`,
 `_compute_linear_scaling_rope_parameters`, `_compute_llama3_parameters`, `repeat_kv`, the eager
@@ -1199,7 +1202,7 @@ heads · head_dim]`; a graph gets there with existing ops and back the same way 
 
 | Op | Inputs | Params | Attributes | Outputs | Shape | Diff. | PyTorch |
 |---|---|---|---|---|---|---|---|
-| `transformer.rope` | `x`: `F`, `[batch, heads, seq, head_dim]`; `positions`: `I`, `[pb, seq]` | — | `style: enum` (`neox`, `interleaved`), `theta: float` (> 0), `rotary_dim: int?` (even, 2…`head_dim`; default `head_dim`), `scaling: enum = "none"` (`none`, `linear`, `llama3`), `factor: float?`, `low_freq_factor: float?`, `high_freq_factor: float?`, `original_max_position: int?` | `out`: `T` | `x.shape` | no (inference only) | `rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, high_freq_factor, original_max_position)`, §3.4.1 |
+| `transformer.rope` | `x`: `F`, `[batch, heads, seq, head_dim]`; `positions`: `I`, `[pb, seq]` | `freq_factors?`: `float`, `[rotary_dim / 2]` (only with `scaling: "none"`) | `style: enum` (`neox`, `interleaved`), `theta: float` (> 0), `rotary_dim: int?` (even, 2…`head_dim`; default `head_dim`), `scaling: enum = "none"` (`none`, `linear`, `llama3`), `factor: float?`, `low_freq_factor: float?`, `high_freq_factor: float?`, `original_max_position: int?` | `out`: `T` | `x.shape` | no (inference only) | `rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, high_freq_factor, original_max_position, freq_factors)`, §3.4.1 |
 | `transformer.attention` | `q`: `F`, `[batch, n_heads, seq, head_dim]`; `k`: `T`, `[batch, n_kv_heads, kv_seq, head_dim]`; `v`: `T`, `[batch, n_kv_heads, kv_seq, v_dim]`; `k_cache?`: `F`, `[batch, n_kv_heads, max_ctx, head_dim]`; `v_cache?`: `F`, `[batch, n_kv_heads, max_ctx, v_dim]`; `past?`: `I`, `[1]` | — | `mask: enum` (`none`, `causal`, `sliding`), `window: int?` (≥ 1; with `sliding` only), `scale: float?` (> 0; default `1/sqrt(head_dim)`), `softcap: float?` (> 0) | `out`: `T`; with the cache: `k_cache`, `v_cache`, each the dtype of its input | `out`: `[batch, n_heads, seq, v_dim]`; `k_cache`, `v_cache`: their inputs' shapes | no (inference only) | `attention_reference(q, k, v, mask, window, scale, softcap, past, k_cache, v_cache)`, §3.4.2 |
 
 #### 3.4.1 `transformer.rope`
@@ -1239,12 +1242,32 @@ rest pass through.
 
   A required attribute that is missing is `missing_attr`; one that isn't allowed, or out of range,
   is `invalid_attr`. Every `float` attribute must be finite.
+- **`freq_factors`** (optional param, M3): per-frequency divisors, one per pair, `[rotary_dim / 2]`
+  (a literal, since `rotary_dim` is). This is how llama.cpp's GGUF files carry Llama 3.1/3.2's
+  `llama3` scaling: its converter writes `rope_freqs.weight` (`F32`, the divisors computed from the
+  `llama3` parameters) and no scaling metadata, and ggml divides each pair's angle by its factor
+  (`theta / ff` in `ggml_rope_cache_init`, the freq factors of `ggml_rope_ext`). Rules:
+  - Allowed only with `scaling: "none"`: with `linear` or `llama3` the node is `invalid_attr` on
+    `scaling` (the factors already are a scaling). A param of another shape is `shape_mismatch`. It
+    has no fans (§2.4.1) and, like the op, no gradient.
+  - **Values** must be finite and `> 0`. They are read **once, as `f32` values**: for a model's
+    loaded weights when the weights are loaded ([runtime.md §2](runtime.md#2-weights): the stored
+    values widened exactly to `f32`, or dequantized, before the cast to the compute dtype, so an
+    `f16` compute dtype doesn't round them), and for params given to a call
+    ([runtime.md §3.2](runtime.md#32-params-given-by-the-caller)) before the call's first node runs
+    (the given tensor widened to `f32`). A non-finite or non-positive value is `InvalidInput` naming
+    the param, the node and the first bad index, and nothing is uploaded or run.
+  - Informative: the factors are `f32` values computed by the converter from an `f32` frequency, so
+    `inv_i / freq_factors[i]` matches the `f64` `llama3` frequencies of step 2 to about `1.2e-7`
+    relative for Llama 3.1-8B's and 3.2-1B's parameters (checked with a NumPy model of the
+    converter). That difference belongs to the GGUF file, not to the op.
 
 **Frequencies and angles: computed in `f64`, rounded once to `f32`.** With `R = rotary_dim` and
 `i = 0 … R/2 − 1`, in IEEE `f64`, in this order:
 1. `inv_i = 1 / theta^((2i) / R)` (transformers' `1.0 / (base ** (arange(0, dim, 2) / dim))`).
 2. Scaling:
-   - `none`: `ω_i = inv_i`.
+   - `none`: `ω_i = inv_i`, or `ω_i = inv_i / f_i` with the param `freq_factors`, `f_i` its `f32`
+     value widened to `f64`.
    - `linear`: `ω_i = inv_i / factor`.
    - `llama3` (transformers' `_compute_llama3_parameters`): with `λ_i = 2π / inv_i` (`π` the `f64`
      nearest), `λ_high = original_max_position / high_freq_factor`,
@@ -1303,9 +1326,12 @@ and `apply_rotary_pos_emb`; checked bit-exact in `f64`):
 
 ```python
 def rope_reference(x, positions, style, theta, rotary_dim=None, scaling="none", factor=None,
-                   low_freq_factor=None, high_freq_factor=None, original_max_position=None):
+                   low_freq_factor=None, high_freq_factor=None, original_max_position=None,
+                   freq_factors=None):
     d = x.shape[-1]; R = rotary_dim or d
     inv = 1.0 / theta ** (torch.arange(0, R, 2, dtype=torch.float64) / R)
+    if freq_factors is not None:                                         # only with scaling "none"
+        inv = inv / freq_factors.to(torch.float32).to(torch.float64)
     if scaling == "linear":
         inv = inv / factor
     elif scaling == "llama3":
@@ -1626,7 +1652,7 @@ of runtime errors, with weight loading and cancellation, is [runtime.md §5](run
 
 | Kind | When |
 |---|---|
-| `InvalidInput` | A binding check of §2.3.4 fails (missing or extra input, wrong dtype or rank, inconsistent symbol, out of `min`/`max`, an inferred dim < 1, overflow), an index is out of range (§3.1.8), a training-mode `nn.batch_norm` has one value per channel (§3.3), a `transformer.rope` position is outside `[0, 2^31 − 1]` (§3.4.1), or a `transformer.attention` `past` is negative or `past + seq` exceeds the cache's `max_ctx` (§3.4.2). Each names the node |
+| `InvalidInput` | A binding check of §2.3.4 fails (missing or extra input, wrong dtype or rank, inconsistent symbol, out of `min`/`max`, an inferred dim < 1, overflow), an index is out of range (§3.1.8), a training-mode `nn.batch_norm` has one value per channel (§3.3), a `transformer.rope` position is outside `[0, 2^31 − 1]` or a `freq_factors` value is not finite and `> 0` (§3.4.1), or a `transformer.attention` `past` is negative or `past + seq` exceeds the cache's `max_ctx` (§3.4.2). Each names the node |
 | `UnsupportedOperation` | The device doesn't support a dtype or (op, dtype) pair of the graph, or the compute dtype (§2.2); or a training-mode call has a compute dtype other than `f32`, or a running statistic with more than one use ([runtime.md §3.1](runtime.md#31-mode)); or a training-mode call, or a call with tracked params or inputs, has an inference-only op (§3.1.11) |
 
 Session failures (state symbols, a `past` beyond what the session holds, a session that needs a

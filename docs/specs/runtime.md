@@ -63,7 +63,12 @@ A **model** is a plan with its params loaded. The weights come from one of two s
   is undone by the reader), the byte range of its data, and an optional host transform that
   polyp-format.md defines (for example Gemma's `1 + w`). The runtime doesn't parse `.polyp` files and
   doesn't rename tensors; tensors of a file that the map doesn't name are not loaded and not an
-  error (a GGUF file's `rope_freqs`, for example).
+  error (a tensor the definition ignores, polyp-format.md §10.5). **Views are not host
+  transforms:** the `.polyp` layer resolves a rule's leading views (a `split` along dim 0, a
+  `reshape` that keeps the last dim; [polyp-format.md §10.4](polyp-format.md#104-quantized-tensors-views-and-host-transforms))
+  into the entry's shape and byte range, so the runtime sees an ordinary tensor of that shape at
+  that range, and a quantized tensor with only views stays quantized. Only the rest of the rule's
+  transforms reach the runtime, as the host transform.
 
 Every file has had its whole header validated by its reader before the runtime sees it. The weight
 files and the map are untrusted.
@@ -124,6 +129,19 @@ files and the map are untrusted.
 6. **Expansion and tying.** Body param references expand to `params_prefix(i) + n` with the
    prefixes of nested repeats concatenated, outer first (graph-ir.md §2.6). Each graph param is
    loaded once, however many nodes or iterations use it.
+7. **Rope frequency factors (M3).** A param used as `freq_factors` of `transformer.rope`
+   (graph-ir.md §3.4.1) is read once as `f32` values on the host, from the stored values widened
+   exactly (or dequantized), before the cast of step 5, and every value must be finite and `> 0`;
+   otherwise `InvalidInput` naming the param, a node using it and the first bad index, before the
+   param is uploaded. The `f32` values are kept with the model for the frequency tables.
+8. **Progress and cancellation (M3).** Loading takes an optional per-param callback and an optional
+   cancellation token. Steps 1–4 (metadata only) run first. Then the params are uploaded one at a
+   time in declaration order: the token is checked before each param (and a set token stops the
+   load with `Cancelled`, freeing every tensor uploaded so far), and after each param is uploaded
+   the callback gets the param's name, its index, the param count, the bytes uploaded so far and
+   the total bytes (the upload sizes of step 4; a declared but unused param counts with 0 bytes).
+   A call without a callback or token behaves as in M1. The facade turns the callback into its
+   `weights_progress` load events ([public-api.md §1.5](public-api.md#15-pretrained-models-and-text-generation-m3)).
 
 Weights are loaded once per model and shared, read-only, by every call that doesn't give its own
 params (§3.2), and by every session (§7).
@@ -231,7 +249,9 @@ file (§2):
   otherwise `InvalidInput` naming the param, the expected and the given dtype, shape or device.
 
 Nothing is cast, copied or moved, and the tensor values aren't inspected. The checks use only
-metadata, so they allocate nothing.
+metadata, so they allocate nothing. The one exception (M3) is a given `freq_factors` param of
+`transformer.rope`: it is read to the host once, widened to `f32`, and checked as in §2 step 7
+(`InvalidInput` naming the param) before the first node runs.
 
 **Tracked tensors and inference-only ops (M3).** If any given param, input or state tensor carries
 autodiff tracking and the graph contains an inference-only op (graph-ir.md §3.1.11), the call
@@ -283,6 +303,7 @@ kinds of binding and device failures.
 | Training mode with a compute dtype other than `f32`, or a running statistic with more than one use (§3.1) | `UnsupportedOperation` |
 | Training-mode `nn.batch_norm` with one value per channel (§3.1) | `InvalidInput` |
 | An inference-only op in a training-mode call, or in a call with tracked tensors (§3.1, §3.2) | `UnsupportedOperation` |
+| `transformer.rope` `freq_factors` value not finite or not `> 0` (§2 step 7, §3.2) | `InvalidInput` |
 | `transformer.rope` position outside `[0, 2^31 − 1]`; `transformer.attention` `past` negative, `past + seq > max_ctx`, or `past > filled` on a session (§3 step 5, §7.3) | `InvalidInput` |
 | Session: state symbols missing, extra, out of range or rebound to another value; state given to a session call; training mode on a session; a call on a session that needs a reset; `truncate` with non-cache state (§7) | `InvalidInput` (`truncate`: `UnsupportedOperation`) |
 | Allocating a session's state fails (§7.1) | `OutOfMemory` |

@@ -756,14 +756,19 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   store `1 + w` already. The HF rule adds 1 (`"hf_transform": [{ "kind": "add", "value": 1 }]`,
   §10.3); the GGUF rule has no transform.
 - **Llama 3.1 and 3.2 GGUF files** carry the `llama3` RoPE scaling only as a tensor,
-  `rope_freqs.weight` (`F32`, `[rotary_dim / 2]`, the frequency divisors that llama.cpp's
+  `rope_freqs.weight` (`F32`, `[rotary_dim / 2]`, the per-frequency divisors that llama.cpp's
   converter computes), and no scaling metadata (checked on community Q4_K_M files of Llama 3.1-8B
-  and 3.2-1B and in the converter). `transformer.rope` (graph-ir.md §3.4.1) has no input for such
-  factors, so until the Graph IR gets one (see the PR's open questions), `llama.polyp` refuses
-  these files with a check: `{ "expr": "!has_tensor('rope_freqs.weight')", "message": "…" }`.
-  transformers' Llama 3.1/3.2 checkpoints carry the scaling in `config.json`
-  (`rope_scaling` or `rope_parameters`: `rope_type`, `factor`, `low_freq_factor`,
-  `high_freq_factor`, `original_max_position_embeddings`) and map to `scaling: "llama3"`.
+  and 3.2-1B and in the converter). `llama.polyp` maps it to `transformer.rope`'s optional param
+  `freq_factors` (graph-ir.md §3.4.1), which applies the divisors with `scaling: "none"`:
+  a param `{ "name": "rope.freq_factors", "dtype": "float", "shape": ["${rotary_dim // 2}"], "when": "has_tensor('rope_freqs.weight')" }`,
+  a rule `{ "param": "rope.freq_factors", "gguf": "rope_freqs.weight", "when": "has_tensor('rope_freqs.weight')" }`
+  (with the same `when`, else it would be `unmatched_rule` for other files, §10.2), and the rope nodes in
+  variants chosen by `when`/`else` (§9.3), since attributes and params can't be left out by an
+  expression: with `freq_factors` (GGUF with the tensor), with `scaling: "llama3"` and its four
+  attributes (transformers' Llama 3.1/3.2 checkpoints, whose `config.json` has `rope_scaling` or
+  `rope_parameters` with `rope_type: "llama3"`, `factor`, `low_freq_factor`, `high_freq_factor`,
+  `original_max_position_embeddings`), and plain (Llama 2 and 3, Mistral). Both sources then give
+  the same frequencies up to the `f32` rounding of the file's factors (about `1.2e-7` relative).
 - **Tied output projections** (Llama 3.2, Gemma 2, Qwen2-0.5B): one param used by `nn.embedding`
   and `nn.linear`, chosen with a templated param name (`head` in §2); it stays quantized for both
   uses (graph-ir.md §2.2).
@@ -848,7 +853,7 @@ So Phi-3's fused `attn_qkv` and `ffn_up` can be split into `q`, `k`, `v` and `ga
 ### 10.5 `ignore`
 
 `ignore` maps a source kind to patterns of tensor names that the definition knows and doesn't use
-(GGUF files may carry `rope_freqs.weight`, older checkpoints `…rotary_emb.inv_freq`). A pattern is
+(older transformers checkpoints carry `…rotary_emb.inv_freq`, which the op recomputes). A pattern is
 1–256 bytes; `*` matches any sequence of characters (also empty, also `.`), every other character
 matches itself, and at most 8 `*` are allowed (`invalid_value`). Patterns are plain strings, not
 template strings. After resolving (§10.6), every
