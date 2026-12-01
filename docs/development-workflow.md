@@ -125,10 +125,22 @@ A new lead starts from this section, [status.md](status.md) (§4 and "Where … 
   owner, who runs it and pastes the report (often with attached logs and tables) back. The owner
   often keeps a local worker alive between tasks; then write a **follow-up prompt** for the existing
   session instead of a fresh one, but make it work for a fresh worker too (one sentence of context).
-- **Reusing a cloud worker (M2):** a worker that wrote a module is the best choice for a follow-up in
-  it (#112 went to the #82 worker, #114 and #115 too). Check its context first
-  (`get_session`: `context_usage`); when it is nearly full, start a fresh worker and put the
-  background into the issue body and the prompt (#118). The owner archives finished worker sessions.
+- **One worker per task; reuse only for fixes of its own work (owner rule, M3; refines M2's
+  practice):**
+  - Every new task (GitHub issue) goes to a **new worker**.
+  - A worker is responsible for its task. It is **reused** for:
+    - small follow-ups, fixes and refinements of its task right after it (PR 157 got a follow-up
+      commit from its own worker after the owner's decisions);
+    - a bug, gap or oversight in its work that the owner, the lead or a later worker finds: the
+      finding goes back to the original author, which fixes its own task.
+  - **Additions, iterations and design changes** that later tasks bring go to **fresh workers**,
+    even when they touch code another worker wrote.
+  - Reuse stays **within one milestone**: once a milestone is completed, its workers are gone, and a
+    finding about its work goes to a fresh worker (with the background in the issue body and the
+    prompt).
+  - Before reusing a worker, check its context (`get_session`: `context_usage`). When it is nearly
+    full, start a fresh worker with the background in the issue body and the prompt (#118).
+  - The owner archives finished worker sessions.
 - **Two-phase tasks (M2):** when the cause or the fix isn't clear, phase 1 only reproduces, measures
   and reports options with a recommendation; no PR. The owner decides; phase 2 implements the chosen
   option. #114 (stack use: measure where the stack goes, then split the frames) and #118 (the
@@ -395,3 +407,5 @@ out of it:
     current as the work brings insights (§8.1, "Lead").
   - Owner decisions that later tasks build on are recorded in one issue body (M3: the spike #129,
     "Owner decisions for M3") and named in each task's issue.
+  - One worker per task; a worker is reused only for follow-ups and fixes of its own task, within
+    the milestone (§8.1, "One worker per task").
