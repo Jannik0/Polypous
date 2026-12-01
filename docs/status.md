@@ -243,7 +243,7 @@ running; the HF path runs end to end on smaller models, owner decision D2 in #12
 
 Specs to refine first: [formats.md](specs/formats.md) (GGUF), [quantization.md](specs/quantization.md),
 [polyp-format.md](specs/polyp-format.md), [pipelines.md](specs/pipelines.md) (text generation), and
-graph-ir.md for the transformer ops; runtime.md for sessions and KV caches. M3 starts with the spike #129, which also records the owner's decisions for M3 (D1–D11).
+graph-ir.md for the transformer ops; runtime.md for sessions and KV caches. M3 starts with the spike #129, which also records the owner's decisions for M3 (D1–D11). Every M3 task is filed on the M3 milestone (#129, #133, #135, #136–#155).
 
 Open items to keep in mind:
 - #64 (CUDA f32 `matmul`): a Burn upgrade task once Burn ships the precision switch. M3's exit
