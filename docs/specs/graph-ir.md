@@ -3,8 +3,11 @@
 **Status:** Binding for M1: §2 (all), §3.1–§3.3 (general rules and the M1 op catalog), §4, §5 and §6.
 Binding for M2 (training): initial values and `trainable` (§2.4, §2.4.1), training mode (§3.1.10),
 gradients (§3.1.11), random values (§3.1.12), the training mode of `nn.batch_norm` and `nn.dropout`
-(§3.3) and `invalid_init` (§4.2). Draft: §3.4 (planned ops) and §7. The `transformer` opset is
-refined in M3. **Crate:** `polypous-ir`
+(§3.3) and `invalid_init` (§4.2). Binding for M3 (pretrained LLMs): quantized params (§2.2), state
+in sessions and KV caches (§2.5), the dtype exception of KV caches (§3.1.2), the numerics of §3.1.8,
+inference-only ops (§3.1.11), quantized weights of `nn.linear` and `nn.embedding` (§3.3), the
+`transformer` opset (§3.4) and the codes and runtime errors it adds (§4.2, §4.4). Draft: §3.5
+(planned ops) and §7. **Crate:** `polypous-ir`
 
 The Graph IR is Polypous' serializable description of a neural network. Visual builders write it,
 `.polyp` files generate it, the trainer trains it, and the runtime executes it. It is **pure data**
@@ -131,8 +134,30 @@ per device, and per op where an op lacks an implementation for a dtype on a back
 - The runtime never converts a dtype silently. It casts only where the graph has `core.cast` or
   where the compute dtype rule above applies.
 
-Quantized formats are **storage dtypes of parameters, not value dtypes.** No M1 op accepts quantized
-params. `nn.linear` and `nn.embedding` will in M3 ([quantization.md](quantization.md)).
+**Quantized storage dtypes (M3).** Quantized formats are **storage dtypes of parameters, not value
+dtypes**: no graph input, state entry, node output or `dtype` attribute can have one, and a graph
+never names one. A `float` param may be stored in a weight file as `f32`, `f16`, `bf16` or a
+quantized format ([quantization.md §1](quantization.md#1-scope)): the native formats `q8_0`, `q4_k`,
+`q5_k` and `q6_k` (GGUF's `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`, quantized along the last dim), and the
+other GGUF types that are dequantized when loading. The rules:
+- **Validation is unchanged.** It doesn't know the storage dtype (that comes from the weight file)
+  and types every `float` param with the compute dtype, quantized or not. A graph is valid or
+  invalid independently of its weights.
+- **Where a quantized param stays quantized.** Only the `weight` of `nn.linear` and of
+  `nn.embedding` (§3.3) runs on the quantized blocks: the runtime computes `nn.linear` with
+  `qmatvec` or `qmatmul`, chosen by the activation row count, and `nn.embedding` with `qget_rows`
+  ([quantization.md §4](quantization.md#4-operations-on-quantized-tensors)). The result is the op's
+  result with the weight dequantized exactly (the format's formula in `f32`) and then used as the
+  compute-dtype param would be, within the tolerance of quantization.md §6.
+- **Every other use** (another op, another role, or `bias`), and a param with a host transform of
+  the `.polyp` weight map, sees the param dequantized to the compute dtype when the model is
+  loaded, once, as [runtime.md §2](runtime.md#2-weights) says. If a
+  param has such a use, every use sees that dequantized tensor; the quantized blocks are not kept.
+- **Tied params** (one param used by `nn.embedding` and `nn.linear`, Llama-3.2's tied output
+  projection) stay quantized for both uses; the blocks are loaded once.
+- A quantized param's last dim (the row length: `in` of `nn.linear`, `dim` of `nn.embedding`) must
+  be a multiple of the format's block size (32 for `q8_0`, 256 for the `_k` formats). That is a
+  property of the weight file, checked when loading (runtime.md §2).
 
 ### 2.3 Shapes and symbolic dims
 
@@ -377,12 +402,29 @@ The runtime keeps state per **session** and places it on the device of the block
   the entry's dtype and its shape must be provably equal to the entry's shape. Nodes that read a
   state entry during a call see the value from the start of the call; the update takes effect for
   the next call.
-- **Until sessions exist (M3)**, the interpreter has no state of its own. A call takes the state
-  values as extra inputs, keyed by state name next to the graph inputs, and returns every state
-  entry as an extra output in a separate map keyed by state name: the updated value, or the input
-  value unchanged if the entry has no update. A missing state value is `InvalidInput`. The caller
-  creates the initial values (zeros of the declared dtype and shape). The call contract of the
-  interpreter is in [runtime.md §3](runtime.md#3-calls).
+- **Stateless calls (M1, unchanged).** A call without a session takes the state values as extra
+  inputs, keyed by state name next to the graph inputs, and returns every state entry as an extra
+  output in a separate map keyed by state name: the updated value, or the input value unchanged if
+  the entry has no update. A missing state value is `InvalidInput`. The caller creates the initial
+  values (zeros of the declared dtype and shape). The call contract of the interpreter is in
+  [runtime.md §3](runtime.md#3-calls).
+
+**Sessions (M3).** A **session** keeps a graph's state between calls on the plan's device
+([runtime.md §7](runtime.md#7-sessions)). It allocates every state entry once, as zeros of its
+declared dtype and shape, with the symbols of state shapes bound when the session is created
+(`max_ctx` in the example above). A call on a session gives only the graph inputs; it reads the
+session's state and, when it succeeds, leaves the updated state in the session. What a call sees is
+the same as in a stateless call: nodes read the state from the start of the call, and updates take
+effect for the next call.
+
+**KV caches (M3).** A state entry that is the `k_cache` or `v_cache` input of a
+`transformer.attention` node (§3.4) is a **KV cache entry**. Its dtype may differ from the compute
+dtype (§3.1.2), and the node writes into it **in place**: the entry is updated by the node's port
+of the same name and has no reader besides the node, so no node can observe the old value after
+the write (§3.4.2, "KV cache entries"; a graph that breaks this is `invalid_kv_cache`, §4.2).
+The node writes only positions `[past, past + seq)` of the cache, so positions before `past` are
+the same before and after the call, whether or not the call succeeds; runtime.md §7 builds the
+session's failure rules and prefix truncation on that.
 
 ### 2.6 Repeat blocks
 
@@ -464,7 +506,10 @@ is checked. `functions` on the graph is `unsupported_in_version` (§2.7), not `u
 Ops are grouped into versioned opsets. **The tables in §3.2 and §3.3 are the M1 op catalog.** The
 catalog in `polypous-ir` implements exactly these rows, and a test checks that its op names match the
 first column of these tables (#39). Each M1 op is one table row whose first cell is the full op name
-in backticks. Ops in §3.4 are planned and not part of M1.
+in backticks. §3.4 specifies the `transformer` opset of M3 in the same form. It is binding, but not
+in the catalog until its implementation task adds it: until then `"transformer"` in `opsets` is
+`unsupported_opset`, and the catalog test reads §3.2 and §3.3 only (it stops at §3.4's heading).
+The task that adds the ops to the catalog extends the test to §3.4. Ops in §3.5 are planned.
 
 ### 3.1 General rules
 
@@ -488,6 +533,14 @@ promotion: `add(f16, f32)` and `linear(f32 x, f16 weight)` are `dtype_mismatch` 
 convert with `core.cast`. Index inputs (`index`, `ids`) are an exception: they accept `i32` or
 `i64` regardless of the other inputs. An input whose dtype is outside its class is
 `unsupported_dtype`.
+
+**KV cache exception (M3).** The `k_cache` and `v_cache` inputs of `transformer.attention` (§3.4)
+may have any float dtype (`F`), independently of `q`, `k`, `v` and of each other. The default for
+`.polyp` graphs is an `f16` cache with any compute dtype (owner decision of 2026-12-01, PR 131).
+The op converts explicitly: new keys and values are rounded once to the cache dtype when they are
+written (round to nearest, ties to even; beyond the cache dtype's range, `±inf`), and the cache is
+read as `f32` (exact). This is the only place where values of different float dtypes meet without a
+`core.cast`; everywhere else the strict rule above holds.
 
 The output dtype is the input dtype unless the table says otherwise. In particular, `core.sum` and
 `core.cumsum` of `i32` give `i32` (PyTorch gives `i64`; fixtures cast the reference).
@@ -616,6 +669,10 @@ A wrong JSON type, a value outside the listed range, an unknown enum value or a 
   `log_softmax`, `core.matmul`, `nn.linear`, `nn.conv1d`, `nn.conv2d`, `nn.avg_pool2d`, `nn.adaptive_avg_pool2d`
   and the normalization ops (`nn.batch_norm`, `nn.layer_norm`, `nn.group_norm`, `nn.rms_norm`,
   params included) compute in `f32` and round once to the dtype. The output dtype is unchanged.
+- **`transformer` ops compute in `f32` in every dtype** (§3.4): `transformer.rope` rotates in `f32`
+  with an `f32` table of cosines and sines computed in `f64`, and `transformer.attention` computes
+  scores, softcap, softmax and the weighted sum in `f32`, reading the KV cache as `f32` whatever its
+  dtype. The output is rounded once to the dtype of `x` (`q`).
 
 #### 3.1.9 The PyTorch column
 
@@ -697,6 +754,22 @@ own results there are irregular and are not the reference. For example (informat
 slice holding NaN gives NaN to the whole slice, `maximum(NaN, 1)` passes `g` to both inputs,
 `clamp(NaN)` gives `0` with scalar bounds and `g` with tensor bounds, `relu'(NaN) = 1`, and
 `max_pool2d` sends the gradient to a NaN in the window.
+
+**Inference-only ops (M3).** An op whose Diff. column says "no (inference only)" has no gradient
+in this version (owner decision D8 for M3, #129): the `transformer` ops of §3.4. They are not
+differentiable "no" ops like the comparisons, which pass no gradient and are fine in training; a
+graph that contains one can't be trained at all, because a model whose gradient silently stops at
+the attention would train wrong. So:
+- a training-mode call of a graph that contains an inference-only op (after expanding repeats) fails
+  before any node runs with `UnsupportedOperation` naming the first such node in plan order
+  ([runtime.md §3.1](runtime.md#31-mode));
+- an inference-mode call whose given params or inputs carry autodiff tracking (§3.1.10) fails the
+  same way, before any node runs, if the graph contains an inference-only op;
+- the trainer refuses such a graph when it is created, with the same error (training.md §2.10
+  step 2, which already refuses graphs with state, gets this check with the implementation task).
+
+Gradients for them are later work; adding them changes no inference result, so it is not a new
+opset version (§5).
 
 **Dtypes.** Gradients are `f32` only in M2 (owner decision 6 for M2): the trainer and training mode
 require the compute dtype `f32`, and other compute dtypes are `UnsupportedOperation`
@@ -958,8 +1031,10 @@ These ops have no tensor inputs (except `full_like`) and are not differentiable.
 ### 3.3 `nn` (v1, M1)
 
 All `nn` ops take float inputs. Their params are graph params with dtype `float`, seen in the
-compute dtype `C` (§2.2), so a float input `x` must have dtype `C`. **No `nn` op accepts quantized
-params in M1.** Param shapes are literals, so channel dims of `x` that must match a param must be
+compute dtype `C` (§2.2), so a float input `x` must have dtype `C`. **Quantized params (M3):** the
+`weight` of `nn.linear` and of `nn.embedding` may be stored quantized and stays quantized on the
+device; every other param in quantized storage is dequantized when loading (§2.2, notes below).
+Param shapes are literals, so channel dims of `x` that must match a param must be
 provably equal to that literal. Optional params are marked `?`.
 
 #### Layers
@@ -979,6 +1054,16 @@ provably equal to that literal. Optional params are marked `?`.
 - `linear`: `x` has rank 1–6; its last dim must be provably equal to `in`.
 - `embedding`: the output rank is the rank of `ids` + 1, so `ids` has rank ≤ 5. Out-of-range
   indices: §3.1.8. `padding_idx`, `max_norm` and sparse gradients are not supported.
+- **Quantized `weight` (M3, §2.2).** `linear` with a quantized `weight` computes
+  `x · dequant(weight)ᵀ + bias`, where `dequant` is the format's exact `f32` dequantization
+  ([quantization.md §2](quantization.md#2-block-layouts-reference)), accumulating in `f32` and
+  rounding once to `C`; `bias` is never quantized. The runtime picks `qmatvec` or `qmatmul` by the
+  number of rows of `x` (the product of all its dims but the last), which changes no result beyond
+  quantization.md §6's tolerance. `embedding` with a quantized `weight` gives the rows
+  `dequant(weight)[ids]`, rounded once to `C`: exact for `C = f32`. Validation, shapes and the
+  out-of-range index rule are unchanged. Quantized weights are inference only in M3: a trainer can't
+  train them, and a training-mode call or tracked params never see them, because a trainer gives its
+  own `f32` params ([runtime.md §3.2](runtime.md#32-params-given-by-the-caller)).
 - Conv and pool output size per spatial dim (`H` with `kh`, `s`, `p`, `dl`; pools use the kernel
   size as `k` and `dl = 1` where there is no dilation):
   `H_out = (H + 2*p - dl*(k - 1) - 1) // s + 1`, which must be ≥ 1.
@@ -1058,6 +1143,20 @@ provably equal to that literal. Optional params are marked `?`.
   `num_groups`).
 - `rms_norm`: `eps` is required. PyTorch's default (`None`, meaning the dtype's machine epsilon)
   differs between dtypes, and models always state their epsilon.
+- `rms_norm` and the LLM families of M3, checked against transformers 5.24.1's `LlamaRMSNorm`,
+  `MistralRMSNorm`, `Qwen2RMSNorm`, `Phi3RMSNorm` and `Gemma2RMSNorm`: all compute
+  `x · rsqrt(mean(x²) + eps)` over the last dim in `f32`, with `eps` inside the square root, as
+  `nn.rms_norm` does (`normalized_shape` = `[hidden]`). Two differences, neither needing a new op:
+  - **Gemma 2** multiplies by `1 + weight` (its stored weights are offsets from 1). The graph uses
+    plain `nn.rms_norm` with the weight `1 + w`: llama.cpp's converter already stores `1 + w` in
+    GGUF files (`norm.weight` tensors, `conversion/gemma.py`), and for transformers checkpoints the
+    `.polyp` file adds 1 when loading (a weight transform of polyp-format.md). In `f32` the sum is
+    rounded once, as in Gemma's `f32` code.
+  - **Where `weight` is applied in `f16`/`bf16`.** Llama, Mistral, Qwen2 and Phi-3 round the
+    normalized `x` to the input dtype before multiplying by `weight`, in the input dtype; Gemma 2
+    multiplies in `f32` and rounds once. `nn.rms_norm` computes in `f32` and rounds once (§3.1.8),
+    as Gemma does; for the others that differs by at most one rounding (half an ulp of the dtype),
+    which the f16/bf16 model tolerances cover. In `f32` all agree.
 
 #### Activations
 
@@ -1078,24 +1177,344 @@ All take `x`: `C` and return `out`: `C` with `x.shape`. All are differentiable.
   and `gelu_tanh` of `-inf` are NaN (`-inf · 0`), as in PyTorch. `gelu(+inf)` is `+inf` (PyTorch's
   `f64` kernel agrees; its `f32` CPU kernel gives NaN).
 
-### 3.4 Planned ops (not M1)
+### 3.4 `transformer` (v1, M3)
 
-Not in the M1 catalog. A graph that uses them fails validation with `unknown_op`.
+The ops of decoder-only LLMs that `core` and `nn` can't express cheaply: rotary position embeddings
+and scaled dot-product attention with grouped query heads and a KV cache. Declared as
+`"opsets": { "transformer": 1 }`. Not in the catalog until their implementation task (§3); the
+rules of §3.1 apply. Both ops are **inference only** (Diff. "no (inference only)", §3.1.11), have
+no params, and compute in `f32` in every dtype (§3.1.8).
+
+Checked against transformers 5.24.1 (`LlamaRotaryEmbedding`, `apply_rotary_pos_emb`,
+`_compute_linear_scaling_rope_parameters`, `_compute_llama3_parameters`, `repeat_kv`, the eager
+attention of Llama and Gemma 2, `masking_utils`), PyTorch 2.15.0's `F.scaled_dot_product_attention`,
+and llama.cpp's ggml at commit `75bfc7d` (2026-12-01; `ggml_compute_forward_rope_flt` and
+`rotate_pairs` in `ggml/src/ggml-cpu/ops.cpp`, `llama_hparams::is_masked_swa` in
+`src/llama-hparams.h`, `llama_model_rope_type` in `src/llama-model.cpp`).
+
+**Layout.** Queries, keys, values and caches are `[batch, heads, seq, head_dim]`, PyTorch's layout
+(`F.scaled_dot_product_attention`, transformers' attention). `nn.linear` gives `[batch, seq,
+heads · head_dim]`; a graph gets there with existing ops and back the same way (§3.4.3):
+`core.reshape` to `[batch, seq, heads, head_dim]`, then `core.transpose` of dims 1 and 2.
+
+| Op | Inputs | Params | Attributes | Outputs | Shape | Diff. | PyTorch |
+|---|---|---|---|---|---|---|---|
+| `transformer.rope` | `x`: `F`, `[batch, heads, seq, head_dim]`; `positions`: `I`, `[pb, seq]` | — | `style: enum` (`neox`, `interleaved`), `theta: float` (> 0), `rotary_dim: int?` (even, 2…`head_dim`; default `head_dim`), `scaling: enum = "none"` (`none`, `linear`, `llama3`), `factor: float?`, `low_freq_factor: float?`, `high_freq_factor: float?`, `original_max_position: int?` | `out`: `T` | `x.shape` | no (inference only) | `rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, high_freq_factor, original_max_position)`, §3.4.1 |
+| `transformer.attention` | `q`: `F`, `[batch, n_heads, seq, head_dim]`; `k`: `T`, `[batch, n_kv_heads, kv_seq, head_dim]`; `v`: `T`, `[batch, n_kv_heads, kv_seq, v_dim]`; `k_cache?`: `F`, `[batch, n_kv_heads, max_ctx, head_dim]`; `v_cache?`: `F`, `[batch, n_kv_heads, max_ctx, v_dim]`; `past?`: `I`, `[1]` | — | `mask: enum` (`none`, `causal`, `sliding`), `window: int?` (≥ 1; with `sliding` only), `scale: float?` (> 0; default `1/sqrt(head_dim)`), `softcap: float?` (> 0) | `out`: `T`; with the cache: `k_cache`, `v_cache`, each the dtype of its input | `out`: `[batch, n_heads, seq, v_dim]`; `k_cache`, `v_cache`: their inputs' shapes | no (inference only) | `attention_reference(q, k, v, mask, window, scale, softcap, past, k_cache, v_cache)`, §3.4.2 |
+
+#### 3.4.1 `transformer.rope`
+
+Rotary position embedding (Su et al., 2021) of the first `rotary_dim` features of each head; the
+rest pass through.
+
+**Inputs and attributes.**
+- `x` has rank 4. `head_dim` (its last dim) must be a literal, and `rotary_dim` (default
+  `head_dim`) an even literal with `2 ≤ rotary_dim ≤ head_dim`, else `invalid_attr` (or
+  `shape_mismatch` if `head_dim` is odd and `rotary_dim` is left out).
+- `positions` has rank 2. Its last dim must be provably equal to `x`'s `seq` (dim 2), its first the
+  literal `1` or provably equal to `batch` (broadcast over the batch, §3.1.3). Positions are
+  **values, not dims**, so one plan serves every position, and the output shape doesn't depend on
+  them. A graph builds them from a `past` input with existing ops (§3.4.3), or takes them as a graph
+  input.
+- **Position values** must satisfy `0 ≤ p ≤ 2^31 − 1`. They are checked before the op runs, like
+  indices (§3.1.8): a value outside is `InvalidInput` naming the node, never a panic.
+- `style`: `neox` rotates **halves**: feature `j` with feature `j + rotary_dim/2`, for
+  `j < rotary_dim/2` (transformers' `rotate_half`; llama.cpp's `GGML_ROPE_TYPE_NEOX`).
+  `interleaved` rotates **adjacent pairs**: feature `2i` with `2i + 1` (GPT-J; llama.cpp's
+  `GGML_ROPE_TYPE_NORMAL`, mode 0). Both rotate the pair of frequency index `i` by the same angle;
+  `interleaved` is `neox` applied to the features reordered as `0, 2, 4, …, 1, 3, 5, …`, and back.
+  The style follows the weights, not the architecture: Llama checkpoints in transformers' layout
+  use `neox`, while llama.cpp's converter permutes Llama's `q`/`k` projection rows for GGUF, so the
+  same model from a GGUF file uses `interleaved` (llama.cpp runs `LLM_ARCH_LLAMA` in mode
+  `NORMAL`). Qwen2, Gemma 2 and Phi-3 use `neox` from both sources.
+- `theta` is the base (`rope_theta`: `10000` for Llama 2, `500000` for Llama 3). It must be finite.
+- `scaling` and its attributes (D7 for M3: `none`, `linear`, `llama3`; `ntk`, `yarn` and Phi-3's
+  `longrope` are later, §3.5):
+
+  | `scaling` | Required attributes | Others |
+  |---|---|---|
+  | `none` | — | `factor`, `low_freq_factor`, `high_freq_factor`, `original_max_position` not allowed |
+  | `linear` | `factor` (> 0) | the three `llama3` attributes not allowed |
+  | `llama3` | `factor` (> 0), `low_freq_factor` (> 0), `high_freq_factor` (> `low_freq_factor`), `original_max_position` (≥ 1) | — |
+
+  A required attribute that is missing is `missing_attr`; one that isn't allowed, or out of range,
+  is `invalid_attr`. Every `float` attribute must be finite.
+
+**Frequencies and angles: computed in `f64`, rounded once to `f32`.** With `R = rotary_dim` and
+`i = 0 … R/2 − 1`, in IEEE `f64`, in this order:
+1. `inv_i = 1 / theta^((2i) / R)` (transformers' `1.0 / (base ** (arange(0, dim, 2) / dim))`).
+2. Scaling:
+   - `none`: `ω_i = inv_i`.
+   - `linear`: `ω_i = inv_i / factor`.
+   - `llama3` (transformers' `_compute_llama3_parameters`): with `λ_i = 2π / inv_i` (`π` the `f64`
+     nearest), `λ_high = original_max_position / high_freq_factor`,
+     `λ_low = original_max_position / low_freq_factor` and
+     `s_i = (original_max_position / λ_i − low_freq_factor) / (high_freq_factor − low_freq_factor)`:
+     `ω_i = inv_i` if `λ_i < λ_high`; `ω_i = inv_i / factor` if `λ_i > λ_low`; otherwise
+     `ω_i = (1 − s_i) · inv_i / factor + s_i · inv_i`. The three branches meet continuously at
+     `λ_high` (`s = 1`) and `λ_low` (`s = 0`), so the boundary conventions of transformers (strict
+     `<` and `>`) and llama.cpp (whose converter writes `1 / ((1 − s)/factor + s)` as per-frequency
+     divisors into GGUF's `rope_freqs`) agree. Positions beyond `original_max_position` need no other
+     rule: `llama3` scaling depends only on the frequency.
+3. `φ_{p,i} = p · ω_i`, and `c_{p,i} = cos φ_{p,i}`, `s_{p,i} = sin φ_{p,i}`, each **rounded once to
+   `f32`** (round to nearest, ties to even). The result is a table of `f32` values.
+
+`pow`, `cos` and `sin` come from the host platform's `f64` math library (not correctly rounded, but
+within about 1 ulp of `f64`, far below the `f32` rounding). `attention_factor` (YaRN's magnitude
+scaling) is `1` for all three kinds and has no attribute.
+
+Why `f64` on the host: the references disagree with the exact values, and with each other, by more
+than the `f32` tolerance. Measured (transformers 5.24.1, PyTorch 2.15.0, NumPy model of ggml's
+`ggml_rope_cache_init`; max absolute error of `cos` and `sin` against exact `f64`, `head_dim` 128):
+
+| Position | transformers (`f32` angle `p · inv`) | ggml (`f32` `θ *= theta_scale`) | `f64`, rounded once to `f32` |
+|---|---|---|---|
+| 511 | 1.8e-5 | 3.9e-5 | 3.0e-8 |
+| 4,095 | 1.4e-4 | 5.0e-4 | 3.0e-8 |
+| 8,191 | 4.0e-4 | 9.3e-4 | 3.0e-8 |
+| 131,071 | 4.2e-3 | 1.2e-2 | 3.0e-8 |
+
+(`theta` 10000; with Llama 3's `theta` 500000 and `llama3` scaling the `f32` errors are of the same
+order: 2.0e-4 and 2.9e-4 at 4,095.) An `f32` angle grows its error with the position, from about
+position 500 on beyond the `f32` elementwise tolerance; the `f64` table stays at the `f32` rounding
+of `cos` and `sin` at every position. On top of that, Vulkan's `cos`/`sin` precision is only
+defined for arguments in `[−π, π]` (SPIR-V's `GLSL.std.450` precision rules), and angles reach
+`2^31`. The table depends only on the positions and the attributes, so the runtime may compute it
+once per call for every node with the same `positions` value and attributes (a read of the
+positions to the host, which the range check needs anyway). How the values reach the device is
+the implementation's choice; the values are not.
+
+**Rotation, in `f32`.** `x` is converted to `f32` (exact). For each batch row `b`, head and
+sequence index `t`, with `p = positions[b or 0, t]`, `c_i = c_{p,i}`, `s_i = s_{p,i}`:
+
+| `style` | Pair of frequency `i` | Result |
+|---|---|---|
+| `neox` | `a = x[i]`, `b = x[i + R/2]` | `out[i] = a·c_i − b·s_i`, `out[i + R/2] = b·c_i + a·s_i` |
+| `interleaved` | `a = x[2i]`, `b = x[2i + 1]` | `out[2i] = a·c_i − b·s_i`, `out[2i + 1] = b·c_i + a·s_i` |
+
+`out[j] = x[j]` for `j ≥ R` (copied exactly). The result is rounded once to `x`'s dtype. The two
+products and the sum are separate `f32` operations, but a device may contract them into an FMA
+(ADR-0015, M3-1, M3-2); the tolerance covers it. NaN and infinities in `x` follow IEEE 754 through
+the formulas (an infinity times `s_i = 0` is NaN, as in transformers).
+
+**The PyTorch column** is this function, transformers' rotary code evaluated in `f64` with the
+`f32` table (`neox` with `rotary_dim < head_dim` is exactly transformers' partial rotary of Phi-3
+and `apply_rotary_pos_emb`; checked bit-exact in `f64`):
+
+```python
+def rope_reference(x, positions, style, theta, rotary_dim=None, scaling="none", factor=None,
+                   low_freq_factor=None, high_freq_factor=None, original_max_position=None):
+    d = x.shape[-1]; R = rotary_dim or d
+    inv = 1.0 / theta ** (torch.arange(0, R, 2, dtype=torch.float64) / R)
+    if scaling == "linear":
+        inv = inv / factor
+    elif scaling == "llama3":
+        wl = 2 * math.pi / inv
+        s = (original_max_position / wl - low_freq_factor) / (high_freq_factor - low_freq_factor)
+        inv = torch.where(wl < original_max_position / high_freq_factor, inv,
+              torch.where(wl > original_max_position / low_freq_factor, inv / factor,
+                          (1 - s) * inv / factor + s * inv))
+    ang = positions.to(torch.float64)[:, None, :, None] * inv            # [pb, 1, seq, R/2]
+    cos = torch.cos(ang).to(torch.float32).to(torch.float64)             # the f32 table
+    sin = torch.sin(ang).to(torch.float32).to(torch.float64)
+    xr, xp = x.to(torch.float64)[..., :R], x.to(torch.float64)[..., R:]
+    a, b = (xr[..., :R // 2], xr[..., R // 2:]) if style == "neox" else (xr[..., 0::2], xr[..., 1::2])
+    ra, rb = a * cos - b * sin, b * cos + a * sin
+    r = torch.cat([ra, rb], -1) if style == "neox" else torch.stack([ra, rb], -1).flatten(-2)
+    return torch.cat([r, xp], -1).to(x.dtype)
+```
+
+#### 3.4.2 `transformer.attention`
+
+Scaled dot-product attention with grouped query heads, an optional KV cache and the masks of the
+M3 model families.
+
+**Shapes.** All inputs have rank 4 (`rank_mismatch` otherwise). Dims that must agree are provably
+equal (§2.3.3), else `shape_mismatch`:
+- `batch` (dim 0) of every input but `past`.
+- `n_heads` (dim 1 of `q`) and `n_kv_heads` (dim 1 of `k`, `v` and the caches) are literals, and
+  `n_kv_heads` divides `n_heads` (`shape_mismatch` naming both). `n_kv_heads = n_heads` is
+  multi-head attention, `1 < n_kv_heads < n_heads` grouped-query attention, `n_kv_heads = 1`
+  multi-query attention. There are no `n_heads`/`n_kv_heads` attributes: the shapes carry them,
+  and an attribute could only repeat them or contradict them.
+- `head_dim` (dim 3 of `q`, `k`, `k_cache`) and `v_dim` (dim 3 of `v`, `v_cache`) are literals.
+- **Without the cache**, `k` and `v` have the same `kv_seq` (dim 2). With `mask` `causal` or
+  `sliding`, `kv_seq` must be provably equal to `seq`; with `none` it may differ, which is
+  cross-attention (keys and values from another input, for example an encoder's output).
+- **With the cache**, `k_cache`, `v_cache` and `past` are all given (one or two of them alone is
+  `missing_input` naming the absent ones), and `k`, `v` are the new tokens' keys and values:
+  `kv_seq` is provably equal to `seq`. `max_ctx` (dim 2 of the caches) is any dim, provably equal
+  between the two caches. The caches are KV cache state entries (below).
+- `past` is `I` with shape `[1]` (literal).
+
+**Attributes.** `mask` is required: a forgotten causal mask would give a valid graph with wrong
+results. `window` is required with `sliding` (`missing_attr`) and not allowed otherwise
+(`invalid_attr`). `scale` defaults to `1/sqrt(head_dim)`, computed in `f64`; `scale` and
+`softcap` are finite and rounded once to `f32` (Gemma 2 sets `scale` to
+`query_pre_attn_scalar^-0.5` and `softcap` to `attn_logit_softcapping`).
+
+**Semantics.** With `g = n_heads / n_kv_heads`, query head `h` uses key/value head `⌊h / g⌋`
+(consecutive query heads share a key/value head: transformers' `repeat_kv`, PyTorch's
+`enable_gqa`, ggml's broadcast in `ggml_mul_mat`). Implementations must not copy the keys and
+values per query head (§3.4.3 says how a composed implementation avoids it).
+
+1. **Keys and values.** Without the cache: `K = k`, `V = v`, `L = kv_seq`, and query row `i` has
+   the index `t_i = i`. With the cache, the node first writes the new tokens:
+   `k_cache[:, :, past + i, :] = k[:, :, i, :]` for `0 ≤ i < seq`, each value rounded once to the
+   cache's dtype (§3.1.2), and the same for `v` into `v_cache`. Then `K = k_cache[:, :, 0:L]`,
+   `V = v_cache[:, :, 0:L]` with `L = past + seq`, and `t_i = past + i`. Keys and values are read
+   back from the cache after the write, so the new tokens' own keys and values are also used at
+   the cache's precision, as llama.cpp does.
+2. **Allowed keys.** Key `j < L` is allowed for row `i` when:
+   - `none`: always;
+   - `causal`: `j ≤ t_i`;
+   - `sliding`: `j ≤ t_i` and `t_i − j < window`, so each row attends to at most `window` keys,
+     itself included. This is the convention of transformers 5.24.1 (`sliding_window_overlay`:
+     `kv_idx > q_idx − sliding_window`) and of llama.cpp (`is_masked_swa`, `LLAMA_SWA_TYPE_STANDARD`:
+     masked if `p1 − p0 ≥ n_swa`); they agree (Mistral's `sliding_window` and Gemma 2's
+     `sliding_window` are this `window`). Older code that attended `window + 1` keys is not the
+     reference.
+   With `causal` and `sliding`, key `t_i` itself is always allowed (`t_i < L`), and with `none`,
+   `L ≥ 1`: **no row has every key masked**, so the masked-softmax corner case of PyTorch (a row of
+   `−inf` gives NaN) can't occur. Explicit mask inputs, which could mask a whole row, are later
+   (§3.5).
+3. **Scores, in `f32`.** `q`, `K` and `V` are converted to `f32` (exact). For each allowed `(i, j)`
+   and head `h`: `z = scale · (q_h,i · K_⌊h/g⌋,j)`; with `softcap`, `z = softcap · tanh(z / softcap)`
+   (Gemma 2's order: scale, then softcap, then the mask).
+4. **Softmax and output, in `f32`.** `p_ij = exp(z_ij − m_i) / Σ_j' exp(z_ij' − m_i)` over the allowed
+   keys (`m_i` the largest allowed score; disallowed keys have `p = 0`), and
+   `out_h,i = Σ_j p_ij · V_⌊h/g⌋,j`, rounded once to `T`.
+
+**Numerics.** All of steps 3–4 are `f32` whatever the dtypes of the inputs and caches (owner
+decision: attention computes in `f32`, PR 131). The summation order of the dot products and of the
+weighted sum is not specified (the tolerance is testing-strategy.md §2's attention row). With finite
+inputs the result is as above. A row whose query, or one of its allowed keys or values, holds a NaN
+or an infinity gives NaN in that row (an infinite score included); whether a non-finite value in a
+key or value that is **not** allowed affects a row is unspecified (PyTorch's additive masks and
+`P · V` products let it through, a `where`-mask doesn't), but it never panics. A finite value
+beyond the cache dtype's range becomes `±inf` when written (§3.1.2).
+
+**The cache write and `past`.**
+- The node writes only cache positions `[past, past + seq)` and reads only `[0, past + seq)`.
+  Positions `≥ past + seq` keep whatever they held and are never read, so their content (zeros,
+  older tokens, or tokens of a failed call) can't affect a result.
+- `past` must satisfy `0 ≤ past` and `past + seq ≤ max_ctx`, else **`InvalidInput` naming the node,
+  `past`, `seq` and `max_ctx`**, raised before the node writes anything. When `past` is a graph
+  input (the usual case, §3.4.3), the runtime reads it and checks every attention node that uses it
+  before the first node of the call runs ([runtime.md §3](runtime.md#3-calls)), so nothing runs.
+  Otherwise the check runs when the node runs.
+- Several attention nodes may share one `past` value (every layer of a model does); the runtime
+  reads it once per call.
+- `batch > 1` shares one `past` for every row. Per-row positions in the cache are later (§3.5).
+
+**KV cache entries.** `k_cache` and `v_cache` must each be a state entry (§2.5) of the node's scope
+(the root, or the `repeat` body the node is in), and two different entries. For each, the scope's
+`state_updates` must update that entry with exactly this node's port of the same name
+(`"layers.{i}.k": "attn:k_cache"` in a body), and the entry and the port may have **no other use**:
+no other node, output or update reads the entry or the port. A graph that breaks any of these is
+`invalid_kv_cache` on the node (§4.2). This makes the in-place write unobservable: the only reader of
+the old value is the node that overwrites it, so the runtime updates the cache in place, without a
+copy per token, and §2.5's rule (readers see the start-of-call value, updates take effect for the next
+call) still holds. The cache ports exist only when the cache inputs are given; a reference to them
+otherwise is `unknown_reference`.
+
+**Implementation (M3).** Composed of `DynTensor` ops (owner decision, PR 131): the cache write,
+`matmul`, scale, `tanh`, a mask by `where`, `softmax`, `matmul`, with the query heads grouped per
+key/value head (below) so keys and values aren't copied. A fused kernel is later performance work and
+must give the same results within the tolerance; it doesn't change the op's semantics.
+
+**The PyTorch column** is this function (transformers' eager attention with `repeat_kv`, Gemma 2's
+softcap and `masking_utils`' masks, in `f64`; equal to `F.scaled_dot_product_attention(q, K, V,
+attn_mask=allowed, scale=scale, enable_gqa=True)` without softcap, checked to 4e-16):
+
+```python
+def attention_reference(q, k, v, mask, window=None, scale=None, softcap=None,
+                        past=None, k_cache=None, v_cache=None):
+    s = q.shape[2]
+    scale = q.shape[3] ** -0.5 if scale is None else scale
+    if k_cache is not None:
+        k_cache, v_cache = k_cache.clone(), v_cache.clone()
+        k_cache[:, :, past:past + s] = k.to(k_cache.dtype)       # rounded to the cache dtype
+        v_cache[:, :, past:past + s] = v.to(v_cache.dtype)
+        K, V, t = k_cache[:, :, :past + s], v_cache[:, :, :past + s], past + torch.arange(s)
+    else:
+        K, V, t = k, v, torch.arange(s)
+    g = q.shape[1] // K.shape[1]
+    K = K.to(torch.float64).repeat_interleave(g, dim=1)
+    V = V.to(torch.float64).repeat_interleave(g, dim=1)
+    z = (q.to(torch.float64) @ K.transpose(-1, -2)) * scale
+    if softcap is not None:
+        z = softcap * torch.tanh(z / softcap)
+    j = torch.arange(K.shape[2])
+    allowed = torch.ones(s, K.shape[2], dtype=torch.bool)
+    if mask in ("causal", "sliding"):
+        allowed = j[None, :] <= t[:, None]
+    if mask == "sliding":
+        allowed &= (t[:, None] - j[None, :]) < window
+    out = torch.softmax(z.masked_fill(~allowed, float("-inf")), -1) @ V
+    return out.to(q.dtype), k_cache, v_cache                   # the cache ports: k_cache, v_cache
+```
+
+#### 3.4.3 Building transformer blocks from these ops
+
+Informative, for `.polyp` authors (polyp-format.md) and tests; every op used here exists.
+
+- **Projections to heads.** `q = nn.linear(x)` `[batch, seq, n_heads · head_dim]` →
+  `core.reshape` `["batch", "seq", n_heads, head_dim]` → `core.transpose` (`dim0: 1`, `dim1: 2`) →
+  `[batch, n_heads, seq, head_dim]`; the same for `k` and `v` with `n_kv_heads`. Fused projections
+  (Phi-3's `qkv_proj`, `gate_up_proj`) are one `nn.linear` and a `core.split` on the last dim.
+  Qwen2's `q`/`k`/`v` biases are `nn.linear`'s `bias`.
+- **Back.** `out` → `core.transpose` (1, 2) → `core.reshape` `["batch", "seq", n_heads · v_dim]` →
+  `nn.linear` (`o_proj`).
+- **Positions from `past`.** `past` is a graph input `{ "dtype": "i64", "shape": [1] }` (`i32` on
+  devices without `i64`). `core.arange` (`end: "seq"`) → `core.add` with `past` (broadcast) →
+  `core.unsqueeze` (`dim: 0`) gives `positions` `[1, seq]`. `rope` runs on `q` and `k` after the
+  transpose, before `attention`.
+- **Grouped queries without copies.** A composed implementation reshapes `q` `[b, n_heads, s, d]`
+  to `[b, n_kv_heads, g · s, d]` (consecutive heads share a key/value head), so one batched
+  `matmul` with `K` `[b, n_kv_heads, L, d]` covers the whole group; the causal index of row `r` of a
+  group is `t_(r mod s)`. This is how the spike computed GQA (PR 131, question 6).
+- **Gated MLPs are composed** (no `swiglu`/`geglu` op): Llama, Mistral and Qwen2's
+  `down(silu(gate(x)) · up(x))` is `nn.linear` ×2, `nn.silu`, `core.mul`, `nn.linear`; Phi-3's
+  fused `gate_up_proj` adds a `core.split`; Gemma 2's `gelu_pytorch_tanh` is `nn.gelu_tanh`. No
+  weight layout needs a fused op (a fused weight is split by `core.split`; GGUF stores `gate` and
+  `up` separately), and the fused op would only save one intermediate tensor per layer, which is
+  performance work for later.
+- **Last-position logits.** For generation only the last position's logits are needed: `core.slice`
+  (`dim: 1`, `start: -1`) on the hidden states `[batch, seq, hidden]` gives `[batch, 1, hidden]` for
+  any `seq` (checked against `polypous-ir`'s inference: the negative literal counts from the end,
+  §3.2), before the final norm and the output projection, so the vocabulary-sized matmul runs on one
+  row.
+- **Gemma 2's final logit softcap** (`final_logit_softcapping`) is `core.div`, `core.tanh`,
+  `core.mul` with `[1]` constants.
+- **The KV cache** of each layer is two body state entries of the `repeat`, shaped
+  `["batch", n_kv_heads, "max_ctx", head_dim]` with dtype `f16` (the default, PR 131) or `float`,
+  updated by the attention node's ports.
+
+### 3.5 Planned ops
+
+Not in the catalog. A graph that uses them fails validation with `unknown_op`.
 
 - `core`: `pad` modes `reflect`, `replicate` and `circular`; integer division and remainder;
   reading a param as a value (for example a learned position embedding added with `core.add`);
   `any`/`all`.
 - `nn` (M2 or later, as needed): `conv_transpose2d`, `upsample_nearest`, `upsample_bilinear`.
 
-#### `transformer` (M3)
+#### `transformer` (later than §3.4)
 
-- `rope`: attrs `style` (`neox` | `interleaved`), `theta`, `scaling` (`none` | `linear` | `ntk` |
-  `yarn` | `llama3`, with parameters), `rotary_dim`.
-- `attention`: scaled dot-product attention with `n_heads`, `n_kv_heads` (GQA/MQA), `mask`
-  (`none` | `causal` | `sliding{window}` | explicit input), `softcap`, `scale`. Optional KV cache
-  inputs/outputs plus a `past` position. Cross-attention when K/V come from another input.
-- `swiglu`, `geglu`: fused gated activations.
-- `moe` (later): router + experts.
+- `rope`: `scaling` kinds `ntk`, `yarn` (with its magnitude scaling) and Phi-3's `longrope` (D7 for
+  M3); multi-section RoPE (Qwen2-VL's `mrope`) when a vision model needs it.
+- `attention`: an explicit mask input (`B` or additive `F`, for padded batches and encoder padding),
+  which brings back the fully masked row and its rule; per-row `past` for batched generation;
+  ALiBi; cached cross-attention keys and values (Whisper, M5: cross-attention without a cache is
+  §3.4's `mask: "none"`); a sliding window that alternates between the iterations of one `repeat`.
+  Gemma 2 alternates sliding and global layers; in M3 it fits a `repeat` whose body holds two
+  layers (one `sliding`, one `causal`), with the `.polyp` weight map naming the file's layers `2i`
+  and `2i + 1` (polyp-format.md decides).
+- Gradients of `rope` and `attention` (D8: none in M3).
+- `swiglu`, `geglu`: fused gated activations, only if profiling shows the composed form
+  (§3.4.3) costs too much; they would add no semantics.
+- `moe`: router + experts.
 
 #### `audio` / `diffusion` (M5–M6)
 
@@ -1164,6 +1583,7 @@ Codes are stable `snake_case` strings. New codes may be added; existing ones kee
 | `repeat_too_deep` | `repeat` nesting exceeds 8 levels |
 | `invalid_init` | A fan-based `init` kind (`kaiming_*`, `xavier_*`) on a param that no node uses, that a node uses in a role without fans, or whose uses give different fans (§2.4.1). The message says which, and names the node and role |
 | `too_many_elements` | A param's or constant's element count, or the total param element count, doesn't fit in `u64` or exceeds its limit |
+| `invalid_kv_cache` | A `k_cache` or `v_cache` input of `transformer.attention` isn't a state entry of the node's scope, both name the same entry, the entry isn't updated by this node's port of the same name, or the entry or that port has another use (§3.4.2, "KV cache entries") |
 
 ### 4.3 Resource limits
 
@@ -1206,8 +1626,11 @@ of runtime errors, with weight loading and cancellation, is [runtime.md §5](run
 
 | Kind | When |
 |---|---|
-| `InvalidInput` | A binding check of §2.3.4 fails (missing or extra input, wrong dtype or rank, inconsistent symbol, out of `min`/`max`, an inferred dim < 1, overflow), an index is out of range (§3.1.8), or a training-mode `nn.batch_norm` has one value per channel (§3.3) |
-| `UnsupportedOperation` | The device doesn't support a dtype or (op, dtype) pair of the graph, or the compute dtype (§2.2); or a training-mode call has a compute dtype other than `f32`, or a running statistic with more than one use ([runtime.md §3.1](runtime.md#31-mode)) |
+| `InvalidInput` | A binding check of §2.3.4 fails (missing or extra input, wrong dtype or rank, inconsistent symbol, out of `min`/`max`, an inferred dim < 1, overflow), an index is out of range (§3.1.8), a training-mode `nn.batch_norm` has one value per channel (§3.3), a `transformer.rope` position is outside `[0, 2^31 − 1]` (§3.4.1), or a `transformer.attention` `past` is negative or `past + seq` exceeds the cache's `max_ctx` (§3.4.2). Each names the node |
+| `UnsupportedOperation` | The device doesn't support a dtype or (op, dtype) pair of the graph, or the compute dtype (§2.2); or a training-mode call has a compute dtype other than `f32`, or a running statistic with more than one use ([runtime.md §3.1](runtime.md#31-mode)); or a training-mode call, or a call with tracked params or inputs, has an inference-only op (§3.1.11) |
+
+Session failures (state symbols, a `past` beyond what the session holds, a session that needs a
+reset) are in [runtime.md §7](runtime.md#7-sessions).
 
 ## 5. Versioning and migration
 
