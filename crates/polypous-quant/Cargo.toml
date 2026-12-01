@@ -8,8 +8,22 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Backend features, forwarded to `polypous-backend` (ADR-0003), so that `polypous-quant`'s own
+# tests can run on a GPU: `cargo test -p polypous-quant --features spike,vulkan`.
+cuda = ["polypous-backend/cuda"]
+vulkan = ["polypous-backend/vulkan"]
+metal = ["polypous-backend/metal"]
+# SPIKE ONLY (#129, ADR-0015 Proposed): the device-storage prototype, the Q8_0 CubeCL kernels and
+# the measurements (src/spike). Off by default; no normal build enables it.
+spike = ["polypous-backend/spike", "dep:cubecl"]
+
 [dependencies]
 polypous-backend.workspace = true
+# The exact CubeCL pin (ADR-0007), the same CubeCL Burn and `polypous-backend` use; already in the
+# tree. Only the kernel language is used here: the runtimes come from `polypous-backend`'s
+# features. Spike only for now.
+cubecl = { workspace = true, optional = true, features = ["std"] }
 
 [lints]
 workspace = true
