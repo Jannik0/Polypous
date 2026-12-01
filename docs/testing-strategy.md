@@ -601,6 +601,13 @@ names, shapes and dtypes, and `output_tolerances` keys naming outputs.
   non-empty (29, 6 and 29 frequencies), and positions go beyond `original_max_position` (8,191 to
   131,071). A second `llama3` case with `original_max_position` 64 and `head_dim` 16 hits the
   medium band with small tensors.
+- **`freq_factors`** (with `scaling: "none"`): the factors of llama.cpp's converter for Llama 3.1's
+  parameters (`head_dim` 128, `theta` 500000; computed as the converter does, in `f32`, by the
+  generator) at the large positions above, both styles, and the generator asserts that they differ
+  from the `llama3` case beyond the tolerance only by the factors' `f32` rounding (graph-ir.md
+  §3.4.1); arbitrary positive factors with `rotary_dim < head_dim` (`head_dim` 16); and with an
+  `f16` compute dtype, so a factor rounded to `f16` before use would miss the tolerance (the
+  generator asserts it). The factors are a param tensor of the case, stored as `F32`.
 - Values of `x` from a standard normal (scale ≤ 3).
 
 **`transformer.attention` cases** (f32 unless named; f16 and bf16 versions of the basic cases):
@@ -622,7 +629,10 @@ names, shapes and dtypes, and `output_tolerances` keys naming outputs.
 - q, k and v from a standard normal (`σ ≤ 1`, §2), `head_dim` ≤ 64 and up to 64 keys, so each case
   stays well below 1 MiB.
 - Error cases are unit tests, not fixtures: `past + seq > max_ctx`, negative `past`, positions out
-  of range, and the validation codes (`invalid_kv_cache`, `missing_input` for a partial cache).
+  of range, `freq_factors` with a zero, negative, NaN or infinite value (at load and as a given
+  param), and the validation codes (`invalid_kv_cache`, `missing_input` for a partial cache,
+  `invalid_attr` for `freq_factors` with `linear` or `llama3` scaling, `shape_mismatch` for a wrong
+  `freq_factors` shape).
 
 **Model-scale matmul cases.** A few `core.matmul` and `nn.linear` f32 cases with `k` 1024–4096 (within
 the size budget, for example `[1, 4096] × [4096, 16]`), with `scale` tensors, judged by the sum-relative class. Existing cases are not changed.
