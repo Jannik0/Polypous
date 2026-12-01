@@ -1,6 +1,6 @@
 # Spec: Public API and Embedding Rules
 
-**Status:** Draft. The facade grows from M1, the C ABI comes in M7. Binding: §1.1–§1.4 and §2 (implemented; §1.4 in M2). **Crates:** `polypous`, `polypous-capi`
+**Status:** Draft. The facade grows from M1, the C ABI comes in M7. Binding: §1.1–§1.5, §2 and §4 (implemented: §1.1–§1.3 in M0–M1, §1.4 in M2; §1.5 for M3). **Crates:** `polypous`, `polypous-capi`
 **Decision:** [ADR-0008](../adr/0008-wrapper-friendly-api.md)
 
 Primary users are app developers, often building Electron apps through a Node.js native addon they
@@ -21,19 +21,19 @@ let report = engine.refresh_devices(
     |event| println!("{event:?}"),                           // ProbeStarted, DeviceProbed, ...
 )?;
 
-// Optional: inspect before loading.
+// Optional, M4 (placement): inspect before loading.
 let plan = engine.plan(&ModelSource::path("llama-3-8b.Q4_K_M.gguf"), &LoadOptions::default())?;
 println!("{}", plan.summary());                              // memory per tier, speed estimate, warnings
 
-let model = engine.load(
+let model = engine.load(                                     // §1.5
     ModelSource::path("llama-3-8b.Q4_K_M.gguf"),
     LoadOptions::default(),
     &CancellationToken::new(),
-    |event| println!("{event:?}"),                           // LoadProgress { fraction, stage }
+    |event| println!("{}", event.to_json()),                 // stage_started, definition_selected, …, loaded
 )?;
 
 let chat = model.text_generation()?;                          // Err if the model's task differs
-let mut session = chat.new_session(SessionOptions { max_context: 4096, ..Default::default() })?;
+let session = chat.new_session(TextSessionOptions { max_context: Some(4096), ..Default::default() })?;
 
 let result = session.generate(
     TextRequest::chat(vec![Message::user("Hello!")]),
@@ -568,13 +568,272 @@ polyp train --resume <dir> [--device ID] [--discard-newer] [--json]
 C ABI (M7): `pp_engine_trainer`, `pp_engine_resume_trainer`, `pp_trainer_run`,
 `pp_trainer_export`, `pp_trainer_info_json`, `pp_trainer_free`.
 
+### 1.5 Pretrained models and text generation (M3)
+
+Load a pretrained model from a GGUF file or a Hugging Face directory with a `.polyp` definition
+([polyp-format.md](polyp-format.md)), and generate text with it in sessions
+([pipelines.md §2](pipelines.md#2-task-text-generation)). The facade is a thin layer over
+`polypous-polyp` (definitions, weight maps), `polypous-runtime` (plans, weights, sessions) and
+`polypous-pipelines` (tokenizer, chat template, sampler, generation loop); behavior is specified
+there, and this section gives the Rust and JSON surface.
+
+```rust
+use polypous::{CancellationToken, Engine, EngineConfig, LoadOptions, Message, ModelSource,
+               TextEvent, TextRequest, TextSessionOptions};
+
+let engine = Engine::new(EngineConfig::default())?;
+let cancel = CancellationToken::new();
+let model = engine.load(
+    ModelSource::path("Meta-Llama-3-8B-Instruct-Q4_K_M.gguf"),   // or an HF directory
+    LoadOptions::default(),                                      // primary GPU; f32 compute; f16 KV cache
+    &cancel,
+    |event| eprintln!("{}", event.to_json()),                    // stage_started, definition_selected, …, loaded
+)?;
+let chat = model.text_generation()?;                             // UnsupportedOperation for another task
+let session = chat.new_session(TextSessionOptions { max_context: Some(512), ..Default::default() })?;
+let result = session.generate(
+    TextRequest::chat(vec![Message::system("Be brief."), Message::user("Hello!")]),
+    &cancel,
+    |event| if let TextEvent::Token { text_delta, .. } = event { print!("{text_delta}") },
+)?;
+println!("\n{:?} ({} tokens)", result.finish_reason, result.usage.completion_tokens);
+```
+
+**Items.**
+
+| Item | Behavior |
+|---|---|
+| `ModelSource` | Where a model's files are: `ModelSource::path(p)` (format `auto`), `ModelSource::gguf(p)`, `ModelSource::hf_dir(p)`. JSON below. Plain data |
+| `LoadOptions` | Device, compute dtype, KV cache dtype, definition. JSON below |
+| `DefinitionRef` | `{"id": "polypous.llama"}` (a registered definition) or `{"path": "my.polyp"}` (a file, used without registering it) |
+| `Engine::load(source: ModelSource, options: LoadOptions, cancel: &CancellationToken, on_event: impl FnMut(LoadEvent)) -> Result<Model, Error>` | Loads a pretrained model in the order below. Blocking |
+| `LoadEvent` | The load's events (below), a `#[non_exhaustive]` enum with `to_json()` |
+| `Model` | §1.3's handle. A model loaded with `Engine::load` also has `text_generation()`; `info()` names its definition and task (below); `run` runs the pipeline's graph (stateless, §1.3: state given as values), which tests use for full logits; `save` is `UnsupportedOperation` in M3 (its params may be quantized); `close` frees the weights, and every session of the model fails with `InvalidInput` afterwards |
+| `model.text_generation() -> Result<TextGeneration, Error>` | The task's handle. `UnsupportedOperation` if the model's task isn't `text-generation` (a model from `load_graph` has none) |
+| `TextGeneration` | `Arc` handle: `Clone + Send + Sync + 'static`. Holds the tokenizer, chat template, sampler and defaults; shares the model's weights |
+| `chat.new_session(options: TextSessionOptions) -> Result<TextSession, Error>` | Creates a session with its KV caches (pipelines.md §2.6.1). Blocking (allocation) |
+| `chat.info() -> TextGenerationInfo` | Plain data (below) |
+| `chat.tokenize(text: &str, add_special: bool) -> Result<Vec<u32>, Error>` | The tokenizer's `encode` (pipelines.md §2.3), special tokens parsed |
+| `chat.detokenize(ids: &[u32]) -> Result<String, Error>` | The reply text of these ids (pipelines.md §2.3.5). An id ≥ `n_vocab` is `InvalidInput` |
+| `chat.render_prompt(request: &TextRequest) -> Result<RenderedPrompt, Error>` | The prompt of a request without a session: `{"text": string or null, "tokens": [ids]}` (pipelines.md §2.2; `text` is null for `prompt` requests). The request's errors as in `generate`, before any session |
+| `TextSession` | `Arc` handle: `Clone + Send + Sync + 'static`; clones are the same session |
+| `session.generate(request: TextRequest, cancel: &CancellationToken, on_event: impl FnMut(TextEvent)) -> Result<TextResult, Error>` | One request (pipelines.md §2.6). Blocking. Returns `Ok` also when cancelled (`finish_reason: "cancelled"`) |
+| `session.reset()` | Empties the session (pipelines.md §2.6: tokens and caches, runtime.md §7.5). `InvalidInput` while `generate` runs |
+| `session.info() -> TextSessionInfo` | `{"max_context", "tokens" (count), "kv_cache_dtype", "kv_cache_bytes"}` |
+| `session.tokens() -> Vec<u32>` | The session tokens (pipelines.md §2.6) |
+| `session.close()` | Frees the KV caches now (§2 rule 2). A running `generate` finishes first; later calls on any clone are `InvalidInput`; `info` still works. Idempotent |
+| `TextSessionOptions` | JSON below |
+| `TextRequest`, `Message`, `TextEvent`, `TextResult`, `RenderedPrompt`, `TextGenerationInfo`, `TextSessionInfo` | Plain data; JSON in pipelines.md §2.1, §2.7 and here. `from_json`/`to_json` where they are inputs, `to_json` everywhere |
+| `Engine::register_polyp(path) -> Result<PolypRegistration, Error>` | Registers a `.polyp` file or the `*.polyp` files of a directory (polyp-format.md §7.3): all or nothing |
+| `Engine::register_polyp_json(text: &str) -> Result<PolypRegistration, Error>` | Registers one definition from a string |
+| `Engine::polyps() -> Vec<PolypInfo>` | The registered definitions: `{"id", "version", "name", "origin": "builtin" \| "registered", "file": path or null}`, sorted by id |
+| `polypous::polyp::validate(file, options: &PolypValidateOptions) -> Result<PolypValidationReport, Error>` | Checks a definition file, optionally against a model (polyp-format.md §13). No `Engine` and no device needed. `Io` if a file can't be read; everything else is in the report |
+| `polypous::polyp::validate_json(text: &str, options: &PolypValidateOptions) -> Result<PolypValidationReport, Error>` | The same for a definition given as a string |
+
+Paths are `impl AsRef<Path>` (§2 rule 10). Every config, request, event and result is a serde type
+whose JSON is the documented form; each function taking one is equivalent to taking its JSON (§2
+rule 3). JSON objects that are inputs reject unknown fields; readers of outputs must accept new
+fields, events and enum values.
+
+**`ModelSource` JSON.** `{"path": "models/llama-3-8b", "format": "auto"}`. `format` is `"auto"`
+(default), `"gguf"` or `"hf"`. `auto` is `hf` for a directory and `gguf` for a file whose first
+four bytes are `GGUF`; anything else is `UnsupportedModel` ("unknown model format", `context.file`).
+
+**`LoadOptions` JSON.** An object, every field optional, unknown fields rejected,
+`from_json`/`to_json`:
+
+| Field | Type, default | Meaning |
+|---|---|---|
+| `device` | device id (§1.2 JSON) or null, null | Null: the engine's primary GPU, or the CPU if there is none (as `GraphLoadOptions`, §1.3) |
+| `compute_dtype` | `"f32"` \| `"f16"` \| `"bf16"`, `"f32"` | The compute dtype (graph-ir.md §2.2) |
+| `kv_cache_dtype` | `"f16"` \| `"f32"` \| `"bf16"` \| `"compute"`, `"f16"` | The KV caches' dtype (graph-ir.md §3.1.2; `f16` is the M3 default, decided with the spike of #129). `"compute"` is the compute dtype. It is part of the instantiated graph (`@load.kv_cache_dtype`, polyp-format.md §5.6), so it is chosen per load, not per session. A dtype the device lacks is `UnsupportedOperation` |
+| `definition` | `DefinitionRef` or null, null | Null: choose by `match` (polyp-format.md §7.2) |
+
+**Loading.** `Engine::load` runs polyp-format.md §12 after a device check:
+
+1. **Device** as in §1.3 step 1 (`BackendUnavailable`).
+2. **Steps 1–7 of polyp-format.md §12:** open the source, choose the definition, hyperparameters
+   and checks, instantiate, pipeline contract, components, resolve the weight map. No device
+   memory is used and no tensor data is read.
+3. **Plan** (runtime.md §1) and **upload the weights** (runtime.md §2) from the resolved weight map.
+4. **Cancellation** is checked before each stage and, while uploading, after each param (the
+   runtime reports each uploaded param to the facade). A cancelled load returns `Cancelled` and
+   frees everything it loaded.
+
+**`LoadEvent` JSON**, in this order:
+
+```jsonc
+{"event": "stage_started", "stage": "open_source"}
+    // stages in order: open_source, select_definition, hyperparameters, instantiate, components,
+    // resolve_weights, plan, upload_weights; each at most once
+{"event": "definition_selected", "id": "polypous.llama", "version": "1.0.0",
+ "origin": "builtin", "file": null, "score": 1}      // origin: builtin | registered | file; score null when chosen by request
+{"event": "warning", "code": "unmapped_tensor", "message": "…", "tensor": "rope_freqs.weight"}
+    // codes: unmapped_tensor, dequantized_weight (polyp-format.md §10), no_chat_template,
+    // chat_template_fallback, eog_empty, special_token_ignored (pipelines.md §2.3, §2.4); tensor may be null
+{"event": "weights_progress", "params_done": 12, "params_total": 291, "bytes_done": 104857600, "bytes_total": 4920734720}
+    // after each uploaded param, during upload_weights
+{"event": "loaded", "info": { /* ModelInfo */ }}     // last, on success only
+```
+
+**`ModelInfo` JSON** (§1.3) gains, for every model: `definition` (`{"id", "version", "origin",
+"file"}`, or null for `load_graph`), `task` (`"text-generation"`, `"graph"`, or null for
+`load_graph`), and on each param `storage` (its storage dtype in the file: `"f32"`, `"f16"`,
+`"bf16"`, `"q8_0"`, `"q4_k"`, `"q5_k"`, `"q6_k"` or a GGUF fallback type's lower-case name) and
+`quantized` (bool: kept quantized on the device, graph-ir.md §2.2).
+
+**`TextSessionOptions` JSON.** An object, every field optional, unknown fields rejected:
+
+| Field | Type, default | Meaning |
+|---|---|---|
+| `max_context` | integer or null, null | Context length in tokens, 1 … the definition's `context.limit` (polyp-format.md §11.2). Null: the definition's `context.default` |
+| `context_overflow` | `"error"` \| `"truncate_oldest"`, `"error"` | pipelines.md §2.6.2 |
+| `prefill_chunk` | integer 1–65,536, 512 | Most prompt tokens per graph call (pipelines.md §2.6.4) |
+
+**`TextGenerationInfo` JSON:**
+
+```jsonc
+{
+  "tokenizer": "gguf",                    // or "hf_json"
+  "n_vocab": 128256,
+  "bos": {"id": 128000, "text": "<|begin_of_text|>"},  // or null
+  "eos": {"id": 128009, "text": "<|eot_id|>"},         // or null
+  "add_bos": true, "add_eos": false,
+  "eog": [128001, 128008, 128009],        // sorted
+  "chat_template": "model",               // "model", "builtin:<name>", "inline" or null (none)
+  "context": {"limit": 8192, "default": 4096},
+  "defaults": {"max_tokens": null, "temperature": 0.8, "top_k": 40, "top_p": 0.95, "min_p": 0.05,
+               "repeat_penalty": 1.0, "repeat_last_n": 64}   // after the .polyp defaults
+}
+```
+
+**`PolypRegistration` JSON.** `{"registered": [{"id", "version", "file", "replaced": version or
+null}], "skipped": [{"id", "version", "file", "reason"}]}` (polyp-format.md §7.3; `file` is null
+for `register_polyp_json`).
+
+**`PolypValidateOptions` JSON.** `{"weights": ModelSource or null, "compute_dtype": "f32",
+"kv_cache_dtype": "f16", "index_dtype": "i64"}`: every field optional, unknown fields rejected;
+the dtypes are the `@load` values of polyp-format.md §5.6.
+
+**`PolypValidationReport` JSON.**
+
+```jsonc
+{
+  "valid": false,                          // true iff no diagnostic has severity "error"
+  "diagnostics": [ /* polyp-format.md §3.4, in the order the checks ran */ ],
+  "definition": {"id": "polypous.llama", "version": "1.0.0"},   // null if the header didn't parse
+  "model": {                               // null without weights, or if the checks stopped before them
+    "source": {"path": "…", "format": "gguf"},
+    "matched": true,                       // whether `match` selects this model (polyp-format.md §13)
+    "hyperparameters": {"n_layers": 32, "hidden": 4096, "rope_style": "interleaved"},
+    "graphs": [{"name": "decoder", "params": 291, "nodes": 21}],
+    "weights": {"tensors_mapped": 291, "tensors_unmapped": 0,
+                "bytes_by_storage": {"q4_k": 3992977408, "q6_k": 865075200, "f32": 1081344},
+                "dequantized": []}         // params with a host transform on a quantized tensor
+  }
+}
+```
+
+**Errors.** `message` is `Could not load the model: …`, `Could not create the session: …`,
+`Text generation failed: …` or `Could not register the definition: …` followed by the description;
+`context.operation` is `engine_load`, `model_text_generation`, `text_new_session`,
+`text_generate`, `engine_register_polyp` or `polyp_validate`. Definition diagnostics put their
+pointer in `context.pointer`, the `.polyp` file in `context.file` and every diagnostic in
+`context.details`, like invalid graphs (§1.3).
+
+| Failure | Kind | Context |
+|---|---|---|
+| Device unknown, unavailable or not compiled in | `BackendUnavailable` | `device` |
+| A model file or the `.polyp` can't be read | `Io` | `file` |
+| Unknown model format; a malformed GGUF header or HF JSON file | `UnsupportedModel` (format), `InvalidInput` (malformed) | `file` |
+| The definition is invalid; ambiguous or unknown definition; registration failures | `InvalidInput` (polyp-format.md §3.4) | `file`, `pointer`, `details` |
+| No definition matches; the model doesn't fit the definition (metadata, checks, instantiated graph, tensors, dtypes, shapes, tokenizer, chat template); the definition needs a newer Polypous | `UnsupportedModel` (polyp-format.md §3.4) | `file`, `pointer`, `tensor`, `details` |
+| Compute, KV cache or value dtype unsupported by the device | `UnsupportedOperation` | `device`, `node` |
+| A weight or a session's KV cache too large for the device, or out of memory | `OutOfMemory` | `tensor`, `device` |
+| `text_generation()` on a model of another task; `save` on a definition-loaded model | `UnsupportedOperation` | |
+| `max_context` or `prefill_chunk` out of range | `InvalidInput` | |
+| Text generation | pipelines.md §2.8 | |
+| Cancelled while loading | `Cancelled` | |
+| A model, session or engine used after `close()` | `InvalidInput` | |
+
+**Wrapper rules (§2).** Checked item by item: no public type has generics or lifetimes (callbacks
+are `impl FnMut` arguments, not type parameters); `Engine`, `Model`, `TextGeneration` and
+`TextSession` are `Arc` handles, `Send + Sync + 'static`, freed on the last drop, with `close()` on
+`Model` (the weights) and `TextSession` (the KV caches), which hold the large resources
+(`TextGeneration`'s tokenizer and template are freed with the last handle or session using them); every
+config, request, event and result is plain serde data with a documented JSON form, and its
+functions are equivalent to their JSON; no tensor crosses the boundary except as `TensorData`
+(`Model::run`); every long call (`load`, `new_session`, `generate`) blocks, reports through a
+callback and takes a `CancellationToken` where it can take long (`new_session` only allocates);
+callbacks come in order, never concurrently for one call, and calling back into the same session
+from its callback is the "busy" error; errors are `polypous::Error` with the existing kinds (no new
+kind); panics are caught at the boundary; the registry is per `Engine` (no global state); strings
+are UTF-8 and paths `impl AsRef<Path>`.
+
+**Threading.** `generate` blocks the calling thread; the work runs on Polypous's threads and the
+callback runs on the calling thread or a worker thread (§4). One `generate` at a time per session;
+sessions of one model may generate at the same time (they share the weights, runtime.md §7).
+
+**CLI.**
+
+```text
+polyp validate <file.polyp> [--weights <model>] [--compute-dtype D] [--kv-cache-dtype D] [--json]
+polyp generate <model> [--definition ID | --polyp FILE]
+               (--prompt TEXT | --user TEXT [--system TEXT] | --messages FILE)
+               [--max-tokens N] [--temperature T] [--top-k K] [--top-p P] [--min-p P]
+               [--repeat-penalty R] [--repeat-last-n N] [--seed S] [--stop TEXT]...
+               [--max-context N] [--context-overflow error|truncate_oldest] [--prefill-chunk N]
+               [--device ID] [--compute-dtype D] [--kv-cache-dtype D] [--json]
+```
+
+- **`polyp validate`** calls `polyp::validate` (`--weights` sets `PolypValidateOptions::weights`
+  with format `auto`). Output: one line per diagnostic (`error`/`warning`, code, pointer, message,
+  and graph, node or tensor when set), then `valid` or `invalid` with the counts; with `--weights`
+  and a valid result also the definition, the hyperparameters and the weight summary. With
+  `--json`, the `PolypValidationReport` JSON. Exit codes: `0` valid (warnings allowed), `1` an error
+  (a file can't be read: message and context on stderr, the error JSON with `--json`), `2` a usage
+  error, `3` invalid.
+- **`polyp generate`** loads `<model>` with `Engine::load` (`ModelSource::path`; `--definition`
+  sets `LoadOptions::definition` to an id, `--polyp` to a file; `--device`, `--compute-dtype`,
+  `--kv-cache-dtype` the other fields), creates one session (`--max-context`,
+  `--context-overflow`, `--prefill-chunk`) and runs one request: `--prompt` is a `prompt` request;
+  `--user` a `messages` request with an optional `--system` message first; `--messages` reads a
+  JSON array of messages from a file (≤ 4 MiB). Exactly one of the three is a usage error
+  otherwise, as is `--system` without `--user`. The sampling options set the request's fields
+  (absent ones take the defaults).
+  - Output: load progress on stderr (each stage, and the weights' percentage); the text on stdout,
+    each `text_delta` written and flushed as it arrives, then a newline; a summary on stderr
+    (finish reason and stop, prompt and cached tokens, generated tokens, tokens per second, the
+    seed). With `--json`: every load event and text event as one JSON line on stdout (JSON Lines),
+    `finished` last.
+  - The first Ctrl-C (SIGINT; Ctrl-C or Ctrl-Break on Windows) cancels: during loading,
+    `Engine::load` returns `Cancelled` (an error, exit code 1); during generation, the current
+    token finishes and the result is printed. A second Ctrl-C ends the process at once with exit
+    code 130.
+  - Exit codes: `0` finished with `stop`, `length` or `context_full`; `1` an error (message and
+    context on stderr, the error JSON with `--json`); `2` a usage error; `4` cancelled during
+    generation; `130` a second Ctrl-C.
+  - The M3 exit check (owner decisions D1–D4) runs, for example, `polyp generate <Q4_K_M file>
+    --user "<prompt>" --temperature 0 --max-tokens 32 --max-context 512 --device cuda:0`.
+
+C ABI (M7): `pp_engine_load`, `pp_model_text_generation`, `pp_text_session_new`,
+`pp_text_generate`, `pp_text_session_reset`, `pp_text_session_free`, `pp_engine_register_polyp`,
+`pp_polyp_validate`, with JSON for every config, event and result.
+
 ## 4. Events and threading
 
 - Polypous runs heavy work on its own thread pool. The calling thread blocks until the operation
   finishes, and callbacks run on the calling thread *or* a worker thread (unspecified). Wrappers
   must marshal them to their event loop (for Node.js: N-API thread-safe functions).
-- Within one call, events arrive in order, and a `Finished`-type event (or an error return) is
-  always the last thing that happens.
+- Within one call, events arrive in order, never concurrently, and a `Finished`-type event (or an
+  error return) is always the last thing that happens: `finished` for training (training.md §4.2),
+  `loaded` for `Engine::load`, `finished` for `TextSession::generate` (pipelines.md §2.7).
+- A callback must not call into the object whose call is running (the same trainer or session):
+  that call fails with `InvalidInput` (§2 rule 6). Other objects may be used.
+- Load events (§1.5): `stage_started` per stage in order, `definition_selected` after
+  `select_definition`, `warning`s at the stage that finds them, `weights_progress` during
+  `upload_weights`, `loaded` last. Text events (pipelines.md §2.7): `prompt_processed`, then
+  `token` per emitted token, then `finished`.
 
 ## 5. Notes for wrapper authors (Electron)
 

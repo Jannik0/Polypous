@@ -1,49 +1,506 @@
 # Spec: Pipelines and Pipeline Components
 
-**Status:** Draft. Text generation in M3, ASR in M5, image generation in M6. **Crate:** `polypous-pipelines`
+**Status:** Binding for M3: §1, §2 and §6. Draft: §3 (M5), §4 (M6) and §5. **Crate:** `polypous-pipelines`
 
 A **pipeline** turns a loaded model into a task: messages in → streamed text out; audio in →
 transcript out; prompt in → image out. Pipelines run the loops (token generation, denoising,
 audio chunking) around graph executions and use **built-in components** for everything that needs
-code. `.polyp` files select and configure components by name ([polyp-format.md](polyp-format.md#37-pipeline)).
+code. `.polyp` files select and configure components by name ([polyp-format.md §11](polyp-format.md#11-pipeline)).
+The public API of text generation is [public-api.md §1.5](public-api.md#15-pretrained-models-and-text-generation-m3).
 
 ## 1. Common behavior
 
-- Every pipeline call takes a request (serde struct, JSON-compatible), an event callback and a
-  `CancellationToken`, and returns a final result.
-- Events are delivered in order, on a Polypous thread ([public-api.md](public-api.md#4-events-and-threading)).
-- Cancellation is checked at least once per generated token, diffusion step or audio chunk.
-  A cancelled call returns `Cancelled` with any partial result.
-- Randomness takes an explicit `seed` (optional; random if absent and reported in the result).
+- Every pipeline call takes a request (a serde struct whose JSON form is documented here; unknown
+  fields are rejected), an event callback and a `CancellationToken`, and returns a final result.
+- Events are delivered in order, on a Polypous thread ([public-api.md §4](public-api.md#4-events-and-threading)),
+  never concurrently for one call. The last event of a successful call is its `finished` event.
+- Cancellation is checked at least once per generated token, diffusion step or audio chunk. A
+  cancelled call is not an error: it returns its partial result with the finish reason
+  `cancelled` (as a cancelled training run does, [training.md §4.3](training.md#43-cancellation)).
+- Randomness takes an explicit `seed` (optional, `0` to `2^64 − 1`). If it is absent, the pipeline
+  draws one from the operating system's random source, below `2^53` so that JavaScript wrappers
+  keep it exact, and reports it in the result. All random draws use the Polypous generator of
+  [graph-ir.md §3.1.12](graph-ir.md#3112-random-values), so a seed gives the same draws on every
+  device and platform.
+- Components get their data from the model source and the `.polyp`, never from the network or
+  from files outside the model source.
 
 ## 2. Task: `text-generation`
 
-**Request:**
+Text generation runs a decoder graph with KV caches ([graph-ir.md §3.4](graph-ir.md#34-transformer-v1-m3))
+in a **session** ([runtime.md §7](runtime.md#7-sessions)): the prompt is rendered and tokenized,
+processed in chunks, and then one token at a time is sampled, streamed and fed back.
 
-| Field | Notes |
-|---|---|
-| `messages` *or* `prompt` | Chat messages (`role`, `content`) rendered with the chat template, or a raw prompt |
-| `max_tokens` | Default from `.polyp` `defaults` |
-| `temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `repeat_last_n`, `seed` | Sampling |
-| `stop` | Stop strings. EOS/EOT tokens from model metadata always stop |
-| `grammar` / `json_schema` | Later (constrained decoding) |
+### 2.1 Requests
 
-**Session:** a `TextSession` owns the KV cache (allocated at `max_context` on creation). Across turns
-the session reuses the longest common token prefix, so it does not recompute earlier conversation turns.
-When the context is full, the policy is `error` (default) or `truncate_oldest` (keeps system message).
+A request (`TextRequest`) is a JSON object. Exactly one of `messages` and `prompt` is given.
 
-**Events:** `PromptProcessed { tokens, elapsed }`, `Token { id, text_delta }`, `Finished { reason:
-stop|length|cancelled, usage { prompt_tokens, completion_tokens }, timings }`.
+| Field | Type, range | Default | Meaning |
+|---|---|---|---|
+| `messages` | array of 1–4,096 messages | — | A chat, rendered with the chat template (§2.4) |
+| `prompt` | string | — | Raw text, tokenized as it is (§2.2) |
+| `max_tokens` | integer 1–1,048,576, or null | `.polyp` default, else null | Most tokens to generate; null: until another stop condition |
+| `temperature` | number 0–100 | `.polyp` default, else `0.8` | `0` is greedy (§2.5) |
+| `top_k` | integer 0–1,048,576 | `.polyp` default, else `40` | `0` turns it off |
+| `top_p` | number 0–1 | `.polyp` default, else `0.95` | `1` turns it off |
+| `min_p` | number 0–1 | `.polyp` default, else `0.05` | `0` turns it off |
+| `repeat_penalty` | number > 0, ≤ 100 | `.polyp` default, else `1.0` | `1` turns it off |
+| `repeat_last_n` | integer 0–1,048,576 | `.polyp` default, else `64` | How many recent tokens are penalized; `0` turns it off |
+| `seed` | integer 0 – `2^64 − 1`, or null | null | §1 |
+| `stop` | array of 0–16 strings, each 1–256 bytes | `[]` | Stop strings (§2.6.5) |
+| `add_generation_prompt` | bool | `true` | Passed to the chat template; with `prompt` it must be absent |
+| `chat_template_kwargs` | object, ≤ 64 keys, ≤ 64 KiB of JSON | `{}` | Extra template variables (§2.4); with `prompt` it must be absent |
 
-`text_delta` is always valid UTF-8. Tokens that end in the middle of a multi-byte character are held back until the character is complete.
+A **message** is `{"role": string, "content": string}`: `role` is 1–32 bytes of `[a-z][a-z0-9_]*`
+(`system`, `user`, `assistant`, `tool`, …; the template decides what it accepts), `content` any
+string. All text of a request (contents, `prompt`, `stop`, the kwargs' JSON) is at most 4 MiB.
 
-**Components:**
+The built-in defaults are llama.cpp's (`common_params_sampling` at the commit pinned by owner
+decision D4). A field that is absent from the request takes the `.polyp` `defaults` value
+(polyp-format.md §11.2), then the built-in default. JSON integers are accepted for number fields.
+Any violation (a missing or extra field, both or neither of `messages` and `prompt`, a value out
+of range, a duplicate key, a reserved kwargs key: `messages`, `add_generation_prompt`, `bos_token`,
+`eos_token`, `raise_exception`, `strftime_now`, or a key not matching `[A-Za-z_][A-Za-z0-9_]*`) is
+`InvalidInput` with a JSON pointer into the request, before the session is touched.
 
-| Component | Kinds |
-|---|---|
-| `tokenizer` | `auto` (pick from available sources), `hf_json` (`tokenizer.json`), `gguf` (build from GGUF `tokenizer.ggml.*` metadata: `llama` SentencePiece-style and `gpt2` byte-level BPE first). Built on the `tokenizers` crate |
-| `chat_template` | `from_model` (GGUF `tokenizer.chat_template` / `tokenizer_config.json`), named built-ins (`chatml`, `llama3`, `mistral`, `gemma`, …) or an inline template string. Rendered with `minijinja` in a sandbox |
-| `sampler` | `standard` (the parameters above), `greedy` |
+Rust: `TextRequest::chat(messages)`, `TextRequest::prompt(text)`, `Message::system(text)`,
+`Message::user(text)`, `Message::assistant(text)`, public fields for the rest, `from_json`,
+`to_json` (public-api.md §1.5).
+
+### 2.2 From request to prompt tokens
+
+- **`messages`:** render the chat template (§2.4) to the text `R`, then tokenize it with special
+  tokens parsed (§2.3), following the reference of the tokenizer's source:
+  - `gguf` tokenizer (llama.cpp's `common_chat_templates_apply` and `common_tokenize` at the D4
+    commit): if the tokenizer adds a BOS token and `R` starts with the BOS token's text, remove it;
+    if it adds an EOS token and `R` ends with the EOS token's text, remove it; then
+    `encode(R, add_special = true)`. So a template that writes `bos_token` itself gives exactly
+    one BOS.
+  - `hf_json` tokenizer (transformers' `apply_chat_template(tokenize=True)`): `encode(R, add_special = false)`.
+- **`prompt`:** `encode(prompt, add_special = true)` with either tokenizer (llama.cpp's
+  `llama-cli -p`, transformers' `tokenizer(prompt)`).
+- A prompt with no tokens is `InvalidInput`.
+- Special tokens are always parsed, in message contents too, as both references do: a user who
+  types `<|eot_id|>` gets that control token. Apps that show untrusted text to a model must filter
+  it themselves; an escaping option is later work.
+
+### 2.3 Tokenizer
+
+| Kind | Source | Fields |
+|---|---|---|
+| `auto` | `gguf` for a GGUF source, `hf_json` for an HF directory | — |
+| `gguf` | The GGUF file's `tokenizer.ggml.*` metadata | — |
+| `hf_json` | The HF directory's `tokenizer.json` (with `tokenizer_config.json`, `generation_config.json`) | — |
+
+A kind that doesn't fit the model's source, or a tokenizer this section doesn't support, fails the
+load with `unsupported_tokenizer` (`UnsupportedModel`) naming the reason. Tokenizers are built on
+the `tokenizers` crate (owner decision D10 for M3) with **default features off** and the feature
+`fancy-regex` (its regex engine without the C library `onig`; one of the two engines must be on).
+Checked for this spec: `tokenizers` 0.23.2 with exactly that feature builds without C code and gives
+the same ids as the Python `tokenizers` 0.23.3 (which uses `onig`) for the `tokenizer.json` files
+of Llama 3, 3.1 and 3.2, Mistral v0.3, Qwen2.5, Gemma 2 and Phi-3 on 670 cases (Unicode,
+whitespace runs, contractions, digits, special tokens), and runs in linear time on 2 MB of
+whitespace. Calls into the crate are wrapped so that a panic becomes `unsupported_tokenizer` (at
+load) or `Internal` (later), never a crash.
+
+A tokenizer provides: the number of ids `n_vocab`; `encode(text, add_special) → ids` with special
+tokens always parsed; the byte piece of each id (§2.3.5); the BOS and EOS ids and texts (if any)
+and whether `encode` adds them; and the **EOG set** (§2.3.4).
+
+#### 2.3.1 `gguf`
+
+The reference is llama.cpp's `llama_vocab` (`src/llama-vocab.cpp`) at the D4 commit: token ids must
+be identical to its `llama_tokenize(text, add_special, parse_special = true)`. Metadata read
+(types as GGUF; integer ids may have any integer type):
+
+| Key | Type | Required | Use |
+|---|---|---|---|
+| `tokenizer.ggml.model` | `STRING` | yes | `gpt2` (byte-level BPE) or `llama` (SentencePiece-style BPE); anything else is unsupported |
+| `tokenizer.ggml.pre` | `STRING` | `gpt2` | Pre-tokenizer, below. Ignored for `llama` |
+| `tokenizer.ggml.tokens` | `ARRAY[STRING]` | yes | Token texts, 1–1,048,576 entries, each ≤ 4,096 bytes; `n_vocab` is its length |
+| `tokenizer.ggml.token_type` | `ARRAY[INT32]` | no | Per token: 1 normal, 2 unknown, 3 control, 4 user-defined, 5 unused, 6 byte; other values undefined. At least `n_vocab` entries (extra ones ignored). Absent: all normal |
+| `tokenizer.ggml.scores` | `ARRAY[FLOAT32]` or `ARRAY[INT32]` (converted to `f32`) | `llama` | Per token, at least `n_vocab` entries |
+| `tokenizer.ggml.merges` | `ARRAY[STRING]` | `gpt2` | ≤ 4,194,304 merges, each `left right` (split at the first space at index ≥ 1) |
+| `tokenizer.ggml.bos_token_id`, `eos_token_id`, `eot_token_id`, `eom_token_id`, `unknown_token_id` | integer | no | Ids; one ≥ `n_vocab` is ignored with a warning |
+| `tokenizer.ggml.add_bos_token`, `add_eos_token` | `BOOL` | no | Defaults below |
+| `tokenizer.ggml.add_space_prefix` | `BOOL` | no | `llama` only; default `true` |
+| `tokenizer.ggml.metaspace.prepend_scheme` | `STRING` | no | `llama` only: `first`, or anything else (`always`, `never`, absent) meaning "not `first`" |
+| `general.name` | `STRING` | no | The Phi-3 rule below |
+
+The lengths of these arrays are checked from the header before they are read.
+
+**Tokens.** Token `i` has text `tokens[i]` (an empty text becomes `[EMPTY_i]`, as in llama.cpp)
+and type `token_type[i]`. Looking up a text gives the **last** id with that text. **Special
+tokens** are the control, user-defined and unknown tokens, and every token of the EOG set (§2.3.4);
+control, unknown and EOG tokens are **control-like** (empty piece, §2.3.5).
+
+**`encode(text, add_special)`:**
+
+1. **Split out special tokens.** Start with the whole text as one raw fragment. For each special
+   token, longest text first (ties: smaller id first), split every raw fragment at every
+   non-overlapping occurrence of its text, left to right, into raw text, the token, raw text. Empty
+   raw fragments are dropped. **Phi-3 rule** (llama.cpp's per-model attribute): if `general.name`
+   in lower case contains `phi-3` or `phi3`, every special token except `<unk>`, `<s>` and
+   `<|endoftext|>` removes the ASCII whitespace (space, `\t`, `\n`, `\v`, `\f`, `\r`) at the
+   start of the raw fragment that follows it.
+2. **BOS:** if `add_special` and the tokenizer adds BOS, the BOS id comes first.
+3. **Each fragment** in order: a special token gives its id; a raw fragment is tokenized by the
+   model:
+   - **`gpt2`**: a `tokenizers` BPE model with the vocabulary (text → id) and the merges in file
+     order (a merge whose parts or result is not a token is `unsupported_tokenizer`),
+     `ignore_merges` as below, no normalizer, and the pre-tokenizer `Sequence[Split(regex,
+     Isolated), ByteLevel(add_prefix_space = false, use_regex = false)]`. Supported `pre` values:
+
+     | `pre` | Regex (as in the models' `tokenizer.json`) | `ignore_merges` | Adds BOS by default |
+     |---|---|---|---|
+     | `llama-bpe`, `llama3`, `llama-v3` | `(?i:'s\|'t\|'re\|'ve\|'m\|'ll\|'d)\|[^\r\n\p{L}\p{N}]?\p{L}+\|\p{N}{1,3}\| ?[^\s\p{L}\p{N}]+[\r\n]*\|\s*[\r\n]+\|\s+(?!\S)\|\s+` | yes | yes |
+     | `qwen2` | the same with `\p{N}` instead of `\p{N}{1,3}` | no | no |
+
+     Any other value, or no `pre` key, is `unsupported_tokenizer` naming it: llama.cpp guesses a
+     default for a missing key and warns that quality degrades; Polypous doesn't guess. llama.cpp
+     doesn't apply `tokenizer.ggml.normalizer.nfc` to BPE models at the D4 commit, so neither does
+     Polypous (Qwen2's `tokenizer.json` applies NFC; the GGUF tokenizer, like llama.cpp, doesn't).
+   - **`llama`**: replace every space by `▁` (U+2581); then prepend `▁` if *prepend* holds (below);
+     then a `tokenizers` BPE model with the vocabulary, `byte_fallback = true`, `unk_token` the
+     unknown id's text (default id 0), `fuse_unk = true`, and **merges derived from the scores**:
+     for every normal token `t` and every split of `t` at a character boundary into two non-empty
+     texts `a`, `b` that are both normal tokens, the merge `(a, b)`; merges ordered by the score of
+     `t` (highest first), then the id of `t`, then the length of `a` in characters. (This is the
+     ordering SentencePiece's BPE applies; llama.cpp's bigram merge by highest score gives the same
+     result.) *Prepend* starts as `add_space_prefix`; a raw fragment is prepended if *prepend* is
+     true and, when the prepend scheme is `first`, the fragment doesn't already start with `▁`;
+     after a raw fragment *prepend* becomes false, after a special token it becomes
+     `add_space_prefix` and the scheme is not `first`.
+4. **EOS:** if `add_special` and the tokenizer adds EOS, the EOS id comes last.
+
+**Adds BOS / EOS:** `add_bos_token` / `add_eos_token` if present; otherwise `llama`: BOS yes, EOS
+no; `gpt2`: as in the table, EOS no. A tokenizer that adds BOS or EOS without the id is
+`unsupported_tokenizer`.
+
+Checked for this spec (informative): this construction gives llama.cpp's expected ids
+(`models/ggml-vocab-{llama-bpe,qwen2,gpt-2,llama-spm,phi-3}.gguf.inp/.out`) on all 47 cases of each,
+and, built from the metadata of community Q4_K_M GGUF files, HF `tokenizers`' ids on 329
+plain-text cases for Llama 3-8B-Instruct, Gemma 2-2B-it and Phi-3-mini-4k-instruct. The remaining
+differences to HF, Qwen2.5's NFC and Mistral v0.3's `▁` before text that starts with a space (its
+GGUF lacks the prepend-scheme key), are exactly llama.cpp's behavior.
+
+#### 2.3.2 `hf_json`
+
+The reference is HF `tokenizers` (Python, the version pinned in `tools/reference`):
+`Tokenizer.from_file("tokenizer.json").encode(text, add_special_tokens)`. Polypous loads the same
+file with the `tokenizers` crate (≤ 64 MiB, polyp-format.md §6.2) and calls `encode` the same way.
+
+- The model must be `BPE`, and the decoder `ByteLevel`, or a `Sequence` of `Replace("▁", " ")`,
+  `ByteFallback`, `Fuse` and an optional `Strip(" ", n, 0)`. Anything else is
+  `unsupported_tokenizer` (M3's families use only these).
+- `n_vocab` is one more than the largest id of the model vocabulary and the added tokens; at most
+  1,048,576 ids, 4,194,304 merges and 65,536 added tokens, checked after loading the file.
+- BOS/EOS texts: `tokenizer_config.json`'s `bos_token` and `eos_token` (a string, or an object with
+  a string `content`), absent or null: none. Their ids are looked up in the tokenizer. Whether
+  `encode` adds them is the tokenizer's post-processor (`add_special_tokens = true`).
+- Special (control-like) tokens are the added tokens with `special: true`, and the EOG tokens.
+
+#### 2.3.3 Limits
+
+Before building, the vocabulary, merges and added tokens are counted against the limits above; a
+violation is `unsupported_tokenizer`. Token ids handed to the graph are below `n_vocab`, which the
+graph's logits dim covers (polyp-format.md §11.2).
+
+#### 2.3.4 End of generation
+
+The **EOG set** is the ids that end generation:
+- `gguf`: `eos_token_id`, `eot_token_id` and `eom_token_id` when present, and every token whose text
+  is one of `<|eot_id|>`, `<|eom_id|>`, `<|im_end|>`, `<|end|>`, `<end_of_turn>`, `<|endoftext|>`,
+  `<|end_of_text|>`, `</s>`, `<eos>` (the subset of llama.cpp's name list that M3's families
+  use). This matters: community GGUF files of Llama-3-8B-Instruct set `eos_token_id` to either
+  `128001` (`<|end_of_text|>`) or `128009` (`<|eot_id|>`); with the names, both stop at the end of a
+  chat turn.
+- `hf_json`: the ids of `generation_config.json`'s `eos_token_id`, `config.json`'s `eos_token_id`
+  (each an integer or an array of integers) and the EOS token of `tokenizer_config.json`.
+
+Ids ≥ `n_vocab` are dropped with a warning. An empty EOG set is allowed (a warning at load);
+generation then stops only by `max_tokens`, a stop string or a full context.
+
+#### 2.3.5 Detokenization
+
+The output text is built from **pieces**, the bytes of each generated id:
+- control-like tokens (§2.3.1, §2.3.2): no bytes;
+- byte-level tokenizers (`gpt2`; `hf_json` with the `ByteLevel` decoder): each character of the
+  token text maps to one byte through GPT-2's byte-to-character table, inverted; a character outside
+  the table contributes its own UTF-8 bytes. User-defined (`gguf`) and non-special added tokens
+  (`hf_json`) give their text's UTF-8 bytes unchanged;
+- SentencePiece-style tokenizers (`llama`; `hf_json` with the `ByteFallback` decoder): a byte token
+  `<0xXX>` gives the byte `XX`; any other token its text with `▁` replaced by a space.
+
+The **reply bytes** are the pieces of the generated ids, in order, without one leading space if the
+tokenizer strips it (`llama` with `add_space_prefix`; `hf_json` whose decoder ends with `Strip(" ",
+n, 0)`: `n` leading spaces). The **reply text** is the reply bytes decoded as UTF-8, each maximal
+invalid sequence replaced by U+FFFD (Rust's `String::from_utf8_lossy`), except that an incomplete
+sequence at the end is held back while generation continues (§2.6.5). This equals the references'
+decoding (transformers' `decode(skip_special_tokens=True)` of the reply) for valid UTF-8 output.
+
+### 2.4 Chat template
+
+| Kind | Fields | Template |
+|---|---|---|
+| `from_model` | `fallback`: built-in name or null (default null) | The model's own template; if it has none, or it doesn't compile, the fallback (with a warning) |
+| `builtin` | `name` | A built-in, below |
+| `inline` | `template`: string ≤ 256 KiB | This Jinja text |
+
+**The model's template:** GGUF: `tokenizer.chat_template` (`STRING`). HF: the file
+`chat_template.jinja` if present, else `tokenizer_config.json`'s `chat_template`: a string, or an
+array of `{"name", "template"}` objects of which the one named `default` is used (none: no
+template). At most 256 KiB, else `chat_template_error`. The template is compiled when the model is
+loaded. A model without a usable template and without a fallback still loads (with a warning); a
+request with `messages` then fails with `UnsupportedOperation` ("this model has no chat template;
+use `prompt`"), and `prompt` requests work.
+
+**Built-in templates** (for models without one; each is Polypous's own Jinja text, and a test
+checks that it renders exactly like the model template it is named after, for conversations of
+`system`/`user`/`assistant` messages):
+
+| Name | Output | Model template it equals |
+|---|---|---|
+| `llama3` | `bos_token`, then per message `<\|start_header_id\|>` role `<\|end_header_id\|>\n\n` content-trimmed `<\|eot_id\|>`; with `add_generation_prompt`, `<\|start_header_id\|>assistant<\|end_header_id\|>\n\n` | Meta-Llama-3-8B-Instruct |
+| `chatml` | Per message `<\|im_start\|>` role `\n` content `<\|im_end\|>\n`; with `add_generation_prompt`, `<\|im_start\|>assistant\n` | Plain ChatML (Qwen2.5's template without tools and without its default system message) |
+| `mistral` | `bos_token`, then `[INST] ` content ` [/INST]` per user message and content `eos_token` per assistant message; roles must alternate starting with `user`, other roles are errors | Mistral-7B-Instruct-v0.3 (its GGUF template) |
+| `gemma` | `bos_token`, then `<start_of_turn>` role (`model` for `assistant`) `\n` content-trimmed `<end_of_turn>\n`; with `add_generation_prompt`, `<start_of_turn>model\n`; a `system` message or non-alternating roles are errors | gemma-2-2b-it |
+| `phi3` | `bos_token`, then `<\|user\|>\n` content `<\|end\|>\n<\|assistant\|>\n` per user message and content `<\|end\|>\n` per assistant message; other roles produce nothing | Phi-3-mini-4k-instruct (its GGUF template) |
+
+"Content-trimmed" is Jinja's `trim` (whitespace removed at both ends); "errors" are
+`raise_exception` with the reference's message.
+
+**Rendering** uses the `minijinja` crate (D10) with default features off (only the features that
+the following needs: built-in filters and tests, macros, loop controls, fuel), configured as
+transformers' environment (`trim_blocks = true`, `lstrip_blocks = true`, `keep_trailing_newline =
+false`, lenient undefined values):
+- **Sandbox:** no template loader (so `include`, `import` and `extends` fail), no filesystem, no
+  environment variables, no Python-compatibility methods. **Fuel** 10,000,000 instructions,
+  **recursion limit** 64, and the output is capped at 16 MiB (a capped writer); exceeding any of
+  them is `chat_template_error`.
+- **Variables:** `messages` (the request's messages as `{role, content}` objects),
+  `add_generation_prompt`, `bos_token` and `eos_token` (the texts of the BOS and EOS tokens, `""`
+  if none), and every entry of the request's `chat_template_kwargs` (for example `date_string`,
+  which Llama 3.1's template reads).
+- **Functions:** `raise_exception(message)` fails the render with that message;
+  `strftime_now(format)` formats the current UTC time with the directives `%d %m %Y %y %b %B %a %A
+  %H %M %S %j %%` (C locale; any other directive is an error); the filter `tojson` is replaced by
+  transformers' (`json.dumps(x, ensure_ascii=False, indent=indent)`, no HTML escaping).
+- `tools`, `documents` and other variables are undefined in M3.
+
+Errors: a model's template that doesn't compile is `chat_template_error` at load (then the
+fallback rule above); an `inline` template is compiled when the definition is validated, and one
+that doesn't compile is `invalid_component` there; an unknown built-in `name` (also as
+`fallback`) is `invalid_component`; `raise_exception` while rendering is `InvalidInput` with the template's message (the request
+doesn't suit the model, for example a `system` message for Gemma 2); any other rendering error
+(unknown method or filter, fuel, recursion, output size) is `UnsupportedModel`
+(`chat_template_error`) with minijinja's message.
+
+Checked for this spec (informative): minijinja 3.1.0 configured this way (without the `pycompat`
+methods of `minijinja-contrib`) renders the templates of Llama 3, 3.1, 3.2 and 3.3, Mistral v0.3,
+Mistral Nemo, Qwen2.5, Gemma 2, Phi-3 and Phi-3.5 (from the models' `tokenizer_config.json` and
+llama.cpp's `models/templates`) byte-identically to transformers 5.24.1's `apply_chat_template` for
+four conversations with and without the generation prompt (104 renders), and raises in the same 8
+cases (Gemma 2's `system` message).
+
+### 2.5 Sampler
+
+| Kind | Fields | Behavior |
+|---|---|---|
+| `standard` | — | The chain below with the request's parameters |
+| `greedy` | — | Steps 1–3 only: the penalized argmax. `temperature`, `top_k`, `top_p`, `min_p` and `seed` are accepted and ignored |
+
+The chain is llama.cpp's default sampler chain (`common_params_sampling::samplers` at the D4
+commit: penalties, DRY, top-n-σ, top-k, typical-p, top-p, min-p, XTC, temperature, then `dist`)
+restricted to the samplers Polypous supports. The others (DRY, top-n-σ, typical-p, XTC) are off
+at llama.cpp's defaults, so with the same parameters this is llama.cpp's default chain. Every step works on the **candidates**: the ids `0 … n_vocab − 1` (logits beyond `n_vocab`
+are ignored), each with its logit, read from the device as `f32` and converted to `f64`. All
+arithmetic is `f64`. The **sorted order** is by logit, highest first, then by id, lowest first; it
+breaks every tie.
+
+1. **Check.** A NaN or `+∞` logit is an error (§2.8). `−∞` is allowed; all `−∞` is an error.
+2. **Repeat penalty** (if `repeat_penalty ≠ 1` and `repeat_last_n > 0`): for each distinct id among
+   the last `repeat_last_n` ids of the session's tokens (the prompt and the generated tokens, §2.6),
+   its logit `l` becomes `l · r` if `l ≤ 0`, else `l / r` (llama.cpp's penalties sampler).
+3. **Greedy** (if `temperature = 0`, or the kind is `greedy`): the first candidate in sorted order.
+   Done.
+4. **Top-k** (if `0 < top_k <` the number of candidates): keep the first `top_k` in sorted order.
+5. **Top-p** (if `top_p < 1`): with `m` the largest logit and `w_i = exp(l_i − m)`, keep the shortest
+   prefix in sorted order whose sum of `w_i` is ≥ `top_p · Σ w_i` (at least one candidate). This is
+   llama.cpp's top-p on probabilities at temperature 1 (temperature comes later in the chain).
+6. **Min-p** (if `min_p > 0`): keep the candidates with `l_i ≥ m + ln(min_p)`, `m` the largest logit
+   (llama.cpp's min-p in logit space).
+7. **Temperature:** `l_i ← l_i / temperature`.
+8. **Draw:** with `m` the largest logit and `w_i = exp(l_i − m)` in sorted order, `S = Σ w_i`, and
+   `u = U(0)` of the key `stream_key(seed, step, "sample")` (graph-ir.md §3.1.12: uniform in
+   `[0, 1)` on a grid of `2^-53`), choose the first candidate whose running sum of `w_i` is ≥ `u · S`
+   (the last candidate with `w_i > 0` if rounding leaves none). `step` is the number of tokens this
+   request has sampled before (0 for the first).
+
+The choice depends only on the logits, the session's tokens, the parameters, the seed and the
+step: given bit-identical logits it is identical on every device and platform, up to the last bit
+of `exp` from the platform's math library at an exact boundary. Logits differ between devices
+within their tolerance, so near-ties may still flip a token across devices (owner decision D4).
+
+### 2.6 Sessions and the generation loop
+
+A **text session** (`TextSession`, public-api.md §1.5) owns one runtime session (runtime.md §7)
+with its KV caches, allocated once at `max_context` positions when it is created, and the
+**session tokens**: the ids whose keys and values are in the caches, in order. Their count is the
+runtime session's filled length (runtime.md §7.3). A session runs one `generate` at a time.
+
+#### 2.6.1 Creating a session
+
+`TextSessionOptions` (public-api.md §1.5): `max_context` (default the `.polyp`'s
+`context.default`; 1 … `context.limit`, else `InvalidInput`), `context_overflow`, `prefill_chunk`.
+The runtime session is created with the context symbol bound to `max_context` and the batch symbol
+to 1 (runtime.md §7.1; `OutOfMemory` if a cache doesn't fit, before anything is allocated). The
+session tokens start empty.
+
+#### 2.6.2 Fitting the prompt
+
+With `P` the prompt tokens (§2.2) and `N = max_context`:
+- `|P| ≤ N` is required (every prompt position must fit).
+- `context_overflow: "error"` (default): `|P| > N` is `InvalidInput` naming both counts.
+- `context_overflow: "truncate_oldest"`: while `|P| + reserve > N`, where `reserve =
+  min(max_tokens, N // 2)` (`N // 4` if `max_tokens` is null), drop the oldest message that isn't
+  the first message with role `system`, then also every following message until the first
+  remaining one after the system message has role `user`; render and tokenize again. The last
+  message is never dropped. Afterwards `|P| > N` is still `InvalidInput`. The result reports how
+  many messages were dropped. With `prompt` this policy acts like `error`.
+
+#### 2.6.3 Prefix reuse
+
+`c` is the length of the longest common prefix of the session tokens and `P`; if `c = |P|` then
+`c = |P| − 1` (the last prompt token is processed again to get its logits). The session is
+truncated to `c` (runtime.md §7.5 `truncate`, which moves no data) and the session tokens to their
+first `c`. A new conversation in the same session therefore costs a full prompt; a continued one
+only its new tokens.
+
+#### 2.6.4 Processing the prompt
+
+The tokens `P[c..]` are processed in chunks of at most `prefill_chunk` tokens (default 512): each
+chunk is one session call (runtime.md §7.2) with the inputs `io.tokens = [chunk]` and `io.past =
+[number of session tokens]` in the graph's declared dtypes; after it succeeds, the chunk is appended
+to the session tokens. The cancellation token is checked before each chunk (and by the runtime
+between nodes): if it is set, or the runtime returns `Cancelled`, the call finishes with
+`cancelled` without a `prompt_processed` event, and the session keeps the chunks processed so far
+(runtime.md §7.4). The last chunk's logits (its last position, polyp-format.md §11.2) feed the first
+sample. Then the `prompt_processed` event is sent.
+
+#### 2.6.5 Decoding
+
+For `step = 0, 1, …`:
+
+1. If the cancellation token is set, finish with `cancelled`. (A `Cancelled` from the runtime in
+   step 7 finishes the same way, with `t` not in the session tokens.)
+2. **Sample** `t` (§2.5) from the current logits.
+3. If `t` is in the EOG set, finish with `stop` (`{"kind": "eog", "token": t}`). `t` is not
+   emitted, not counted and not processed.
+4. Append `t` to the generated tokens and its piece to the reply bytes (§2.3.5), and compute the
+   newly **releasable** text: the reply text, minus what was already emitted, minus the **held-back
+   tail**, which is the longest of (a) an incomplete UTF-8 sequence at the end and (b) the longest
+   suffix of the reply text that is a proper prefix of a stop string.
+   - If a stop string now occurs in the reply text (searching only where it can include the new
+     bytes), the reply text ends just before its first occurrence: send the `token` event with the
+     text up to there that wasn't emitted yet, and finish with `stop` (`{"kind": "string",
+     "string": s}`, the stop string that occurs first; at the same position, the longest).
+   - Otherwise send `token` (`id` = `t`, `text_delta` = the releasable text, possibly `""`).
+5. If the generated tokens number `max_tokens`, finish with `length`.
+6. If the session tokens number `max_context`, finish with `context_full` (`t` can't be processed).
+7. **Process** `t`: one session call with `io.tokens = [[t]]`, `io.past = [number of session
+   tokens]`; on success append `t` to the session tokens; its logits are the current logits.
+
+**Finishing** sends the `finished` event, whose `text_delta` is the rest of the reply text not yet
+emitted (the held-back tail, with an incomplete UTF-8 sequence decoded as U+FFFD; empty after a
+stop string), and whose `result` is the `TextResult` (§2.7). So the `text_delta`s of all `token`
+events and of `finished` concatenate to `result.text`. A sampled token that wasn't processed (after
+`length` or `context_full`) is part of the result but not of the session tokens; the next request
+renders the conversation again and prefix reuse (§2.6.3) handles the difference.
+
+#### 2.6.6 Failures
+
+- A failed session call leaves the caches' prefix intact (runtime.md §7.4): the session tokens are
+  the ones processed before it, and the error is returned (no `finished` event).
+- After a device error (`Backend`, `OutOfMemory`, `Internal`) or a non-finite logit, the pipeline
+  **resets** the runtime session (runtime.md §7.5) and empties the session tokens before it returns
+  the error, so the next request recomputes from its prompt.
+- Cancellation is not an error: `generate` returns the partial result with `cancelled`, and the
+  session keeps the tokens processed so far.
+- A `generate` while another one runs on the same session (a clone, another thread, or its own
+  callback) fails at once with `InvalidInput` ("the session is busy"), without waiting.
+
+### 2.7 Events and result
+
+Events (`TextEvent`, JSON with an `event` tag), in this order: `prompt_processed` once (unless the
+call is cancelled or fails before), then one `token` per emitted token, then `finished` last.
+
+```jsonc
+{"event": "prompt_processed", "prompt_tokens": 312, "cached_tokens": 280, "elapsed_ms": 41.5}
+{"event": "token", "id": 9906, "text_delta": "Hello"}
+{"event": "finished", "text_delta": "", "result": { /* TextResult */ }}
+```
+
+`TextResult`:
+
+```jsonc
+{
+  "text": "Hello! How can I help?",       // the reply text (§2.3.5, §2.6.5)
+  "tokens": [9906, 0, 2650, 649, 358, 1520, 30],   // generated ids, without an EOG id
+  "finish_reason": "stop",                // "stop" | "length" | "context_full" | "cancelled"
+  "stop": {"kind": "eog", "token": 128009},  // or {"kind": "string", "string": "\n\n"}; null unless "stop"
+  "usage": {"prompt_tokens": 312, "cached_tokens": 280, "completion_tokens": 7},
+  "truncated_messages": 0,                // messages dropped by truncate_oldest (§2.6.2)
+  "seed": 1234,                           // the seed used (§1)
+  "timings": {"prompt_ms": 41.5, "generation_ms": 210.0,
+              "prompt_tokens_per_second": 771.1, "tokens_per_second": 33.3}   // informative; null when undefined
+}
+```
+
+`prompt_tokens` is `|P|`, `cached_tokens` the reused prefix `c`, `completion_tokens` the number of
+generated tokens. Readers must accept new fields and new `finish_reason` values.
+
+### 2.8 Errors
+
+Every error is a `polypous::Error` (public-api.md §2 rule 7); `context.operation` is
+`text_generate` (public-api.md §1.5).
+
+| Failure | Kind | Context |
+|---|---|---|
+| Invalid request (§2.1) | `InvalidInput` | `pointer` |
+| `messages` for a model without a chat template (§2.4) | `UnsupportedOperation` | |
+| `raise_exception` in the chat template | `InvalidInput` | `details`: the template's message |
+| Any other chat template error while rendering | `UnsupportedModel` | `details` |
+| Empty prompt; prompt longer than the context (§2.6.2) | `InvalidInput` | `details`: the counts |
+| The session is busy, closed, or its model is closed | `InvalidInput` | |
+| A NaN or `+∞` logit, or every logit `−∞` (§2.5) | `Internal` | `details`: the id and the step. The session is reset |
+| A failed session call | the runtime's kind (runtime.md §5) | `node`, `device`. After `Backend`, `OutOfMemory`, `Internal` the session is reset |
+| A panic inside a component | `Internal` | `details` |
+
+### 2.9 Reference tests
+
+The implementation tasks test against references (testing-strategy.md; ADR-0009), with the
+versions pinned in `tools/reference`:
+- **Tokenizers:** `gguf`: ids identical to llama.cpp's `llama-tokenize` (D4 commit, special tokens
+  parsed, with and without `add_special`) on llama.cpp's `ggml-vocab-{llama-bpe,qwen2,llama-spm,phi-3}`
+  test inputs and on a Polypous corpus (Unicode, whitespace runs, upper-case contractions, digit
+  runs, control characters, special tokens next to text and whitespace), for the vocabularies of
+  the M3 models' GGUF files. `hf_json`: ids identical to Python `tokenizers` on the same corpus for
+  the M3 models' `tokenizer.json`. Detokenization: the reply text of every corpus case equals
+  transformers' `decode(skip_special_tokens=True)`.
+- **Chat templates:** rendered text identical to transformers' `apply_chat_template(tokenize=False)`
+  for each M3 family's template (from GGUF and from `tokenizer_config.json`) on single-user,
+  system-and-user and multi-turn conversations, with and without the generation prompt, and the
+  same errors; built-ins identical to the template they are named after; prompt tokens (§2.2)
+  identical to llama.cpp's for GGUF and to `apply_chat_template(tokenize=True)` for HF.
+- **Sampler:** a Python reference of §2.5 (in `f64`, with the graph-ir.md §3.1.12 generator) produces
+  fixtures of logits, session tokens, parameters, seed and step → chosen id; Polypous's choice is
+  identical. Unit tests cover the tie rules, each step's boundary (`top_p` reached exactly, `min_p`
+  at `1`), and `temperature = 0`.
+- **Loop:** unit tests with a stub graph: stop strings across token boundaries, UTF-8 hold-back,
+  prefix reuse, chunked prefill, `context_full`, `truncate_oldest`, cancellation before and during
+  prefill and decoding, a failure in the middle (session tokens and reset), a busy session.
+- **End to end:** the M3 exit check (owner decisions D1–D4).
 
 ## 3. Task: `speech-recognition` (M5)
 
@@ -81,5 +538,11 @@ This is what the visual builder uses for inference on custom models. There are n
 ## 6. Adding components
 
 New component kinds are added **in Rust inside Polypous** (never through `.polyp`). Each component:
-has a stable `kind` string, a serde config struct (published in the JSON Schema), unit tests against
-a reference (Hugging Face tokenizers, librosa/whisper mel, diffusers schedulers), and an entry in this spec.
+- has a stable `kind` string, unique within its role, and a serde config struct whose JSON form is
+  published in the `.polyp` JSON Schema (polyp-format.md §3.5); unknown config fields are
+  `invalid_component`;
+- gets its data only from the model source and its config (§1), checks sizes before allocating, and
+  never panics on untrusted data;
+- has reference tests against an established implementation (as §2.9 does for tokenizers, chat
+  templates and samplers; librosa/whisper for mel spectrograms, diffusers for schedulers);
+- has an entry in this spec, with its fields, defaults, ranges and errors.

@@ -305,8 +305,12 @@ No param is uploaded and nothing runs on the device before steps 1–8 have pass
 
 1. **Config** (§2.1–§2.9): `InvalidInput` with `pointer`; `precision` → `UnsupportedOperation`.
 2. **Graph.** The graph must have no state entries (graph-ir.md §2.5): training a graph with state
-   is `UnsupportedOperation` in M2. (The graph is `f32`: `Graph` validates with compute dtype
-   `f32`, and the trainer always uses it.)
+   is `UnsupportedOperation` in M2. Then it must contain no inference-only op (graph-ir.md
+   §3.1.11: the `transformer` ops of M3) after expanding repeats: otherwise `UnsupportedOperation`
+   naming the first such node path in plan order (runtime.md §1: iterations in order,
+   `layers[0]/attn`) and its op, with the node path in `context.node`, as a training-mode call
+   reports it (runtime.md §3.1 check 0). A graph with KV caches fails the state check first. (The
+   graph is `f32`: `Graph` validates with compute dtype `f32`, and the trainer always uses it.)
 3. **Device** (§2.2): `BackendUnavailable` with `device`.
 4. **References.** Every key of `inputs` must be a graph input and every graph input must be a key;
    `loss.prediction` and every metric's `prediction` must be graph outputs; `keep_best` must be a
@@ -937,7 +941,7 @@ Every error of training is a `polypous::Error` with the kinds of public-api.md �
 |---|---|---|
 | Config: malformed JSON, over a limit, unknown, missing, mistyped or out-of-range field, an unsupported `format_version` (§2.1) | `InvalidInput` | `pointer` |
 | `precision` `f16` or `bf16` (§2.2) | `UnsupportedOperation` | `pointer` |
-| Graph with state; a running statistic with more than one use (§2.10) | `UnsupportedOperation` | `tensor` or `node` |
+| Graph with state or with an inference-only op; a running statistic with more than one use (§2.10) | `UnsupportedOperation` | `tensor` or `node` |
 | Unknown or unavailable device (§2.2) | `BackendUnavailable` | `device` |
 | References, fields, dtypes, shapes, target values and binding against the graph and data (§2.10 steps 4–6); `batch_norm` with one value per channel | `InvalidInput` | `pointer`, `tensor`, `node` |
 | A dataset file, image folder or weight file that is malformed, over a limit or unsupported (§3.5) | `InvalidInput` | `file`, `tensor`, `details` |
