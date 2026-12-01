@@ -1,5 +1,5 @@
 //! **Spike only (#129), behind the off-by-default `spike` feature.** Not part of Polypous's API;
-//! removed or replaced by the production code once the owner has decided on ADR-0015.
+//! removed or replaced by the production helper of ADR-0015 (accepted) when M3's kernels land.
 //!
 //! The helpers that let `polypous-quant` launch its own CubeCL kernels on `DynTensor` buffers
 //! (question 1 of #129, option A of ADR-0015: GGUF blocks stored as an `i32` `DynTensor`):

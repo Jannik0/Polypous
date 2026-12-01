@@ -9,7 +9,7 @@
 pub mod device;
 pub mod ops;
 pub mod probe;
-// Spike of #129 (ADR-0015, Proposed): off by default, not part of the API.
+// Spike of #129 (ADR-0015, accepted): off by default, not part of the API.
 #[cfg(feature = "spike")]
 #[doc(hidden)]
 pub mod quant_spike;

@@ -1,6 +1,6 @@
 //! **Spike only (#129), behind the off-by-default `spike` feature.** Prototypes and measurements
 //! for keeping GGUF blocks on a device and launching Polypous's own CubeCL kernels on them;
-//! results and the proposal are in ADR-0015 (Proposed) and the spike PR. Removed or replaced by the
+//! results and the decision are in ADR-0015 (accepted) and the spike PR. Removed or replaced by the
 //! production code of M3.
 //!
 //! - [`reference`]: the scalar CPU references (`Q8_0`, f16 scales, a `Q4_K`-style expression).

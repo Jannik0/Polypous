@@ -14,7 +14,7 @@ publish.workspace = true
 cuda = ["polypous-backend/cuda"]
 vulkan = ["polypous-backend/vulkan"]
 metal = ["polypous-backend/metal"]
-# SPIKE ONLY (#129, ADR-0015 Proposed): the device-storage prototype, the Q8_0 CubeCL kernels and
+# SPIKE ONLY (#129, ADR-0015, accepted): the device-storage prototype, the Q8_0 CubeCL kernels and
 # the measurements (src/spike). Off by default; no normal build enables it.
 spike = ["polypous-backend/spike", "dep:cubecl"]
 

@@ -1,6 +1,6 @@
 # ADR-0015: Quantized blocks on the device as `i32` `DynTensor`s, kernels launched on their CubeCL client
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-01)
 - **Date:** 2026-12-01
 - **Deciders:** project owner (+ authoring agent)
 - **Supersedes / Superseded by:** — (the follow-up ADR that [ADR-0005](0005-native-quantized-kernels.md)'s
@@ -15,8 +15,9 @@ CubeCL types stay inside `polypous-backend` and `polypous-quant`
 ([ADR-0007](0007-burn-version-pinning.md)). quantization.md §3 leaves open how the raw block bytes
 are stored on a device; the spike of #129 decided it by prototype. Sources: Burn 0.22.1, CubeCL
 0.11.3, cubek 0.3.1, as pinned. Measured in a cloud session on the CPU (`flex`) and Vulkan on
-lavapipe (Mesa, llvmpipe with LLVM 20.1.2). The GPU measurements of the reference machine are in
-the spike PR, run by the local worker.
+lavapipe (Mesa, llvmpipe with LLVM 20.1.2), and on the reference machine (Windows 11, RTX 3060
+Laptop 6 GB through CUDA and Vulkan, Iris Xe through Vulkan; summary below, full numbers in the
+spike PR).
 
 What Burn 0.22.1 offers:
 
@@ -38,6 +39,21 @@ What Burn 0.22.1 offers:
   no per-block minimum (`Q4_K`'s `dmin · m`), no two-level 6-bit packed sub-scales, and the scales
   are a separate binding from the values, so even `Q8_0`'s interleaved `d, qs[32]` blocks would have
   to be repacked.
+
+**Reference machine results (Windows 11, 2026-12-01; NVIDIA 621.14, Intel 32.0.101.7092):**
+
+- Options A and B work on `cuda:0` and both Vulkan GPUs, with outputs used as ordinary
+  `DynTensor`s and block bytes unchanged after a round trip.
+- `Q8_0` dequantization is **bit-exact on all three GPUs** (131,552 values with special scales,
+  scales from their bits and through an f16 binding); the NVIDIA paths differ only in NaN payloads.
+- **Every GPU contracts `a·b − c` into an FMA:** CUDA and both Vulkan drivers (NVIDIA and Intel).
+  The `Q4_K` expression on real-format inputs still gives **0 mismatches** everywhere.
+- Largest buffer accepted: `cuda:0` 1024 MiB (`max_page_size` 1536 MiB; 2047 MiB fails), Vulkan
+  RTX 3060 4096 MiB (`max_page_size` 5994 MiB), Iris Xe 512 MiB: there **a buffer of exactly its
+  `max_page_size` (1024 MiB) fails**, cause unknown (register M3-7). Failures are reported only at
+  the next read, as on lavapipe.
+- Weights of Llama-3-8B `Q4_K_M` (4685.3 MiB): **4685.3 MiB reserved in CubeCL's persistent pool,
+  against 4948.0 MiB in the default pool** (−263 MiB), on every GPU.
 
 ## Decision
 
@@ -63,12 +79,14 @@ What Burn 0.22.1 offers:
    from their bits** with integer ops by default (exact, no `shaderFloat16` needed); reading them
    through an f16 binding of the same buffer is an optional fast path where the device supports
    f16.
-4. **Large tensors are split into row chunks** when a tensor's bytes exceed the device's largest
-   buffer (CubeCL's `max_page_size`, which is `min(maxStorageBufferRange, maxBufferSize)` on wgpu
-   devices without 64-bit indexing). Checked before allocating: CubeCL reports a too-large
-   allocation only at the next read.
+4. **Large tensors are split into row chunks, each strictly below the device's largest buffer**
+   (CubeCL's `max_page_size`, which is `min(maxStorageBufferRange, maxBufferSize)` on wgpu devices
+   without 64-bit indexing). A buffer of exactly `max_page_size` failed on the Iris Xe (M3-7), so
+   the limit itself is not used. Checked before allocating: CubeCL reports a too-large allocation
+   only at the next read.
 5. **Weights are uploaded in CubeCL's persistent pool** (`Client::memory_persistent_allocation`),
-   exact-fit, if the local measurements confirm the saving on the GPUs (spike, question 5).
+   exact-fit: 4685.3 MiB reserved for Llama-3-8B `Q4_K_M`, against 4948.0 MiB in the default pool,
+   on every GPU of the reference machine.
 
 ## Alternatives considered
 
@@ -106,22 +124,23 @@ What Burn 0.22.1 offers:
   for `Q8_0`, `Q4_K`, `Q5_K` and `Q6_K` every product of an f16 scale and an integer quant or
   sub-scale is exact in f32 (an 11-bit f16 significand times integers of at most 7 + 5 bits:
   `Q6_K`'s `d · sc · q` needs 23 bits, `Q5_K`'s 22, `Q4_K`'s 21, `Q8_0`'s 18), so FMA contraction
-  can't change a result, and no GPU tolerance is needed. Kernels must keep that order (`(d·sc)·q − dmin·m`, not
-  `d·(sc·q)` with a rounded product, nor folded constants). CubeCL's CUDA path contracts every f32
-  `a·b ± c` (`cubecl-llvm/src/shared/to_llvm/math.rs:360-368`), CubeCL's SPIR-V has no
-  `NoContraction`, and CubeCL's `fma()` isn't fused on lavapipe: kernels may rely neither on
-  separate rounding nor on fusion where it would matter.
+  can't change a result, and no GPU tolerance is needed. Kernels must keep that order
+  (`(d·sc)·q − dmin·m`, not `d·(sc·q)` with a rounded product, nor folded constants).
+- **Contraction is confirmed on the GPUs:** CubeCL's CUDA path contracts every f32 `a·b ± c`
+  (`cubecl-llvm/src/shared/to_llvm/math.rs:360-368`; M3-1), and CubeCL's SPIR-V has no
+  `NoContraction`, so the NVIDIA and Intel Vulkan drivers contract too (M3-2). CubeCL's `fma()` is
+  fused on the GPUs and unfused only on lavapipe (M3-3). Kernels may rely neither on separate
+  rounding nor on fusion where it would matter.
 - NaN scales give NaN, but NaN payloads differ by device (spike, question 2), so "bit-exact" in
   quantization.md §6 means bit-exact with any NaN matching any NaN, as the M1 op fixtures already
   compare.
-- quantization.md §6's `qmatvec`/`qmatmul` tolerance ("max relative error ≤ 1e-3") needs a
-  definition for outputs near zero: a 4096-long f32 dot product of `Q8_0` weights misses a plain
-  relative 1e-3 (1.7e-2 on the CPU and lavapipe, from cancellation) and testing-strategy.md §2's
-  f32 matmul class (`atol 1e-5, rtol 1e-3`: 5.2× over), while its error relative to `Σ|w·x|` is
-  3.3e-7. The T2 spec pass should state it as `|a − e| ≤ rtol·|e| + atol·Σ_j |w_j x_j|` (spike
-  recommendation: `rtol 1e-3`, `atol 1e-5` for f32 accumulation, a margin of 30× over the
-  measurement).
-- Specs to update if accepted: quantization.md §3 (storage, chunking), §5 (word reads, f16 from
+- **On Windows (WDDM), an allocation that "fits" may not stay in VRAM:** on the 6 GB RTX 3060
+  (which also drives the display), dedicated usage never exceeded about 5.9 GiB, and beyond that
+  the driver moved allocations to system RAM without an error. M4's placement estimates must
+  count with that limit, not with the reported memory.
+- The `qmatvec`/`qmatmul` tolerance and composed attention are not part of this ADR; they are
+  specified in the T2 spec pass (owner decisions 5 and 6 of 2026-12-01).
+- Specs to update: quantization.md §3 (storage, chunking), §5 (word reads, f16 from
   bits), §6 (tolerance definition, NaN rule); architecture.md §2 (the kernel-access helper);
   status.md §4 (device buffer limits).
 - The spike code (`spike` features of `polypous-backend` and `polypous-quant`) is removed or
