@@ -5,7 +5,7 @@
 //! Parsing has two phases, both without a graph:
 //!
 //! 1. **Structure.** The document (at most 1 MiB, nesting depth at most 32) is read into a
-//!    [`Json`] tree and walked object by object. In each object: a key given twice, then (for the
+//!    `Json` tree and walked object by object. In each object: a key given twice, then (for the
 //!    root) `format` and `format_version`, then the first unknown field in document order, then
 //!    the fields in the order of the spec's tables: a missing required field or a value of the
 //!    wrong JSON type. The nested objects become the existing config types of [`crate::config`]

@@ -3,11 +3,11 @@
 //! expanding repeats, its fans, whether it is a `batch_norm` running statistic, and whether it is
 //! trainable.
 //!
-//! Shape inference ([`crate::infer`]) records every use while it resolves the params of each node,
-//! with the `repeat` prefixes expanded (§2.6): one use per node, role and iteration. The fans of a
-//! use follow the table of §2.4.1 ("Fans"); [`fans_of`] implements it. After inference, the fan
-//! checks of §2.4.1 report `invalid_init` (§4.2), and [`ParamInfo`]s become part of the
-//! [`Analysis`](crate::Analysis).
+//! Shape inference (the private `infer` module) records every use while it resolves the params
+//! of each node, with the `repeat` prefixes expanded (§2.6): one use per node, role and
+//! iteration. The fans of a use follow the table of §2.4.1 ("Fans"); [`fans_of`] implements it.
+//! After inference, the fan checks of §2.4.1 report `invalid_init` (§4.2), and [`ParamInfo`]s
+//! become part of the [`Analysis`](crate::Analysis).
 
 use std::collections::HashMap;
 use std::fmt;

@@ -1,7 +1,7 @@
 //! IR op → `DynTensor` mapping (`docs/specs/runtime.md` §3; the method table is in
 //! `polypous_backend::ops`).
 //!
-//! [`run_op`] calls the backend function of one op node with its inputs (catalog order), its
+//! `run_op` calls the backend function of one op node with its inputs (catalog order), its
 //! params (catalog order) and its attributes as the analysis normalized them (defaults filled in,
 //! axes `0…r-1`), with the `dim`/`dim[]` attributes evaluated by the binding
 //! (`polypous_ir::BoundOp`). Every catalog op has an arm ([`MAPPED_OPS`] lists them; a test checks
@@ -37,7 +37,7 @@ pub(crate) fn from_backend_dtype(dtype: DType) -> Option<Dtype> {
     })
 }
 
-/// Every op [`run_op`] maps onto the backend: the M1 catalog (graph-ir.md §3.2, §3.3).
+/// Every op `run_op` maps onto the backend: the M1 catalog (graph-ir.md §3.2, §3.3).
 pub const MAPPED_OPS: &[&str] = &[
     "core.add",
     "core.sub",
@@ -119,7 +119,7 @@ pub const MAPPED_OPS: &[&str] = &[
     "nn.mish",
 ];
 
-/// Whether [`run_op`] maps `op` (a full op name).
+/// Whether `run_op` maps `op` (a full op name).
 pub fn is_mapped(op: &str) -> bool {
     MAPPED_OPS.contains(&op)
 }
@@ -144,7 +144,7 @@ pub(crate) enum OpMode<'a> {
     },
 }
 
-/// Why [`run_op`] failed.
+/// Why `run_op` failed.
 pub(crate) enum OpFailure {
     /// The backend returned an error.
     Tensor(TensorError),

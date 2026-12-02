@@ -138,7 +138,7 @@ pub(crate) static REAL_ENUMERATIONS: [std::sync::atomic::AtomicUsize; 4] =
 /// Lists the devices of one backend without opening them.
 ///
 /// The backend is enumerated on the first successful call only; later calls return the same list
-/// without touching the driver (see [`ENUMERATED`] for why). A backend that is not compiled in, or
+/// without touching the driver (see `ENUMERATED` for why). A backend that is not compiled in, or
 /// whose runtime library is missing (no `libcuda`, no Vulkan loader or ICD), has no devices. A Burn
 /// panic during enumeration becomes an [`EnumerationError`] and is not cached.
 pub fn list_backend_devices(backend: BackendKind) -> Result<Vec<DeviceId>, EnumerationError> {

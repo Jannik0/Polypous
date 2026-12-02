@@ -1,8 +1,8 @@
 # Spec: Model File Formats
 
 **Status:** §1 (safetensors) implemented in M1 ([#37](https://github.com/Jannik0/Polypous/issues/37)).
-§2 (GGUF) specified for M3 ([#136](https://github.com/Jannik0/Polypous/issues/136)), binding for the
-reader ([#141](https://github.com/Jannik0/Polypous/issues/141)). **Crate:** `polypous-formats`
+§2 (GGUF) specified for M3 ([#136](https://github.com/Jannik0/Polypous/issues/136)) and implemented
+([#141](https://github.com/Jannik0/Polypous/issues/141)). **Crate:** `polypous-formats`
 **Decisions:** [ADR-0006](../adr/0006-polyp-files-are-data-only.md) (weights are data only),
 [ADR-0010](../adr/0010-mit-license.md) (dependency licenses)
 
@@ -429,7 +429,7 @@ with llama.cpp's `gguf.cpp` at the pinned commit (and its model loader for rule 
 | 16 | Every dim is at most `2^63 − 1`, `numel` is at most `2^63 − 1`, and every dim and `numel` fits in `usize` (checked multiplication) | `SizeOverflow` | same (`INT64_MAX`); the `usize` check matters on 32-bit targets |
 | 17 | The type id is known (§2.2) | `UnknownGgmlType` (naming the id and the tensor) | same: llama.cpp rejects ids ≥ `GGML_TYPE_COUNT` and the removed ids (block size 0) |
 | 18 | The row length `ne[0]` (1 for `n_dims = 0`) is a multiple of the type's block size `B` | `PartialBlock` (naming the type, the row length and `B`) | same |
-| 19 | `nbytes = (numel / B) · S` fits in `usize`, and so do `offset + nbytes`, that sum rounded up to a multiple of `alignment` (rule 21), `data_offset` (`header_end` rounded up) and `data_offset + offset + nbytes` (checked arithmetic) | `SizeOverflow` | same |
+| 19 | `nbytes = (numel / B) · S` fits in `usize`, and so do `offset + nbytes`, that sum rounded up to a multiple of `alignment` (rule 21), `data_offset` (`header_end` rounded up) and `data_offset + offset + nbytes` (checked arithmetic). An overflow of `data_offset` itself (possible only where `usize` has 32 bits) names the first tensor, the one whose data would start there | `SizeOverflow` (naming the tensor) | same |
 | 20 | `offset` is a multiple of `alignment` | `MisalignedTensor` | same (implied by rule 21 there) |
 | 21 | Tensor data is **packed in file order**: the first tensor's `offset` is 0, and each next tensor's `offset` is the previous tensor's `offset + nbytes` rounded up to a multiple of `alignment`. So tensors don't overlap, every gap is padding shorter than `alignment`, and a tensor's byte range is a function of the infos before it | `NonContiguous` (naming the tensor, its offset and the expected one) | same (`gguf_init_from_reader` requires `offset == ctx->size`) |
 | 22 | Every tensor's data ends inside the file: `data_offset + offset + nbytes ≤ file length` | `DataOutOfBounds` | same as llama.cpp's model loader ("tensor data is not within the file bounds") |
