@@ -196,6 +196,14 @@ the bit-exact fixtures of every fallback type (testing-strategy.md §3.12) are t
   commit, with ggml's MIT notice in the source file.
 - **Per row:** each block depends only on its own bytes, so a tensor can be dequantized in row
   chunks; the result is the same.
+- **MXFP4 subnormals.** `MXFP4`'s E8M0 scale exponents 0 and 1 decode to `2^-128` and `2^-127`
+  (ggml's `ggml_e8m0_to_fp32_half` special-cases them as `f32` subnormals; gguf-py gives the same
+  bits), so some of their outputs are `f32` subnormals: 6 of the 14 non-zero 4-bit codes with
+  exponent 0, 2 with exponent 1. No
+  fixture contains them (`tools/ci/check_fixtures.py` rejects subnormal values in every fixture,
+  and subnormals are backend-defined, graph-ir.md §3.1.8). They are covered by a Rust unit test in
+  `polypous-quant` (#142) with hand-written exact expected values: the host dequantizer is plain
+  Rust on the CPU, where `f32` subnormals are exact. Exponents from 2 up give only normal values.
 - **Upgrading the pin** (a newer gguf-py) can add types to the fallback set (`Q1_0`, `Q2_0` and
   `F8_E4M3` have dequantizers on gguf-py's master); that is a spec change of §1 with new fixtures.
 

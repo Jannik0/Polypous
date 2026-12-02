@@ -730,7 +730,10 @@ The sidecar is UTF-8 JSON with exactly these keys, in this order (2-space indent
     normal scales, so the row layout is tested.
 - `dequantize`, every fallback type (19 types, quantization.md §1): `<type>_random`, 64 blocks of
   random bytes in 4 rows (about one f16 or E8M0/E4M3 scale in 32 is non-finite, so NaN and infinity
-  propagation is covered), the blocks of quantization.md §2.5's comparison.
+  propagation is covered), the blocks of quantization.md §2.5's comparison. For `MXFP4` the
+  generator draws the E8M0 scale bytes from 2–255: exponents 0 and 1 give `f32` subnormal outputs,
+  which no fixture may hold (`check_fixtures.py` rejects them), so they are a Rust unit test in
+  `polypous-quant` with hand-written expected values instead (quantization.md §2.6).
 - `qmatvec`, every native type: `x` rows 1 and 8 (the `qmatvec` limit, quantization.md §4), `in`
   256 and 4096, `out` 16 and 33, with and without `bias`, compute dtypes `f32`, `f16` and `bf16`;
   a cancelling case (an output near 0, where only the `atol · M` term passes); one block with a NaN
