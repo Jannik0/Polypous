@@ -413,13 +413,13 @@ with llama.cpp's `gguf.cpp` at the pinned commit (and its model loader for rule 
 |---|---|---|---|
 | 1 | The file is at least 24 bytes long (magic, version, both counts) | `FileTooSmall` | same |
 | 2 | The magic is `GGUF` | `InvalidMagic` | same |
-| 3 | The version is 2 or 3. A version whose low 16 bits are 0 (a version-3 big-endian file reads as `0x0300_0000`) is `BigEndian`; any other version (0, 1, ≥ 4) is `UnsupportedVersion` | `BigEndian`, `UnsupportedVersion` | same tests and messages |
-| 4 | `tensor_count ≤ 1,048,576` (`MAX_TENSORS`) and `metadata_kv_count ≤ 65,536` (`MAX_METADATA`); each count is also checked against the bytes left in the file (a key-value pair takes at least 14 bytes, a tensor info at least 24) before anything is reserved | `TooManyTensors`, `TooManyMetadata` (or `UnexpectedEof`) | **stricter**: llama.cpp allows up to `SIZE_MAX / sizeof(entry)` |
+| 3 | The version is 2 or 3. Version 0 is `UnsupportedVersion` (checked first, as llama.cpp does); a non-zero version whose low 16 bits are 0 (a version-3 big-endian file reads as `0x0300_0000`) is `BigEndian`; any other version (1, ≥ 4) is `UnsupportedVersion` | `UnsupportedVersion`, `BigEndian` | same tests, in the same order |
+| 4 | `tensor_count ≤ 1,048,576` (`MAX_TENSORS`) and `metadata_kv_count ≤ 65,536` (`MAX_METADATA`). Each count is also checked against the bytes left after the 24 bytes of rule 1, separately and before anything is reserved: `tensor_count × 24` (a tensor info takes at least 24 bytes), then `metadata_kv_count × 14` (a key-value pair at least 14). The order is: `tensor_count`'s limit, `metadata_kv_count`'s limit, then `tensor_count × 24` against the bytes left, then `metadata_kv_count × 14` against the same bytes left (both limits before either bytes-left check, as the note on limits below requires) | `TooManyTensors`, `TooManyMetadata`; `UnexpectedEof` for a bytes-left check | **stricter**: llama.cpp allows up to `SIZE_MAX / sizeof(entry)` |
 | 5 | Every field lies inside the file: no read starts or ends beyond its last byte | `UnexpectedEof` (naming what was being read: the key, or the tensor index and field) | same |
 | 6 | A key is 1 to 65,535 bytes (`MAX_KEY_LEN`, checked from its length prefix before it is read), valid UTF-8, without a NUL byte, and no key appears twice | `InvalidKey`, `DuplicateKey` | empty, NUL and duplicates: same; length and UTF-8 **stricter** (the GGUF description requires both) |
 | 7 | A value type is one of §2.3's ids; an array's element type is one of them except `ARRAY` | `InvalidValueType` (naming the key and the id), `NestedArray` | same |
 | 8 | A string value or string array element is at most 67,108,864 bytes (`MAX_STRING_LEN`, 64 MiB: the size limit of a `tokenizer.json` in polyp-format.md §6.2, which some converters embed as a string) | `StringTooLong` | **stricter**: llama.cpp allows 1 GiB |
-| 9 | An array has at most 16,777,216 elements (`MAX_ARRAY_LEN`), and `count × element size` (8 per string, its length prefix) fits in the bytes left in the file. Both are checked from the header before any element is read | `ArrayTooLong` (or `UnexpectedEof`) | **stricter**: llama.cpp allows 2^30; the remaining-bytes check is the same |
+| 9 | An array has at most 16,777,216 elements (`MAX_ARRAY_LEN`), and `count × element size` (8 per string, its length prefix) fits in the bytes left in the file. Both are checked from the header before any element is read, the limit first | `ArrayTooLong`; `UnexpectedEof` for the bytes-left check | **stricter**: llama.cpp allows 2^30; the remaining-bytes check is the same |
 | 10 | Every `BOOL` byte, scalar or array element, is `0` or `1` | `InvalidBool` | **stricter**: llama.cpp reads any non-zero byte as true; gguf-py writes `0`/`1` |
 | 11 | Every string value and string array element is valid UTF-8 | `InvalidUtf8` (naming the key and the element index) | **stricter**: llama.cpp doesn't check |
 | 12 | `general.alignment`, if present, is a `UINT32` power of two from 1 to 1,048,576 (2^20) | `InvalidAlignment` | type and power of two: same; the upper bound **stricter** |
@@ -436,6 +436,12 @@ with llama.cpp's `gguf.cpp` at the pinned commit (and its model loader for rule 
 
 Notes:
 
+- **Limits before bytes left.** Every count and length read from the file (rule 4's counts, rule
+  6's key length, rule 8's string length, rule 9's array count, rule 14's name length) is first
+  checked against its limit and then against the bytes left in the file. A value that is both
+  above its limit and beyond the end of the file is the limit's error (`TooManyTensors`,
+  `TooManyMetadata`, `InvalidKey`, `StringTooLong`, `ArrayTooLong`, `InvalidTensorName`), not
+  `UnexpectedEof`.
 - **Trailing bytes** after the last tensor's data (its padding, or anything else) are allowed and
   ignored, as by llama.cpp; gguf-py's writer pads the last tensor too. With no tensors, bytes after
   the metadata are ignored likewise.
