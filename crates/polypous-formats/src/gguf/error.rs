@@ -9,8 +9,14 @@ use super::{GgmlType, ValueType};
 ///
 /// Carries the reason ([`ErrorKind`]) and, where known, the file, the metadata key and the tensor
 /// it concerns, so a caller can report "file X, key K / tensor Y: reason".
+///
+/// One pointer wide (the contents are boxed), so `Result<T, Error>` stays small on every
+/// platform.
 #[derive(Debug)]
-pub struct Error {
+pub struct Error(Box<Inner>);
+
+#[derive(Debug)]
+struct Inner {
     kind: ErrorKind,
     path: Option<PathBuf>,
     key: Option<String>,
@@ -20,46 +26,46 @@ pub struct Error {
 impl Error {
     /// The reason for the error.
     pub fn kind(&self) -> &ErrorKind {
-        &self.kind
+        &self.0.kind
     }
 
     /// The file the error concerns, if known.
     pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        self.0.path.as_deref()
     }
 
     /// The metadata key the error concerns, if any.
     pub fn key(&self) -> Option<&str> {
-        self.key.as_deref()
+        self.0.key.as_deref()
     }
 
     /// The tensor the error concerns, if any.
     pub fn tensor(&self) -> Option<&str> {
-        self.tensor.as_deref()
+        self.0.tensor.as_deref()
     }
 
     /// Consumes the error and returns its reason.
     pub fn into_kind(self) -> ErrorKind {
-        self.kind
+        self.0.kind
     }
 
     pub(crate) fn with_path(mut self, path: &Path) -> Self {
-        if self.path.is_none() {
-            self.path = Some(path.to_path_buf());
+        if self.0.path.is_none() {
+            self.0.path = Some(path.to_path_buf());
         }
         self
     }
 
     pub(crate) fn with_key(mut self, key: &str) -> Self {
-        if self.key.is_none() {
-            self.key = Some(key.to_owned());
+        if self.0.key.is_none() {
+            self.0.key = Some(key.to_owned());
         }
         self
     }
 
     pub(crate) fn with_tensor(mut self, name: &str) -> Self {
-        if self.tensor.is_none() {
-            self.tensor = Some(name.to_owned());
+        if self.0.tensor.is_none() {
+            self.0.tensor = Some(name.to_owned());
         }
         self
     }
@@ -67,33 +73,33 @@ impl Error {
 
 impl From<ErrorKind> for Error {
     fn from(kind: ErrorKind) -> Self {
-        Error {
+        Error(Box::new(Inner {
             kind,
             path: None,
             key: None,
             tensor: None,
-        }
+        }))
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(path) = &self.path {
+        if let Some(path) = &self.0.path {
             write!(f, "{}: ", path.display())?;
         }
-        if let Some(key) = &self.key {
+        if let Some(key) = &self.0.key {
             write!(f, "key {key:?}: ")?;
         }
-        if let Some(tensor) = &self.tensor {
+        if let Some(tensor) = &self.0.tensor {
             write!(f, "tensor {tensor:?}: ")?;
         }
-        write!(f, "{}", self.kind)
+        write!(f, "{}", self.0.kind)
     }
 }
 
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        std::error::Error::source(&self.kind)
+        std::error::Error::source(&self.0.kind)
     }
 }
 
@@ -329,6 +335,12 @@ pub(crate) fn describe(value_type: ValueType, value: impl fmt::Display) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_is_one_pointer() {
+        // `clippy::result_large_err` fails on Windows (larger `PathBuf`) without the box.
+        assert_eq!(size_of::<Error>(), size_of::<usize>());
+    }
 
     #[test]
     fn display_includes_path_key_and_tensor() {
