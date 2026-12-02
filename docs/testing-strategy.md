@@ -22,7 +22,7 @@ numerical result is checked against an established reference implementation.
 | Comparison | Tolerance |
 |---|---|
 | Integer, shape, token ids, tokenizer output | exact |
-| Dequantization | bit-exact (f32) |
+| Dequantization | bit-exact (f32), any NaN matching any NaN |
 | f32 op vs PyTorch f32 | `atol = 1e-5`, `rtol = 1e-4` (reductions/matmul: `rtol = 1e-3`) |
 | f16/bf16 compute | `rtol = 1e-2` |
 | `transformer.rope` (§3.11) | f32: the elementwise class (`atol = 1e-5`, `rtol = 1e-4`); f16/bf16: sum-relative, `rtol = 1e-2`, `atol = 1e-5` |
