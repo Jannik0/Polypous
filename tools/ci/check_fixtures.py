@@ -21,6 +21,16 @@
   state names of training.md §5.2), the losses' prediction and target (f32 of the same shape, or
   logits [B, C] with i64 class indices [B]), the tolerance of §2, and for schedules one value per
   step and no tensors.
+- Every quant sidecar under fixtures/small/quant/<kernel>/ (§3.12, quant sidecar schema version 1):
+  keys and their order, kernel and type, the tolerance of quantization.md §6, the tensors per kernel
+  in order with their roles, `blocks` as u8 [rows, rows · row_bytes] for the named type (formats.md
+  §2.2), the shapes and dtypes of `x`, `bias`, `ids`, `expected` and `scale_expected`, and each
+  tensor against the safetensors header.
+- Every GGUF test file under fixtures/small/gguf/ (§3.12, GGUF expectation schema version 1) has its
+  expectation, which follows the schema and agrees with tools/reference/ggmllib.py's reader (written
+  from formats.md §2.4): the error kind and context of a malformed file, or the version, alignment,
+  data offset, metadata and tensors of a valid one. Expectations of real files (`real_*.json`) have no
+  `.gguf` next to them and are checked against the schema only.
 - No float tensor anywhere holds a subnormal value.
 
 Standard library only (no PyTorch), so it runs in CI without setup. Exit status 0 if clean, 1 otherwise.
@@ -37,12 +47,49 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, os.path.join(REPO, "tools", "reference"))
 
 import fixturelib  # noqa: E402
+import ggmllib  # noqa: E402
+
+U8 = {"U8": 1}
+
+
+def validate_quant_case(json_path: str) -> list[str]:
+    """A quant sidecar against its schema and safetensors file, plus the subnormal check."""
+    problems = ggmllib.quant_sidecar_problems(json_path, lambda p: fixturelib.read_safetensors_header(p, U8))
+    if problems:
+        return problems
+    st_path = os.path.splitext(json_path)[0] + ".safetensors"
+    return fixturelib.subnormal_problems(st_path, fixturelib.read_safetensors_header(st_path, U8))
+
+
+def check_gguf(root: str, files: list[str]) -> list[str]:
+    """fixtures/small/gguf/: `<case>.gguf` + `<case>.json`, or `real_<name>.json` alone."""
+    problems = []
+    present = set(files)
+    for rel in files:
+        if not rel.startswith("gguf/"):
+            continue
+        stem, ext = os.path.splitext(rel)
+        base = os.path.basename(stem)
+        if rel.count("/") != 1 or ext not in (".gguf", ".json"):
+            problems.append(f"{rel}: only <case>.gguf and <case>.json files belong directly in gguf/")
+        elif ext == ".gguf" and stem + ".json" not in present:
+            problems.append(f"{rel}: no expectation (.json)")
+        elif ext == ".gguf" and base.startswith(ggmllib.REAL_PREFIX):
+            problems.append(f"{rel}: real files are manifest entries, not committed")
+        elif ext == ".json":
+            real = base.startswith(ggmllib.REAL_PREFIX)
+            if not real and stem + ".gguf" not in present:
+                problems.append(f"{rel}: no .gguf file next to the expectation")
+                continue
+            problems += ggmllib.gguf_expectation_problems(os.path.join(root, rel), None if real else os.path.join(root, stem + ".gguf"))
+    return problems
 
 
 def check(root: str) -> list[str]:
     problems = fixturelib.check_sizes(root)
     files = fixturelib.list_files(root)
     present = set(files)
+    problems += check_gguf(root, files)
     for area, validate in (("models", fixturelib.validate_model_dir), ("training", fixturelib.validate_training_dir)):
         dirs = sorted({rel.split("/")[1] for rel in files if rel.startswith(area + "/") and rel.count("/") >= 2})
         for model in dirs:
@@ -50,6 +97,19 @@ def check(root: str) -> list[str]:
     for rel in files:
         stem, ext = os.path.splitext(rel)
         area = rel.split("/", 1)[0]
+        if area == "gguf":
+            continue
+        if area == "quant":
+            if ext == ".json":
+                if rel.count("/") != 2:
+                    problems.append(f"{rel}: not in quant/<kernel>/")
+                else:
+                    problems += validate_quant_case(os.path.join(root, rel))
+            elif ext != ".safetensors" or rel.count("/") != 2:
+                problems.append(f"{rel}: only <case>.json and <case>.safetensors files belong in quant/<kernel>/")
+            elif stem + ".json" not in present:
+                problems.append(f"{rel}: no JSON sidecar")
+            continue
         if area in ("models", "training"):
             if rel.count("/") < 2:
                 problems.append(f"{rel}: a file directly in {area}/ (expected {area}/<model>/)")

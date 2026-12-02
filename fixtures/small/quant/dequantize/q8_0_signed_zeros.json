@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "kernel": "dequantize",
+  "case": "q8_0_signed_zeros",
+  "description": "Q8_0: scales +0, -0, 1 and -1 with every quant -128\u2026127: f(q) \u00b7 h(d) gives -0 for a zero scale with a negative quant and for a negative scale with a zero quant",
+  "ggml_type": "Q8_0",
+  "shape": [
+    4,
+    256
+  ],
+  "compute_dtype": "f32",
+  "tensors": [
+    {
+      "name": "blocks",
+      "role": "blocks",
+      "dtype": "u8",
+      "shape": [
+        4,
+        272
+      ]
+    },
+    {
+      "name": "expected",
+      "role": "expected",
+      "dtype": "f32",
+      "shape": [
+        4,
+        256
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": true,
+    "atol": 0.0,
+    "rtol": 0.0
+  },
+  "reference": "gguf.quants.dequantize(blocks, GGMLQuantizationType.Q8_0)",
+  "notes": "Exactly quantization.md \u00a72.3's operations in its order (\u00a72.4): the signed zeros depend on it.",
+  "seed": 3209726966,
+  "generator": "tools/reference/gen_quant.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0",
+    "safetensors": "0.8.0"
+  }
+}

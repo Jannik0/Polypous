@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "case": "err_file_too_small",
+  "description": "The first 23 bytes of a valid file: one byte short of the header (rule 1)",
+  "expect": {
+    "error": "FileTooSmall"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

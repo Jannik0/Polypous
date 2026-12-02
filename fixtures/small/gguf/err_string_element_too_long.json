@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_string_element_too_long",
+  "description": "A string array element claiming 67108865 bytes in a small file (rule 8)",
+  "expect": {
+    "error": "StringTooLong",
+    "key": "test.huge"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

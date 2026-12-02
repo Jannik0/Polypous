@@ -2301,7 +2301,10 @@ def version_problems() -> list[str]:
     problems = []
     if have["python"] != PYTHON:
         problems.append(f"Python {have['python']} is running, the fixtures are generated with Python {PYTHON}")
-    return problems + [f"{name} {have.get(name)} is installed, requirements.txt pins {want}" for name, want in pinned_versions().items() if have.get(name) != want]
+    # Only the packages these generators use and record (requirements.txt also pins gen_quant.py's
+    # and gen_gguf.py's gguf and its dependencies).
+    pins = pinned_versions()
+    return problems + [f"{name} {have[name]} is installed, requirements.txt pins {pins.get(name)}" for name in ("torch", "safetensors", "numpy") if pins.get(name) != have[name]]
 
 
 def write_case(case: Case, out_dir: str, versions: dict[str, str]) -> None:

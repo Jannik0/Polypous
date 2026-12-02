@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "case": "no_tensors",
+  "description": "No tensors, and the file ends at header_end without padding, as llama.cpp's vocabulary files do: data_offset = header_end. Written by the generator's byte-level writer (gguf-py's writer pads a tensor-less header to the alignment)",
+  "expect": "ok",
+  "version": 3,
+  "alignment": 32,
+  "data_offset": 126,
+  "metadata": [
+    {
+      "key": "general.architecture",
+      "type": "STRING",
+      "value": "test"
+    },
+    {
+      "key": "test.value",
+      "type": "UINT32",
+      "value": 7
+    },
+    {
+      "key": "test.text",
+      "type": "STRING",
+      "value": "abc"
+    }
+  ],
+  "tensors": [],
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

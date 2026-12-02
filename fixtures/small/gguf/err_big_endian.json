@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "case": "err_big_endian",
+  "description": "A big-endian version-3 file (every field byte-swapped): the version reads as 0x03000000 (rule 3)",
+  "expect": {
+    "error": "BigEndian"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

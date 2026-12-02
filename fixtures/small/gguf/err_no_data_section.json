@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_no_data_section",
+  "description": "Two tensor infos and nothing after them: the data section is missing (rule 22)",
+  "expect": {
+    "error": "DataOutOfBounds",
+    "tensor": "t0"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

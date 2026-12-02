@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_misaligned_offset",
+  "description": "Tensor t1 at offset 48, not a multiple of the alignment 32 (rule 20)",
+  "expect": {
+    "error": "MisalignedTensor",
+    "tensor": "t1"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

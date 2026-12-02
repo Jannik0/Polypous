@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "case": "zero_elements",
+  "description": "Tensors with a dim of 0 (nbytes 0): the next tensor starts at the same offset, also at the end",
+  "expect": "ok",
+  "version": 3,
+  "alignment": 32,
+  "data_offset": 320,
+  "metadata": [
+    {
+      "key": "general.architecture",
+      "type": "STRING",
+      "value": "test"
+    }
+  ],
+  "tensors": [
+    {
+      "name": "empty_first",
+      "ggml_type": "F32",
+      "ne": [
+        4,
+        0
+      ],
+      "shape": [
+        0,
+        4
+      ],
+      "offset": 0,
+      "byte_range": [
+        320,
+        320
+      ],
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "data",
+      "ggml_type": "F32",
+      "ne": [
+        4,
+        2
+      ],
+      "shape": [
+        2,
+        4
+      ],
+      "offset": 0,
+      "byte_range": [
+        320,
+        352
+      ],
+      "sha256": "790e85de24da95e6b3ab605064c65136d8901f58ca55222422ee1f00235b2ca1"
+    },
+    {
+      "name": "empty_q8_0",
+      "ggml_type": "Q8_0",
+      "ne": [
+        32,
+        0
+      ],
+      "shape": [
+        0,
+        32
+      ],
+      "offset": 32,
+      "byte_range": [
+        352,
+        352
+      ],
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "after",
+      "ggml_type": "F16",
+      "ne": [
+        3
+      ],
+      "shape": [
+        3
+      ],
+      "offset": 32,
+      "byte_range": [
+        352,
+        358
+      ],
+      "sha256": "c121455e2f15f7043969b6113d9442687f501ab3517bfa996e3e6d42a0f384a8"
+    },
+    {
+      "name": "empty_last",
+      "ggml_type": "F32",
+      "ne": [
+        0
+      ],
+      "shape": [
+        0
+      ],
+      "offset": 64,
+      "byte_range": [
+        384,
+        384
+      ],
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

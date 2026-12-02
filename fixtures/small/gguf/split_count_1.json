@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "case": "split_count_1",
+  "description": "split.count = 1 (UINT16, as gguf-split writes it): a file that is its own only shard (rule 13)",
+  "expect": "ok",
+  "version": 3,
+  "alignment": 32,
+  "data_offset": 352,
+  "metadata": [
+    {
+      "key": "general.architecture",
+      "type": "STRING",
+      "value": "test"
+    },
+    {
+      "key": "split.no",
+      "type": "UINT16",
+      "value": 0
+    },
+    {
+      "key": "split.count",
+      "type": "UINT16",
+      "value": 1
+    },
+    {
+      "key": "split.tensors.count",
+      "type": "INT32",
+      "value": 3
+    }
+  ],
+  "tensors": [
+    {
+      "name": "token_embd.weight",
+      "ggml_type": "F32",
+      "ne": [
+        4,
+        3
+      ],
+      "shape": [
+        3,
+        4
+      ],
+      "offset": 0,
+      "byte_range": [
+        352,
+        400
+      ],
+      "sha256": "75504203dd237aedd4158d6e4d42395e29fad2baa7fd449bbaaec57af30a2d5a"
+    },
+    {
+      "name": "blk.0.attn_q.weight",
+      "ggml_type": "F16",
+      "ne": [
+        8,
+        2
+      ],
+      "shape": [
+        2,
+        8
+      ],
+      "offset": 64,
+      "byte_range": [
+        416,
+        448
+      ],
+      "sha256": "b87410e1aa31e950d2d93e7f0665974ca5e41074b7f8838afd7a5f58c3d13cb2"
+    },
+    {
+      "name": "blk.0.ffn_down.weight",
+      "ggml_type": "Q8_0",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 96,
+      "byte_range": [
+        448,
+        516
+      ],
+      "sha256": "073aa9e22721367e35c769ba68e1479e449133c0392da36f1870c10706e4898d"
+    }
+  ],
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

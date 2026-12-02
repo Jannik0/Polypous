@@ -163,7 +163,8 @@ the build failed with random errors such as `E0786` ("found invalid metadata fil
 Only needed to generate or check reference fixtures ([testing-strategy.md §3](testing-strategy.md#3-reference-fixtures)).
 The committed fixtures are generated with **Python 3.14** and the versions pinned in
 [`tools/reference/requirements.txt`](../tools/reference/requirements.txt) (CPU-only PyTorch,
-`safetensors`, `numpy`). The generators refuse to run with other versions.
+`safetensors`, `numpy`, and `gguf` (gguf-py, MIT) for the quantization and GGUF fixtures with its
+dependencies `PyYAML`, `requests` and `tqdm`). The generators refuse to run with other versions.
 
 With [uv](https://docs.astral.sh/uv/) (fetches Python 3.14 if needed):
 
@@ -171,7 +172,7 @@ With [uv](https://docs.astral.sh/uv/) (fetches Python 3.14 if needed):
 uv venv --python 3.14 tools/reference/.venv
 # Linux:   source tools/reference/.venv/bin/activate
 # Windows: tools\reference\.venv\Scripts\activate
-uv pip install -r tools/reference/requirements.txt
+uv pip install --index-strategy unsafe-best-match -r tools/reference/requirements.txt
 ```
 
 Without uv: `py -3.14 -m venv tools/reference/.venv` (Windows) or `python3.14 -m venv
@@ -182,7 +183,9 @@ tools/reference/.venv` (Linux), activate it, then `pip install -r tools/referenc
 pip and uv can't pick a CUDA build from PyPI by accident, and the same file works on Linux (x86-64)
 and Windows (x64). PyTorch publishes no `+cpu` wheels for macOS. That index's links point to
 `download-r2.pytorch.org`, so a firewall or proxy must allow that host as well as
-`download.pytorch.org`.
+`download.pytorch.org`. PyTorch's index also carries older copies of some PyPI packages (`requests`,
+`tqdm`); uv uses only the first index that has a package unless `--index-strategy unsafe-best-match`
+lets it pick the pinned version from PyPI. pip needs no option: it considers every index.
 
 Then, from the repository root:
 
@@ -191,6 +194,8 @@ python tools/reference/gen_ops.py            # regenerate fixtures/small/ops/
 python tools/reference/gen_ops.py --check    # compare with the committed fixtures
 python tools/reference/gen_grads.py          # regenerate fixtures/small/grads/ (gradient cases)
 python tools/reference/gen_grads.py --check
+python tools/reference/gen_quant.py --check  # fixtures/small/quant/ (numpy, safetensors, gguf; no PyTorch)
+python tools/reference/gen_gguf.py --check   # fixtures/small/gguf/ (needs llama.cpp's vocabulary files: fetch_fixtures.py)
 python -m unittest discover -s tools/reference -v
 ```
 

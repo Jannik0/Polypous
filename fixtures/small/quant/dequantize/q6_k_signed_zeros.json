@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "kernel": "dequantize",
+  "case": "q6_k_signed_zeros",
+  "description": "Q6_K: d of +0, -0, 1 and -1 with sub-block scales of 0 and of both signs and every quant: (h(d) \u00b7 f(S)) \u00b7 f(q) is -0 for a zero scale and a negative quant, which d \u00b7 (S \u00b7 q) would make +0",
+  "ggml_type": "Q6_K",
+  "shape": [
+    4,
+    512
+  ],
+  "compute_dtype": "f32",
+  "tensors": [
+    {
+      "name": "blocks",
+      "role": "blocks",
+      "dtype": "u8",
+      "shape": [
+        4,
+        420
+      ]
+    },
+    {
+      "name": "expected",
+      "role": "expected",
+      "dtype": "f32",
+      "shape": [
+        4,
+        512
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": true,
+    "atol": 0.0,
+    "rtol": 0.0
+  },
+  "reference": "gguf.quants.dequantize(blocks, GGMLQuantizationType.Q6_K)",
+  "notes": "Exactly quantization.md \u00a72.3's operations in its order (\u00a72.4): the signed zeros depend on it.",
+  "seed": 1820097958,
+  "generator": "tools/reference/gen_quant.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0",
+    "safetensors": "0.8.0"
+  }
+}

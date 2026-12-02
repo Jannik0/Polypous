@@ -94,11 +94,13 @@ def canonical_json(obj: Any) -> str:
     return json.dumps(obj, indent=2, ensure_ascii=True, allow_nan=False) + "\n"
 
 
-def read_safetensors_header(path: str) -> dict[str, Any]:
+def read_safetensors_header(path: str, extra_dtypes: dict[str, int] | None = None) -> dict[str, Any]:
     """Reads and bounds-checks the JSON header of a safetensors file.
 
     Returns the header without `__metadata__`. Raises FixtureError on any inconsistency: header
     length, dtype, shape, data offsets that overlap, leave gaps or don't match the file size.
+    `extra_dtypes` (safetensors dtype -> element size) admits dtypes beyond `DTYPES`, such as `U8`
+    for the block bytes of the quant fixtures (docs/testing-strategy.md §3.12).
     """
     size = os.path.getsize(path)
     with open(path, "rb") as f:
@@ -117,6 +119,7 @@ def read_safetensors_header(path: str) -> dict[str, Any]:
         raise FixtureError(f"{path}: header is not a JSON object")
     header.pop("__metadata__", None)
     by_name = {st: (name, width) for name, (st, width) in DTYPES.items()}
+    by_name.update({st: (st.lower(), width) for st, width in (extra_dtypes or {}).items()})
     spans = []
     for name, info in header.items():
         if not isinstance(info, dict):

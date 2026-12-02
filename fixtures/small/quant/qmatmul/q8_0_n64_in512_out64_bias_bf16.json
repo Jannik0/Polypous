@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "kernel": "qmatmul",
+  "case": "q8_0_n64_in512_out64_bias_bf16",
+  "description": "Q8_0: 64 activation row(s), weight [64, 512], with bias, compute dtype bf16",
+  "ggml_type": "Q8_0",
+  "shape": [
+    64,
+    512
+  ],
+  "compute_dtype": "bf16",
+  "tensors": [
+    {
+      "name": "blocks",
+      "role": "blocks",
+      "dtype": "u8",
+      "shape": [
+        64,
+        544
+      ]
+    },
+    {
+      "name": "x",
+      "role": "x",
+      "dtype": "bf16",
+      "shape": [
+        64,
+        512
+      ]
+    },
+    {
+      "name": "bias",
+      "role": "bias",
+      "dtype": "bf16",
+      "shape": [
+        64
+      ]
+    },
+    {
+      "name": "expected",
+      "role": "expected",
+      "dtype": "bf16",
+      "shape": [
+        64,
+        64
+      ]
+    },
+    {
+      "name": "scale_expected",
+      "role": "scale",
+      "dtype": "f32",
+      "shape": [
+        64,
+        64
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 0.001,
+    "rtol": 0.01,
+    "scale": "scale_expected"
+  },
+  "reference": "f64 matmul of x with gguf.quants.dequantize(blocks, GGMLQuantizationType.Q8_0) transposed plus bias (math.fsum of the exact products), rounded once to bf16; scale_expected = sum of |w_j * x_j| in f64, rounded to f32",
+  "notes": "x and bias in the compute dtype (converted to f32 inside, quantization.md \u00a74); accumulation in f32 in any order; sum-relative tolerance of quantization.md \u00a76.",
+  "seed": 3963834612,
+  "generator": "tools/reference/gen_quant.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0",
+    "safetensors": "0.8.0"
+  }
+}

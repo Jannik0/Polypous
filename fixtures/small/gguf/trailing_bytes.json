@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "case": "trailing_bytes",
+  "description": "100 bytes after the last tensor's padded data (allowed and ignored, formats.md \u00a72.4). Written by the generator's byte-level writer (gguf-py's writer writes no trailing bytes)",
+  "expect": "ok",
+  "version": 3,
+  "alignment": 32,
+  "data_offset": 288,
+  "metadata": [
+    {
+      "key": "general.architecture",
+      "type": "STRING",
+      "value": "test"
+    },
+    {
+      "key": "test.value",
+      "type": "UINT32",
+      "value": 7
+    }
+  ],
+  "tensors": [
+    {
+      "name": "token_embd.weight",
+      "ggml_type": "F32",
+      "ne": [
+        4,
+        3
+      ],
+      "shape": [
+        3,
+        4
+      ],
+      "offset": 0,
+      "byte_range": [
+        288,
+        336
+      ],
+      "sha256": "f2ab79bf3da20d03b54ba87c7e146947ce73e4d5a084854efd563808c2a930ae"
+    },
+    {
+      "name": "blk.0.attn_q.weight",
+      "ggml_type": "F16",
+      "ne": [
+        8,
+        2
+      ],
+      "shape": [
+        2,
+        8
+      ],
+      "offset": 64,
+      "byte_range": [
+        352,
+        384
+      ],
+      "sha256": "4e77c34ffbd2778a827e9ef07d6bce9d1a56949c0ff2e1948271ad183a2b1af5"
+    },
+    {
+      "name": "blk.0.ffn_down.weight",
+      "ggml_type": "Q8_0",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 96,
+      "byte_range": [
+        384,
+        452
+      ],
+      "sha256": "60ea2361aeef77056921c5f942c83528a049c0ad187d6a67cbfb4d2bb20cd6f3"
+    }
+  ],
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}
