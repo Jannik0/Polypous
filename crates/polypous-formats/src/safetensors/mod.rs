@@ -4,7 +4,7 @@
 //! `N`, an `N`-byte JSON header, and the data buffer. [`SafetensorsFile`] validates the whole header
 //! (§1.2) before it exposes any tensor; [`TensorView`] borrows a tensor's bytes from the map without
 //! copying. [`ShardedSafetensors`] opens a Hugging Face `*.safetensors.index.json` (§1.5).
-//! [`serialize`], [`write`] and [`write_file`] produce files (§1.6).
+//! [`serialize`], [`write()`] and [`write_file`] produce files (§1.6).
 //!
 //! ```no_run
 //! use polypous_formats::safetensors::SafetensorsFile;

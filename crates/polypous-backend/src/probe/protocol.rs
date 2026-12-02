@@ -3,9 +3,9 @@
 //!
 //! Both sides use these types, so they cannot drift apart. The app passes a [`ProbeRequest`] as
 //! one command-line argument; the prober writes one [`ProberLine`] per line to stdout and logs to
-//! stderr. Everything the prober writes is untrusted input to the app: the supervisor
-//! ([`super::supervisor`]) enforces [`MAX_LINE_BYTES`] and [`MAX_LINES`], and the collector
-//! ([`super::collect`]) rejects lines that don't fit the protocol's order.
+//! stderr. Everything the prober writes is untrusted input to the app: the `supervisor`
+//! module enforces [`MAX_LINE_BYTES`] and [`MAX_LINES`], and the `collect`
+//! module rejects lines that don't fit the protocol's order.
 
 use serde::{Deserialize, Serialize};
 

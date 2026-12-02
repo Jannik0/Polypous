@@ -3,7 +3,7 @@
 //!
 //! Each follows PyTorch 2.15.0's single-tensor algorithm (`foreach=False`) in the op order of the
 //! spec's pseudocode. Every scalar is computed in `f64` from the config values as written and
-//! rounded once to `f32` where it meets a tensor ([`f32_of`]); `x^y` is [`f64::powf`]. PyTorch's
+//! rounded once to `f32` where it meets a tensor (`f32_of`); `x^y` is [`f64::powf`]. PyTorch's
 //! CPU kernels fuse some of the steps (FMA), so the results differ from PyTorch's by a few
 //! roundings (testing-strategy.md §2, "Optimizer tolerance").
 //!
