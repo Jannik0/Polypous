@@ -22,6 +22,10 @@ Setup: [docs/dev-environment.md](../../docs/dev-environment.md#python-reference-
 | `polyrng.py` | Standard library only: a Python implementation of the Polypous generator (graph-ir.md §3.1.12: streams, `u24`, `U`, `N`, dropout masks) and of the initial values of every `init` kind (§2.4.1), written from the spec; tested against the spec's known values and testing-strategy.md §3.8's statistics (`test_polyrng.py`) |
 | `convert_mnist.py` | Converts MNIST (the four IDX `.gz` files from a public mirror, each checked against a pinned SHA-256) into the `mnist-train` and `mnist-test` safetensors files of `fixtures/manifest.json` (`image` F32 `[N, 1, 28, 28]` = byte / 255, `label` I64 `[N]`), byte-for-byte deterministic; `--check` compares with the manifest. NumPy and safetensors, no PyTorch |
 | `gen_mnist.py` | The MNIST training test's fixtures in `fixtures/small/mnist/` (testing-strategy.md §3.8): the CNN graph and config, the reference graph and config, the reference's initial weights (`polyrng.py`) and the first 10 training losses and an inference loss from PyTorch in f64. Needs the MNIST cache |
+| `gen_quant.py` | Quantized-kernel fixtures in `fixtures/small/quant/<kernel>/<case>.{safetensors,json}` (testing-strategy.md §3.12, quant sidecar schema 1): `dequantize` for the 4 native and 19 fallback types (gguf-py 0.19.0 as the bit-exact reference; for the native types also quantization.md §2.3's formulas, implemented from the spec's text, which must agree bit for bit), `qmatvec`/`qmatmul` (f64 reference with `math.fsum`, `scale_expected = Σ\|w·x\|`, checked against NumPy f32 and §5.2's scalar accumulation) and `qget_rows`. numpy, safetensors and gguf; no PyTorch |
+| `gen_gguf.py` | GGUF reader test files in `fixtures/small/gguf/<case>.{gguf,json}` (§3.12, GGUF expectation schema 1): valid files written with gguf-py's `GGUFWriter` (cross-checked byte for byte with `ggmllib.build_gguf`) or the byte-level writer where gguf-py can't write them, one malformed file or more per rule of formats.md §2.4, and `real_*.json` expectations of llama.cpp's vocabulary files (manifest entries; needs them in `fixtures/cache/`). Every file is read back with gguf-py's `GGUFReader` and `ggmllib.read_gguf` |
+| `ggmllib.py` | Standard library only: the ggml type table (formats.md §2.2), a byte-level GGUF writer, `read_gguf` (a GGUF reader written from formats.md §2.1–§2.4 that reports the first violated rule's error kind and context), and the checks of both §3.12 schemas used by `tools/ci/check_fixtures.py` |
+| `crosscheck_ggml.py` | The one-time cross-check of gguf-py against ggml's C `dequantize_row_*` (owner decision D4): not a CI step, see "C cross-check" below |
 | `fetch_fixtures.py` | Downloads `fixtures/manifest.json` entries into `fixtures/cache/` (size limit, SHA-256) |
 | `fixturelib.py` | Shared, standard library only: sidecar format, safetensors header check, `--check` comparison, size budget |
 | `test_*.py` | Unit tests; the ones that need PyTorch skip without it |
@@ -47,6 +51,11 @@ python tools/reference/convert_mnist.py --check  # converts into a temp dir, com
 python tools/reference/gen_mnist.py          # rewrites fixtures/small/mnist/ (needs fixtures/cache/mnist/)
 python tools/reference/gen_mnist.py --check
 python tools/reference/gen_mnist.py --report # PyTorch f32 against the f64 reference losses
+python tools/reference/gen_quant.py          # rewrites fixtures/small/quant/
+python tools/reference/gen_quant.py --check
+python tools/reference/fetch_fixtures.py ggml-vocab-llama-bpe ggml-vocab-llama-spm ggml-vocab-aquila ggml-vocab-gemma-4
+python tools/reference/gen_gguf.py           # rewrites fixtures/small/gguf/ (needs the four vocabulary files above)
+python tools/reference/gen_gguf.py --check
 python -m unittest discover -s tools/reference -v
 python tools/ci/check_fixtures.py            # size budget and sidecar schema, what CI runs
 ```
@@ -142,3 +151,46 @@ Layout, sidecar and tolerances: [testing-strategy.md §3.5 and §2](../../docs/t
 
 Add an entry to `fixtures/manifest.json` (`name`, `url`, `sha256`, `size`, `license`, `path`;
 testing-strategy.md §3.4), then `python tools/reference/fetch_fixtures.py NAME`.
+
+## Quantized blocks and GGUF files
+
+Layout, schemas and cases: [testing-strategy.md §3.12](../../docs/testing-strategy.md#312-quantized-blocks-and-gguf-files-m3).
+
+- **Seeds.** Each case's seed is derived from its path (`ggmllib.case_seed("qmatvec", "q4_k_cancel_f32")`:
+  the first 4 bytes of its SHA-256), so a new case gets its own seed without a registry. The GGUF
+  files' data bytes come from SHA-256 in counter mode (`gen_gguf.det_bytes`), so the malformed and the
+  byte-written files can be rebuilt and tested with the standard library (`test_gen_gguf.py` compares
+  them with the committed files in CI).
+- **`--check` and gguf-py's writer.** `GGUFWriter`'s output is deterministic (no timestamps, no
+  host-dependent bytes), so `--check` compares bytes like the other generators.
+- **Add a quant case:** a `QCase` in `dequantize_cases()`, or a `MatSpec` in `QMATVEC`/`QMATMUL`, or
+  an entry of `QGET_ROWS`. Names start with the ggml type in lower case. Keep each case under 1 MiB.
+- **Add a GGUF case:** a `ValidCase` in `valid_cases()` (`writer="gguf"` when `GGUFWriter` can write
+  it) or an `ErrorCase` in `error_cases()` named `err_<rule>` with the error kind and context
+  `ggmllib.read_gguf` must report. A new rule in formats.md §2.4 needs a change of `read_gguf` first.
+
+## C cross-check
+
+Owner decision D4: gguf-py's dequantization is checked once against ggml's C code from the pinned
+llama.cpp (commit `75bfc7d`, the reference commit of formats.md §2), on the block bytes of every
+committed quant fixture (all four kernels, all 23 types). Not a CI step. Commands, from the
+repository root, with the pinned Python environment active and a C compiler (gcc 13 on Ubuntu 24.04
+here); llama.cpp is fetched outside the checkout:
+
+```bash
+mkdir -p ../llama.cpp && cd ../llama.cpp && git init -q
+git remote add origin https://github.com/ggml-org/llama.cpp
+git fetch -q --depth 1 origin 75bfc7de2e3ef91254aae7dac51a382465b66e76 && git checkout -q FETCH_HEAD
+cd - && python tools/reference/crosscheck_ggml.py --llama-cpp ../llama.cpp
+```
+
+The script builds `ggml/src/ggml-quants.c` as a shared library twice, with `-O2` and with
+`-O2 -march=native -ffp-contract=fast` (contraction of `d * q - m` into FMAs), calls
+`dequantize_row_<type>` through ctypes and compares bit for bit (any NaN matching any NaN) with
+`gguf.quants.dequantize` and with the committed expected values.
+
+**Result (2026-12-02, Python 3.14.6, NumPy 2.5.4, gguf 0.19.0, gcc 13.3, x86-64):** 0 mismatches in
+both builds, 5,626,304 values over the 23 types (2,048 to 1,378,816 per type). NaN payloads differed
+(counted, not failed: quantization.md §2.2 leaves them unspecified) for `IQ2_XXS` (500), `IQ2_XS`
+(644), `IQ3_XXS` (378), `IQ3_S` (253) and `IQ2_S` (137) in both builds, and with contraction also for
+`Q4_K` (88) and `Q5_K` (49). This agrees with quantization.md §2.5.

@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "kernel": "qmatmul",
+  "case": "q4_k_n9_in512_out17_f32",
+  "description": "Q4_K: 9 activation row(s), weight [17, 512], compute dtype f32",
+  "ggml_type": "Q4_K",
+  "shape": [
+    17,
+    512
+  ],
+  "compute_dtype": "f32",
+  "tensors": [
+    {
+      "name": "blocks",
+      "role": "blocks",
+      "dtype": "u8",
+      "shape": [
+        17,
+        288
+      ]
+    },
+    {
+      "name": "x",
+      "role": "x",
+      "dtype": "f32",
+      "shape": [
+        9,
+        512
+      ]
+    },
+    {
+      "name": "expected",
+      "role": "expected",
+      "dtype": "f32",
+      "shape": [
+        9,
+        17
+      ]
+    },
+    {
+      "name": "scale_expected",
+      "role": "scale",
+      "dtype": "f32",
+      "shape": [
+        9,
+        17
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 1e-05,
+    "rtol": 0.001,
+    "scale": "scale_expected"
+  },
+  "reference": "f64 matmul of x with gguf.quants.dequantize(blocks, GGMLQuantizationType.Q4_K) transposed (math.fsum of the exact products), rounded once to f32; scale_expected = sum of |w_j * x_j| in f64, rounded to f32",
+  "notes": "x and bias in the compute dtype (converted to f32 inside, quantization.md \u00a74); accumulation in f32 in any order; sum-relative tolerance of quantization.md \u00a76.",
+  "seed": 1316770424,
+  "generator": "tools/reference/gen_quant.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0",
+    "safetensors": "0.8.0"
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "kernel": "dequantize",
+  "case": "q6_k_random",
+  "description": "Q6_K: shape [4, 4096] (4 rows of 16 blocks), random quants and normal f16 scales",
+  "ggml_type": "Q6_K",
+  "shape": [
+    4,
+    4096
+  ],
+  "compute_dtype": "f32",
+  "tensors": [
+    {
+      "name": "blocks",
+      "role": "blocks",
+      "dtype": "u8",
+      "shape": [
+        4,
+        3360
+      ]
+    },
+    {
+      "name": "expected",
+      "role": "expected",
+      "dtype": "f32",
+      "shape": [
+        4,
+        4096
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": true,
+    "atol": 0.0,
+    "rtol": 0.0
+  },
+  "reference": "gguf.quants.dequantize(blocks, GGMLQuantizationType.Q6_K)",
+  "notes": "",
+  "seed": 2635343093,
+  "generator": "tools/reference/gen_quant.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0",
+    "safetensors": "0.8.0"
+  }
+}

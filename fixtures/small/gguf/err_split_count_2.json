@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_split_count_2",
+  "description": "split.count = 2 (UINT16): a shard of a split file (rule 13)",
+  "expect": {
+    "error": "SplitFile",
+    "key": "split.count"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_string_too_long",
+  "description": "A string value claiming 67108865 bytes (one above MAX_STRING_LEN) in a file of a few hundred bytes: the reader must fail before allocating (rule 8)",
+  "expect": {
+    "error": "StringTooLong",
+    "key": "test.huge"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

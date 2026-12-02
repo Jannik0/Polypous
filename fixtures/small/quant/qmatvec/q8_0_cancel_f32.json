@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "kernel": "qmatvec",
+  "case": "q8_0_cancel_f32",
+  "description": "Q8_0: cancelling outputs: each weight row's second half repeats its first half except one quant bit, and x's second half is the negated first half (x at the flipped position scaled by 2^-12), so every output is one small term of a large sum ([16, 4096], f32)",
+  "ggml_type": "Q8_0",
+  "shape": [
+    16,
+    4096
+  ],
+  "compute_dtype": "f32",
+  "tensors": [
+    {
+      "name": "blocks",
+      "role": "blocks",
+      "dtype": "u8",
+      "shape": [
+        16,
+        4352
+      ]
+    },
+    {
+      "name": "x",
+      "role": "x",
+      "dtype": "f32",
+      "shape": [
+        1,
+        4096
+      ]
+    },
+    {
+      "name": "expected",
+      "role": "expected",
+      "dtype": "f32",
+      "shape": [
+        1,
+        16
+      ]
+    },
+    {
+      "name": "scale_expected",
+      "role": "scale",
+      "dtype": "f32",
+      "shape": [
+        1,
+        16
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 1e-05,
+    "rtol": 0.001,
+    "scale": "scale_expected"
+  },
+  "reference": "f64 matmul of x with gguf.quants.dequantize(blocks, GGMLQuantizationType.Q8_0) transposed (math.fsum of the exact products), rounded once to f32; scale_expected = sum of |w_j * x_j| in f64, rounded to f32",
+  "notes": "x and bias in the compute dtype (converted to f32 inside, quantization.md \u00a74); accumulation in f32 in any order; sum-relative tolerance of quantization.md \u00a76. At least half of the outputs miss the plain rtol in f32 (checked by the generator for NumPy's matmul and the scalar accumulation): only the atol \u00b7 M term passes them.",
+  "seed": 3874555419,
+  "generator": "tools/reference/gen_quant.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0",
+    "safetensors": "0.8.0"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_string_element_not_utf8",
+  "description": "A string array element with an overlong encoding (0xc0 0xaf, rule 11)",
+  "expect": {
+    "error": "InvalidUtf8",
+    "key": "test.texts"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

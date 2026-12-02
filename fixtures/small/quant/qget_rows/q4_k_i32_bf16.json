@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "kernel": "qget_rows",
+  "case": "q4_k_i32_bf16",
+  "description": "Q4_K: rows of a [10, 512] weight at i32 ids of shape [2, 2], compute dtype bf16",
+  "ggml_type": "Q4_K",
+  "shape": [
+    10,
+    512
+  ],
+  "compute_dtype": "bf16",
+  "tensors": [
+    {
+      "name": "blocks",
+      "role": "blocks",
+      "dtype": "u8",
+      "shape": [
+        10,
+        288
+      ]
+    },
+    {
+      "name": "ids",
+      "role": "ids",
+      "dtype": "i32",
+      "shape": [
+        2,
+        2
+      ]
+    },
+    {
+      "name": "expected",
+      "role": "expected",
+      "dtype": "bf16",
+      "shape": [
+        2,
+        2,
+        512
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": true,
+    "atol": 0.0,
+    "rtol": 0.0
+  },
+  "reference": "gguf.quants.dequantize(blocks, GGMLQuantizationType.Q4_K)[ids], rounded once to bf16",
+  "notes": "ids include repeats, the first row (0) and the last row (9); out = dequant(W)[ids], rounded once to the compute dtype.",
+  "seed": 3049320613,
+  "generator": "tools/reference/gen_quant.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0",
+    "safetensors": "0.8.0"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_offset_overlap",
+  "description": "Tensor t1 at offset 0, overlapping t0 (rule 21)",
+  "expect": {
+    "error": "NonContiguous",
+    "tensor": "t1"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

@@ -5,3 +5,12 @@
 torch==2.15.0+cpu
 safetensors==0.8.0
 numpy==2.5.4
+# gguf-py (MIT): the reference dequantizer and GGUF writer of gen_quant.py and gen_gguf.py
+# (testing-strategy.md §3.12), with its declared dependencies pinned exactly: PyYAML (MIT) is imported
+# by gguf; requests (Apache-2.0) and tqdm (MPL-2.0 AND MIT) are declared but never imported by the
+# generators. PyTorch's index carries older copies of requests and tqdm, so uv needs
+# `--index-strategy unsafe-best-match` to find these versions on PyPI (dev-environment.md).
+gguf==0.19.0
+PyYAML==6.0.4
+requests==2.34.2
+tqdm==4.70.1

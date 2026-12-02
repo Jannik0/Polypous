@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "case": "alignment_1",
+  "description": "general.alignment = 1 (UINT32): the data section and every tensor start on a multiple of 1",
+  "expect": "ok",
+  "version": 3,
+  "alignment": 1,
+  "data_offset": 292,
+  "metadata": [
+    {
+      "key": "general.architecture",
+      "type": "STRING",
+      "value": "test"
+    },
+    {
+      "key": "general.alignment",
+      "type": "UINT32",
+      "value": 1
+    },
+    {
+      "key": "test.value",
+      "type": "UINT32",
+      "value": 7
+    }
+  ],
+  "tensors": [
+    {
+      "name": "a",
+      "ggml_type": "F32",
+      "ne": [
+        3
+      ],
+      "shape": [
+        3
+      ],
+      "offset": 0,
+      "byte_range": [
+        292,
+        304
+      ],
+      "sha256": "91c332a05d06c48f9f782a0c2f39ef8d75576d839e1a652e180e8e3cfa1f2841"
+    },
+    {
+      "name": "b",
+      "ggml_type": "F16",
+      "ne": [
+        5
+      ],
+      "shape": [
+        5
+      ],
+      "offset": 12,
+      "byte_range": [
+        304,
+        314
+      ],
+      "sha256": "52ef68a6377068b9f44765fe803e1891081abf6078449a190d3b3423fdcf4b8f"
+    },
+    {
+      "name": "c",
+      "ggml_type": "Q8_0",
+      "ne": [
+        32
+      ],
+      "shape": [
+        32
+      ],
+      "offset": 22,
+      "byte_range": [
+        314,
+        348
+      ],
+      "sha256": "ae919ee2545c09968f2930cec68eab9861ac870696d54c85b3e6c3682618e466"
+    },
+    {
+      "name": "d",
+      "ggml_type": "I8",
+      "ne": [
+        7
+      ],
+      "shape": [
+        7
+      ],
+      "offset": 56,
+      "byte_range": [
+        348,
+        355
+      ],
+      "sha256": "44370e860c3519760dcae98291b061c0b8109915b06fe7fe1e3842e6579139ee"
+    },
+    {
+      "name": "e",
+      "ggml_type": "Q4_K",
+      "ne": [
+        256
+      ],
+      "shape": [
+        256
+      ],
+      "offset": 63,
+      "byte_range": [
+        355,
+        499
+      ],
+      "sha256": "f6d3e23d7e0a57c84779500394eb8568e9216e5bbd2d6b9bfb07ede49531121d"
+    }
+  ],
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

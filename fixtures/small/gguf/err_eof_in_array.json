@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_eof_in_array",
+  "description": "An ARRAY[UINT32] claiming 40 elements with 3 present before the end of the file (rule 9: count \u00d7 size against the bytes left)",
+  "expect": {
+    "error": "UnexpectedEof",
+    "key": "test.array"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

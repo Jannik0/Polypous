@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "case": "err_empty_file",
+  "description": "An empty file (rule 1)",
+  "expect": {
+    "error": "FileTooSmall"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

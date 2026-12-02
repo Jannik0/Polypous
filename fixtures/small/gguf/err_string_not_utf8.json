@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_string_not_utf8",
+  "description": "A string value that is not UTF-8 (a lone continuation byte, rule 11)",
+  "expect": {
+    "error": "InvalidUtf8",
+    "key": "test.text"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

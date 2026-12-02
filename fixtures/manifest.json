@@ -16,6 +16,38 @@
       "size": 31440160,
       "license": "CC BY-SA 3.0: the MNIST database by Yann LeCun and Corinna Cortes, converted to safetensors by tools/reference/convert_mnist.py",
       "path": "mnist/mnist-test.safetensors"
+    },
+    {
+      "name": "ggml-vocab-llama-bpe",
+      "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/75bfc7de2e3ef91254aae7dac51a382465b66e76/models/ggml-vocab-llama-bpe.gguf",
+      "sha256": "97272e430d53bc7688f52d5e0ad8ea8f163ede9f1bbd1694feaa504797d5d96e",
+      "size": 7818140,
+      "license": "Test-only download, not redistributed: llama.cpp's models/ggml-vocab-llama-bpe.gguf at commit 75bfc7d (repository MIT; the vocabulary comes from the Llama 3 tokenizer, under the Llama 3 license). GGUF reader test file, docs/testing-strategy.md 3.12",
+      "path": "gguf/ggml-vocab-llama-bpe.gguf"
+    },
+    {
+      "name": "ggml-vocab-llama-spm",
+      "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/75bfc7de2e3ef91254aae7dac51a382465b66e76/models/ggml-vocab-llama-spm.gguf",
+      "sha256": "16c3724582d59aa8bf84711894e833f916ee46a31d80e21312759c48bf8d0e69",
+      "size": 723869,
+      "license": "Test-only download, not redistributed: llama.cpp's models/ggml-vocab-llama-spm.gguf at commit 75bfc7d (repository MIT; the vocabulary comes from the Llama 2 tokenizer, under the Llama 2 license). GGUF reader test file, docs/testing-strategy.md 3.12",
+      "path": "gguf/ggml-vocab-llama-spm.gguf"
+    },
+    {
+      "name": "ggml-vocab-aquila",
+      "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/75bfc7de2e3ef91254aae7dac51a382465b66e76/models/ggml-vocab-aquila.gguf",
+      "sha256": "7c53c3c516ac67c7ca12977b9690fdea3d2ef13bbaed6378f98191a13ef5ca00",
+      "size": 4825676,
+      "license": "Test-only download, not redistributed: llama.cpp's models/ggml-vocab-aquila.gguf at commit 75bfc7d (repository MIT; the vocabulary comes from the Aquila tokenizer, under the Aquila model license). GGUF reader test file, docs/testing-strategy.md 3.12",
+      "path": "gguf/ggml-vocab-aquila.gguf"
+    },
+    {
+      "name": "ggml-vocab-gemma-4",
+      "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/75bfc7de2e3ef91254aae7dac51a382465b66e76/models/ggml-vocab-gemma-4.gguf",
+      "sha256": "58b1ba0b57f3b4d7c468ba4ffd91ad85190346a3d7ad7e71d1cabaae8a14bb65",
+      "size": 15776467,
+      "license": "Test-only download, not redistributed: llama.cpp's models/ggml-vocab-gemma-4.gguf at commit 75bfc7d (repository MIT; the vocabulary comes from the Gemma tokenizer, under its model license). GGUF reader test file, docs/testing-strategy.md 3.12",
+      "path": "gguf/ggml-vocab-gemma-4.gguf"
     }
   ]
 }
