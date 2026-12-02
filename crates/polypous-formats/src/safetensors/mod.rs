@@ -33,7 +33,9 @@ pub use error::{Error, ErrorKind};
 pub use file::SafetensorsFile;
 pub use header::TensorInfo;
 pub use sharded::ShardedSafetensors;
-pub use view::{TensorValues, TensorView, bf16_to_f32, f16_to_f32};
+pub use view::TensorView;
+// Shared with the GGUF reader since M3 (docs/specs/formats.md §2.5); re-exported here unchanged.
+pub use crate::values::{TensorValues, bf16_to_f32, f16_to_f32};
 pub use writer::{WriteTensor, serialize, write, write_file};
 
 /// Largest accepted header length `N` in bytes (100 MB), the reference implementation's limit

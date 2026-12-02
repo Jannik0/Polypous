@@ -7,6 +7,17 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- GGUF reader `polypous_formats::gguf` (#141, formats.md §2): `GgufFile::open` (memory-mapped,
+  with the copy fallback of the safetensors reader) and `from_bytes` read versions 2 and 3 and
+  check every rule of formats.md §2.4 in the order of the file before exposing anything, with
+  Polypous's limits (`MAX_TENSORS`, `MAX_METADATA`, `MAX_KEY_LEN`, `MAX_STRING_LEN`,
+  `MAX_ARRAY_LEN`, …) checked before the bytes left and before any allocation. Metadata
+  (`MetadataValue`, `MetadataArray`) and tensor data (`GgufTensorView::data`) borrow from the
+  file; arrays are walked once at open and decoded on access, never copied. `GgmlType` covers
+  every ggml type id with its block geometry (`block_size`, `block_bytes`, `row_bytes`);
+  `values`/`to_f32_vec` decode `F32`, `F16`, `BF16`, `I32` and `I64` tensors. Errors carry the
+  file, the metadata key and the tensor. `TensorValues`, `f16_to_f32` and `bf16_to_f32` moved to
+  the crate root, shared by both readers, and stay re-exported from `safetensors` unchanged.
 - `Plan::check_training_mode(&Bindings)` in `polypous-runtime` (#112, runtime.md §3.1): the
   training-mode checks (compute dtype `f32`, one use per running statistic, at least 2 values per
   `batch_norm` channel), callable on the bound shapes of a call without tensors, with the same

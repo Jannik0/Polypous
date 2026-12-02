@@ -60,3 +60,6 @@ pub fn raw_file(header: &str, data: &[u8]) -> Vec<u8> {
 pub fn f32_bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
+
+pub mod gguf;
+pub mod sha256;
