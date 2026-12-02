@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_data_past_end",
+  "description": "The last tensor's data ends one byte past the end of the file (rule 22)",
+  "expect": {
+    "error": "DataOutOfBounds",
+    "tensor": "t1"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

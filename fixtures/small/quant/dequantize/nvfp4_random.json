@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "kernel": "dequantize",
+  "case": "nvfp4_random",
+  "description": "NVFP4 (fallback type): 64 blocks of random bytes in 4 rows",
+  "ggml_type": "NVFP4",
+  "shape": [
+    4,
+    1024
+  ],
+  "compute_dtype": "f32",
+  "tensors": [
+    {
+      "name": "blocks",
+      "role": "blocks",
+      "dtype": "u8",
+      "shape": [
+        4,
+        576
+      ]
+    },
+    {
+      "name": "expected",
+      "role": "expected",
+      "dtype": "f32",
+      "shape": [
+        4,
+        1024
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": true,
+    "atol": 0.0,
+    "rtol": 0.0
+  },
+  "reference": "gguf.quants.dequantize(blocks, GGMLQuantizationType.NVFP4)",
+  "notes": "Random bytes, so some scales are infinite or NaN (f16) or extreme (E8M0, E4M3). The reference is gguf-py's dequantization (quantization.md \u00a72.6), host only.",
+  "seed": 4033179042,
+  "generator": "tools/reference/gen_quant.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0",
+    "safetensors": "0.8.0"
+  }
+}

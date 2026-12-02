@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "case": "err_metadata_count_beyond_file",
+  "description": "metadata_kv_count 1000 (within the limit) in a file too short for 1000 pairs of 14 bytes (rule 4)",
+  "expect": {
+    "error": "UnexpectedEof"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

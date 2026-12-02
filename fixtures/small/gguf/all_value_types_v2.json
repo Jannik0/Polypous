@@ -1,0 +1,352 @@
+{
+  "schema_version": 1,
+  "case": "all_value_types_v2",
+  "description": "Version 2: one key of every value type and one array of every element type (formats.md \u00a72.3), including two empty arrays, an empty string, multi-byte UTF-8, the integer extremes, and \u00b10, \u00b1inf and NaN floats (f32 and f64, a subnormal in each); three small tensors, one with a 63-byte name. Written by the generator's byte-level writer (gguf-py's writer refuses empty arrays and writes only version 3)",
+  "expect": "ok",
+  "version": 2,
+  "alignment": 32,
+  "data_offset": 1888,
+  "metadata": [
+    {
+      "key": "general.architecture",
+      "type": "STRING",
+      "value": "test"
+    },
+    {
+      "key": "test.uint8",
+      "type": "UINT8",
+      "value": 255
+    },
+    {
+      "key": "test.int8",
+      "type": "INT8",
+      "value": -128
+    },
+    {
+      "key": "test.uint16",
+      "type": "UINT16",
+      "value": 65535
+    },
+    {
+      "key": "test.int16",
+      "type": "INT16",
+      "value": -32768
+    },
+    {
+      "key": "test.uint32",
+      "type": "UINT32",
+      "value": 4294967295
+    },
+    {
+      "key": "test.int32",
+      "type": "INT32",
+      "value": -2147483648
+    },
+    {
+      "key": "test.float32",
+      "type": "FLOAT32",
+      "value": "0x80000000"
+    },
+    {
+      "key": "test.bool",
+      "type": "BOOL",
+      "value": true
+    },
+    {
+      "key": "test.string",
+      "type": "STRING",
+      "value": "Gr\u00fc\u00dfe, \u4e16\u754c \ud83d\ude00 \u00e9\u0301"
+    },
+    {
+      "key": "test.empty_string",
+      "type": "STRING",
+      "value": ""
+    },
+    {
+      "key": "test.uint64",
+      "type": "UINT64",
+      "value": "18446744073709551615"
+    },
+    {
+      "key": "test.int64",
+      "type": "INT64",
+      "value": "-9223372036854775808"
+    },
+    {
+      "key": "test.float64",
+      "type": "FLOAT64",
+      "value": "0x7ff0000000000000"
+    },
+    {
+      "key": "test.array.uint8",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "UINT8",
+        "len": 5,
+        "values": [
+          0,
+          1,
+          127,
+          128,
+          255
+        ]
+      }
+    },
+    {
+      "key": "test.array.int8",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "INT8",
+        "len": 5,
+        "values": [
+          -128,
+          -1,
+          0,
+          1,
+          127
+        ]
+      }
+    },
+    {
+      "key": "test.array.uint16",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "UINT16",
+        "len": 3,
+        "values": [
+          0,
+          1,
+          65535
+        ]
+      }
+    },
+    {
+      "key": "test.array.int16",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "INT16",
+        "len": 4,
+        "values": [
+          -32768,
+          -1,
+          0,
+          32767
+        ]
+      }
+    },
+    {
+      "key": "test.array.uint32",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "UINT32",
+        "len": 3,
+        "values": [
+          0,
+          1,
+          4294967295
+        ]
+      }
+    },
+    {
+      "key": "test.array.int32",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "INT32",
+        "len": 4,
+        "values": [
+          -2147483648,
+          -1,
+          0,
+          2147483647
+        ]
+      }
+    },
+    {
+      "key": "test.array.float32",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "FLOAT32",
+        "len": 8,
+        "values": [
+          "0x00000000",
+          "0x80000000",
+          "0x7f800000",
+          "0xff800000",
+          "0x7fc00000",
+          "0x3fc00000",
+          "0xff7fffff",
+          "0x00000001"
+        ]
+      }
+    },
+    {
+      "key": "test.array.bool",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "BOOL",
+        "len": 4,
+        "values": [
+          true,
+          false,
+          false,
+          true
+        ]
+      }
+    },
+    {
+      "key": "test.array.string",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "STRING",
+        "len": 4,
+        "values": [
+          "",
+          "a",
+          "Gr\u00fc\u00dfe, \u4e16\u754c \ud83d\ude00 \u00e9\u0301",
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ]
+      }
+    },
+    {
+      "key": "test.array.uint64",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "UINT64",
+        "len": 4,
+        "values": [
+          "0",
+          "1",
+          "9223372036854775808",
+          "18446744073709551615"
+        ]
+      }
+    },
+    {
+      "key": "test.array.int64",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "INT64",
+        "len": 4,
+        "values": [
+          "-9223372036854775808",
+          "-1",
+          "0",
+          "9223372036854775807"
+        ]
+      }
+    },
+    {
+      "key": "test.array.float64",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "FLOAT64",
+        "len": 7,
+        "values": [
+          "0x0000000000000000",
+          "0x8000000000000000",
+          "0x7ff0000000000000",
+          "0xfff0000000000000",
+          "0x7ff8000000000000",
+          "0x3fb999999999999a",
+          "0x0000000000000001"
+        ]
+      }
+    },
+    {
+      "key": "test.array.empty_uint32",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "UINT32",
+        "len": 0,
+        "values": []
+      }
+    },
+    {
+      "key": "test.array.empty_string",
+      "type": "ARRAY",
+      "value": {
+        "element_type": "STRING",
+        "len": 0,
+        "values": []
+      }
+    }
+  ],
+  "tensors": [
+    {
+      "name": "token_embd.weight",
+      "ggml_type": "F32",
+      "ne": [
+        4,
+        3
+      ],
+      "shape": [
+        3,
+        4
+      ],
+      "offset": 0,
+      "byte_range": [
+        1888,
+        1936
+      ],
+      "sha256": "979cf5509189bfbd485651f69e0a4bfb9d478fea750d0f63b0bb3362f8ee4ff5"
+    },
+    {
+      "name": "blk.0.attn_q.weight",
+      "ggml_type": "F16",
+      "ne": [
+        8,
+        2
+      ],
+      "shape": [
+        2,
+        8
+      ],
+      "offset": 64,
+      "byte_range": [
+        1952,
+        1984
+      ],
+      "sha256": "5dccfea59fe2099594aff0d0c45137db6c1f94fe8700411d429c9872fb8d8477"
+    },
+    {
+      "name": "blk.0.ffn_down.weight",
+      "ggml_type": "Q8_0",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 96,
+      "byte_range": [
+        1984,
+        2052
+      ],
+      "sha256": "cfa0ce75983f9f83f379ef067ed70b76d8025084fc072c5ec5db7d45415aedc6"
+    },
+    {
+      "name": "blk.0.\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9_weight",
+      "ggml_type": "F32",
+      "ne": [
+        2
+      ],
+      "shape": [
+        2
+      ],
+      "offset": 192,
+      "byte_range": [
+        2080,
+        2088
+      ],
+      "sha256": "a048edda237149c5ab10b06b4947c7536a4af1d110cced34bf7f999d3475a788"
+    }
+  ],
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

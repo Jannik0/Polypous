@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "case": "err_tensor_name_64",
+  "description": "A tensor name of 64 bytes, one above the limit (rule 14)",
+  "expect": {
+    "error": "InvalidTensorName"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

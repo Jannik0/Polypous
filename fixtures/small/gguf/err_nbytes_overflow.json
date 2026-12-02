@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_nbytes_overflow",
+  "description": "An I64 tensor of 2^62 elements: numel fits, numel \u00b7 8 bytes overflows (rule 19)",
+  "expect": {
+    "error": "SizeOverflow",
+    "tensor": "t1"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

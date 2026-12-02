@@ -1,0 +1,672 @@
+{
+  "schema_version": 1,
+  "case": "all_ggml_types",
+  "description": "One tensor of every known ggml type of formats.md \u00a72.2 (ne = [B, 2]: two rows of one block of random bytes), so every block geometry and every padded offset is checked. Written by the generator's byte-level writer (gguf-py 0.19.0 doesn't know Q2_0 and F8_E4M3 and gives Q8_1 40 bytes per block (ggml: 36))",
+  "expect": "ok",
+  "version": 3,
+  "alignment": 32,
+  "data_offset": 1824,
+  "metadata": [
+    {
+      "key": "general.architecture",
+      "type": "STRING",
+      "value": "test"
+    }
+  ],
+  "tensors": [
+    {
+      "name": "t00_f32",
+      "ggml_type": "F32",
+      "ne": [
+        1,
+        2
+      ],
+      "shape": [
+        2,
+        1
+      ],
+      "offset": 0,
+      "byte_range": [
+        1824,
+        1832
+      ],
+      "sha256": "a6f40321faec4a2cf33e8c6606896925f0a84d4887569458012f0f3d34c169b3"
+    },
+    {
+      "name": "t01_f16",
+      "ggml_type": "F16",
+      "ne": [
+        1,
+        2
+      ],
+      "shape": [
+        2,
+        1
+      ],
+      "offset": 32,
+      "byte_range": [
+        1856,
+        1860
+      ],
+      "sha256": "38ab220605c3f132c676267356500fdca4b2bccc717768dfe88bbed65ed2909a"
+    },
+    {
+      "name": "t02_q4_0",
+      "ggml_type": "Q4_0",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 64,
+      "byte_range": [
+        1888,
+        1924
+      ],
+      "sha256": "d652039d7a4d57f24585f7392cee3ffa5a46cfc3fd7cfc0e3f6bb1af61b98b5f"
+    },
+    {
+      "name": "t03_q4_1",
+      "ggml_type": "Q4_1",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 128,
+      "byte_range": [
+        1952,
+        1992
+      ],
+      "sha256": "54d8af1af2340467717e9a39c7e4943db521d12491bcefcb197454c3f7741e45"
+    },
+    {
+      "name": "t06_q5_0",
+      "ggml_type": "Q5_0",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 192,
+      "byte_range": [
+        2016,
+        2060
+      ],
+      "sha256": "b66e6412d00330663dc64e06c0cf2fba879ed9a84557daa3d6c24e561f2f1131"
+    },
+    {
+      "name": "t07_q5_1",
+      "ggml_type": "Q5_1",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 256,
+      "byte_range": [
+        2080,
+        2128
+      ],
+      "sha256": "f50be996077df876094fb46d952940147e096260f89119b75b5bb24fb2d2e12d"
+    },
+    {
+      "name": "t08_q8_0",
+      "ggml_type": "Q8_0",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 320,
+      "byte_range": [
+        2144,
+        2212
+      ],
+      "sha256": "cdc6bc0402f48c786039cc045be006c65bbc8bcefd41380d86c50470b4cddd87"
+    },
+    {
+      "name": "t09_q8_1",
+      "ggml_type": "Q8_1",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 416,
+      "byte_range": [
+        2240,
+        2312
+      ],
+      "sha256": "ab648a60ecab5fd69a55f83ee7522a48cab0a60cc277d3627907ba9ead70d90e"
+    },
+    {
+      "name": "t10_q2_k",
+      "ggml_type": "Q2_K",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 512,
+      "byte_range": [
+        2336,
+        2504
+      ],
+      "sha256": "d2715f5dda159054238219e28a3b1cb0b6e655b8a8878f033dc51150a958727e"
+    },
+    {
+      "name": "t11_q3_k",
+      "ggml_type": "Q3_K",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 704,
+      "byte_range": [
+        2528,
+        2748
+      ],
+      "sha256": "bab68cd87c363d88795b39313f26be67a3aece593f12b3edcd8fc550a462cc0d"
+    },
+    {
+      "name": "t12_q4_k",
+      "ggml_type": "Q4_K",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 928,
+      "byte_range": [
+        2752,
+        3040
+      ],
+      "sha256": "154d71ca4a2f6da4e896dbddead429aab9b3311f33edeb515d2d0545391dc1b2"
+    },
+    {
+      "name": "t13_q5_k",
+      "ggml_type": "Q5_K",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 1216,
+      "byte_range": [
+        3040,
+        3392
+      ],
+      "sha256": "09bee8fbb0eb3e4a841aafb097dd497328a634301bad2bea5106e9f4bf6fe18a"
+    },
+    {
+      "name": "t14_q6_k",
+      "ggml_type": "Q6_K",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 1568,
+      "byte_range": [
+        3392,
+        3812
+      ],
+      "sha256": "c4c3802352405bfc008b308d7b4f6b64f6fa64bb02d0880bab71a5965e33c6b9"
+    },
+    {
+      "name": "t15_q8_k",
+      "ggml_type": "Q8_K",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 2016,
+      "byte_range": [
+        3840,
+        4424
+      ],
+      "sha256": "0039c7e99d6c921fb815bc241fe710bc7c6b65e5883c28a75430a20d5f7d958f"
+    },
+    {
+      "name": "t16_iq2_xxs",
+      "ggml_type": "IQ2_XXS",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 2624,
+      "byte_range": [
+        4448,
+        4580
+      ],
+      "sha256": "26d5853a39690ff9edd0469cb3b5a64f7ff40eed9e68aeed832b9595c3714164"
+    },
+    {
+      "name": "t17_iq2_xs",
+      "ggml_type": "IQ2_XS",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 2784,
+      "byte_range": [
+        4608,
+        4756
+      ],
+      "sha256": "1c30c55e22f9845fda95393717b19e6e248798e0062bb4a7d73d8fd3b4358c7a"
+    },
+    {
+      "name": "t18_iq3_xxs",
+      "ggml_type": "IQ3_XXS",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 2944,
+      "byte_range": [
+        4768,
+        4964
+      ],
+      "sha256": "dfeec01c63251177e9b56dd6df08f2f32b858e3baa725ca6a19650ff21a593e5"
+    },
+    {
+      "name": "t19_iq1_s",
+      "ggml_type": "IQ1_S",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 3168,
+      "byte_range": [
+        4992,
+        5092
+      ],
+      "sha256": "a625a17592970676dd33a22484dc27e88bd59cc00c40a7fbafdb8b34522d6d2b"
+    },
+    {
+      "name": "t20_iq4_nl",
+      "ggml_type": "IQ4_NL",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 3296,
+      "byte_range": [
+        5120,
+        5156
+      ],
+      "sha256": "bcbc59ec9882fa25ea30fa65a724b06489d7ed9a4a61c5ebf12c9d279efdf62e"
+    },
+    {
+      "name": "t21_iq3_s",
+      "ggml_type": "IQ3_S",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 3360,
+      "byte_range": [
+        5184,
+        5404
+      ],
+      "sha256": "8fce4f6f6efc401c156a4cc030dd21d5e4a7096b99301ae986492d878299be92"
+    },
+    {
+      "name": "t22_iq2_s",
+      "ggml_type": "IQ2_S",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 3584,
+      "byte_range": [
+        5408,
+        5572
+      ],
+      "sha256": "e5a8addd1a17add73fa7f08e8d9f0975a9f7275da3cc529e770769fee62c68ff"
+    },
+    {
+      "name": "t23_iq4_xs",
+      "ggml_type": "IQ4_XS",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 3776,
+      "byte_range": [
+        5600,
+        5872
+      ],
+      "sha256": "6c74d8f62684e220c058e747a53f559d075d679567b4e4a538ef75b7d224e88a"
+    },
+    {
+      "name": "t24_i8",
+      "ggml_type": "I8",
+      "ne": [
+        1,
+        2
+      ],
+      "shape": [
+        2,
+        1
+      ],
+      "offset": 4064,
+      "byte_range": [
+        5888,
+        5890
+      ],
+      "sha256": "721b0a954571683bdc8cb00f2e6e6d101aeae42225c11d97743a1584335cf24c"
+    },
+    {
+      "name": "t25_i16",
+      "ggml_type": "I16",
+      "ne": [
+        1,
+        2
+      ],
+      "shape": [
+        2,
+        1
+      ],
+      "offset": 4096,
+      "byte_range": [
+        5920,
+        5924
+      ],
+      "sha256": "c222ab5cb952e66c4e656c0836f7caa4eeb5a873af892840d2e51c4233025c06"
+    },
+    {
+      "name": "t26_i32",
+      "ggml_type": "I32",
+      "ne": [
+        1,
+        2
+      ],
+      "shape": [
+        2,
+        1
+      ],
+      "offset": 4128,
+      "byte_range": [
+        5952,
+        5960
+      ],
+      "sha256": "080eb2417ef407c7aecb86231329a84237d4f1f8c47bb51eb8466359575e1152"
+    },
+    {
+      "name": "t27_i64",
+      "ggml_type": "I64",
+      "ne": [
+        1,
+        2
+      ],
+      "shape": [
+        2,
+        1
+      ],
+      "offset": 4160,
+      "byte_range": [
+        5984,
+        6000
+      ],
+      "sha256": "7676dfea7228d0a22dce373e56fe6b442dd372436823d4c7e8b69f6a060e2efb"
+    },
+    {
+      "name": "t28_f64",
+      "ggml_type": "F64",
+      "ne": [
+        1,
+        2
+      ],
+      "shape": [
+        2,
+        1
+      ],
+      "offset": 4192,
+      "byte_range": [
+        6016,
+        6032
+      ],
+      "sha256": "9f31a13b98b689e3478b16ef903e44ec38312d64beb45a35d48f6ad190c31d6e"
+    },
+    {
+      "name": "t29_iq1_m",
+      "ggml_type": "IQ1_M",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 4224,
+      "byte_range": [
+        6048,
+        6160
+      ],
+      "sha256": "a81ecc433fac1ea4de68d9ad34c574af7877f4c58a2e82996929962ec8aadef8"
+    },
+    {
+      "name": "t30_bf16",
+      "ggml_type": "BF16",
+      "ne": [
+        1,
+        2
+      ],
+      "shape": [
+        2,
+        1
+      ],
+      "offset": 4352,
+      "byte_range": [
+        6176,
+        6180
+      ],
+      "sha256": "ed7c39c3341b9cc8217cd3d53aab9b13c97e66f36baaf803eb88e84d5693a61e"
+    },
+    {
+      "name": "t34_tq1_0",
+      "ggml_type": "TQ1_0",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 4384,
+      "byte_range": [
+        6208,
+        6316
+      ],
+      "sha256": "e76a497cff5b9290711cba1520803b8172dae78e3dde296aff5a8a0b6dfe110a"
+    },
+    {
+      "name": "t35_tq2_0",
+      "ggml_type": "TQ2_0",
+      "ne": [
+        256,
+        2
+      ],
+      "shape": [
+        2,
+        256
+      ],
+      "offset": 4512,
+      "byte_range": [
+        6336,
+        6468
+      ],
+      "sha256": "89869939ecbcccb11a1ece1c8df8129cf0f1fd21ad3e9fa984b2ca5df0467dbc"
+    },
+    {
+      "name": "t39_mxfp4",
+      "ggml_type": "MXFP4",
+      "ne": [
+        32,
+        2
+      ],
+      "shape": [
+        2,
+        32
+      ],
+      "offset": 4672,
+      "byte_range": [
+        6496,
+        6530
+      ],
+      "sha256": "e1ccb0edb30a8c426bbcbd5f613491fdea498a5fa356a77e339e55de014fc183"
+    },
+    {
+      "name": "t40_nvfp4",
+      "ggml_type": "NVFP4",
+      "ne": [
+        64,
+        2
+      ],
+      "shape": [
+        2,
+        64
+      ],
+      "offset": 4736,
+      "byte_range": [
+        6560,
+        6632
+      ],
+      "sha256": "1a411e242022e4666ca7b80122225a9309360a163027e3314ce0c7f8ca5d08b4"
+    },
+    {
+      "name": "t41_q1_0",
+      "ggml_type": "Q1_0",
+      "ne": [
+        128,
+        2
+      ],
+      "shape": [
+        2,
+        128
+      ],
+      "offset": 4832,
+      "byte_range": [
+        6656,
+        6692
+      ],
+      "sha256": "5c03b60311b614ac22641628db13103b6862dfd1ece9b80fea7cc24dcd78a522"
+    },
+    {
+      "name": "t42_q2_0",
+      "ggml_type": "Q2_0",
+      "ne": [
+        64,
+        2
+      ],
+      "shape": [
+        2,
+        64
+      ],
+      "offset": 4896,
+      "byte_range": [
+        6720,
+        6756
+      ],
+      "sha256": "7671929edafb5757ddb25019aac1493c9516d648cda25017d66c1d2bec7c41a2"
+    },
+    {
+      "name": "t43_f8_e4m3",
+      "ggml_type": "F8_E4M3",
+      "ne": [
+        1,
+        2
+      ],
+      "shape": [
+        2,
+        1
+      ],
+      "offset": 4960,
+      "byte_range": [
+        6784,
+        6786
+      ],
+      "sha256": "75535e2bd30b420944d331260e238f162c88e0e7a63b21377125e1b169396f5b"
+    }
+  ],
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

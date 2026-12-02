@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "case": "err_too_many_metadata",
+  "description": "metadata_kv_count 65537, one above MAX_METADATA, in a small file (rule 4)",
+  "expect": {
+    "error": "TooManyMetadata"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

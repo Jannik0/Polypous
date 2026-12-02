@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "kernel": "dequantize",
+  "case": "q8_0_edge_scales",
+  "description": "Q8_0: each of 14 special f16 values as the scale d (one block per row), random quants",
+  "ggml_type": "Q8_0",
+  "shape": [
+    14,
+    32
+  ],
+  "compute_dtype": "f32",
+  "tensors": [
+    {
+      "name": "blocks",
+      "role": "blocks",
+      "dtype": "u8",
+      "shape": [
+        14,
+        34
+      ]
+    },
+    {
+      "name": "expected",
+      "role": "expected",
+      "dtype": "f32",
+      "shape": [
+        14,
+        32
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": true,
+    "atol": 0.0,
+    "rtol": 0.0
+  },
+  "reference": "gguf.quants.dequantize(blocks, GGMLQuantizationType.Q8_0)",
+  "notes": "Scales: +0, -0, \u00b12^-24, the largest subnormal 0x03ff, the smallest normal 0x0400, \u00b165504, \u00b1inf, quiet NaN 0x7e00, signaling NaN 0x7c01, negative NaN 0xfd00 and 1.0 (f16 bit patterns). Special values follow IEEE 754 in quantization.md \u00a72.3's order (\u00a72.4); any NaN matches any NaN.",
+  "seed": 397429307,
+  "generator": "tools/reference/gen_quant.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0",
+    "safetensors": "0.8.0"
+  }
+}

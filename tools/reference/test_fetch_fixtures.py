@@ -129,10 +129,16 @@ class FetchTest(unittest.TestCase):
 
     def test_committed_manifest_is_valid(self) -> None:
         entries = ff.load_manifest(ff.DEFAULT_MANIFEST)
-        # The MNIST data of the training test (convert_mnist.py), hosted on a Polypous release.
-        self.assertEqual([e["name"] for e in entries], ["mnist-train", "mnist-test"])
-        for e in entries:
+        # The MNIST data of the training test (convert_mnist.py), hosted on a Polypous release, and
+        # llama.cpp's vocabulary files at the reference commit (the GGUF reader's real files, §3.12).
+        vocab = ["ggml-vocab-llama-bpe", "ggml-vocab-llama-spm", "ggml-vocab-aquila", "ggml-vocab-gemma-4"]
+        self.assertEqual([e["name"] for e in entries], ["mnist-train", "mnist-test"] + vocab)
+        for e in entries[:2]:
             self.assertTrue(e["url"].startswith("https://github.com/Jannik0/Polypous/releases/download/"), e)
+        for e in entries[2:]:
+            self.assertEqual(e["url"], "https://raw.githubusercontent.com/ggml-org/llama.cpp/"
+                             f"75bfc7de2e3ef91254aae7dac51a382465b66e76/models/{e['name']}.gguf")
+            self.assertEqual(e["path"], f"gguf/{e['name']}.gguf")
 
     def test_rejects_unsafe_entries(self) -> None:
         bad = [

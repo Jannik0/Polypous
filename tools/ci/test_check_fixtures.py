@@ -26,6 +26,8 @@ GRADS = os.path.join(REPO, "fixtures", "small", "grads")
 INIT = os.path.join(REPO, "fixtures", "small", "init")
 TRAINING_SAMPLE = os.path.join(REPO, "fixtures", "small", "training", "bn_dropout")
 TRAIN = os.path.join(REPO, "fixtures", "small", "train")
+QUANT = os.path.join(REPO, "fixtures", "small", "quant")
+GGUF = os.path.join(REPO, "fixtures", "small", "gguf")
 
 
 def write(path: str, data: bytes) -> None:
@@ -781,6 +783,189 @@ class TrainValidationTest(unittest.TestCase):
     def test_file_directly_in_train(self) -> None:
         write(os.path.join(self.root, "train", "stray.json"), b"{}")
         self.assert_problem("train/stray.json: not in train/<component>/")
+
+
+@unittest.skipUnless(os.path.isdir(QUANT), "committed quant fixtures not present")
+class QuantValidationTest(unittest.TestCase):
+    """Copies committed quant fixtures (testing-strategy.md §3.12, quant sidecar schema 1) and breaks them."""
+
+    CASES = ("qmatvec/q4_k_n8_in256_out33_bias_f32", "dequantize/q6_k_random", "qget_rows/q8_0_i32_bf16")
+
+    def setUp(self) -> None:
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        for case in self.CASES:
+            os.makedirs(os.path.join(self.root, "quant", case.split("/")[0]), exist_ok=True)
+            for ext in (".json", ".safetensors"):
+                shutil.copy(os.path.join(QUANT, case + ext), os.path.join(self.root, "quant", case + ext))
+        self.json = os.path.join(self.root, "quant", self.CASES[0] + ".json")
+
+    def edit(self, change, path: str | None = None) -> None:
+        path = path or self.json
+        with open(path, encoding="utf-8") as f:
+            sidecar = json.load(f)
+        change(sidecar)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(fixturelib.canonical_json(sidecar))
+
+    def assert_problem(self, text: str) -> None:
+        problems = check_fixtures.check(self.root)
+        self.assertTrue(any(text in p for p in problems), problems)
+
+    def test_copy_is_clean(self) -> None:
+        self.assertEqual(check_fixtures.check(self.root), [])
+
+    def test_keys_in_order(self) -> None:
+        self.edit(lambda s: s.update(notes=s.pop("notes")))
+        self.assert_problem("differ from the schema")
+
+    def test_kernel_must_match_the_directory(self) -> None:
+        self.edit(lambda s: s.update(kernel="qmatmul"))
+        self.assert_problem("equal the directory name")
+
+    def test_case_name_starts_with_the_type(self) -> None:
+        self.edit(lambda s: s.update(ggml_type="Q5_K", shape=s["shape"]))
+        self.assert_problem("must start with q5_k_")
+
+    def test_fallback_types_only_for_dequantize(self) -> None:
+        self.edit(lambda s: s.update(ggml_type="Q4_0"))
+        self.assert_problem("is not a native type")
+
+    def test_blocks_length_follows_type_and_shape(self) -> None:
+        self.edit(lambda s: s.update(shape=[33, 512]))
+        self.assert_problem("blocks must be u8 [33, 288]")
+
+    def test_tolerance_of_the_spec(self) -> None:
+        self.edit(lambda s: s["tolerance"].update(atol=1e-4))
+        self.assert_problem("tolerance")
+        self.edit(lambda s: s["tolerance"].update(atol=1e-5, rtol=1e-3, scale="other"))
+        self.assert_problem("tolerance")
+
+    def test_sidecar_against_the_file(self) -> None:
+        self.edit(lambda s: s["tensors"][1].update(shape=[8, 255]))
+        self.assert_problem("tensor 'x' is f32 [8, 255] in the sidecar")
+
+    def test_tensor_order_and_roles(self) -> None:
+        self.edit(lambda s: s["tensors"].insert(1, s["tensors"].pop(2)))
+        self.assert_problem("differ from")
+        self.edit(lambda s: s["tensors"].insert(2, s["tensors"].pop(1)))
+        self.edit(lambda s: s["tensors"][4].update(role="expected"))
+        self.assert_problem("differ from")
+
+    def test_dequantize_compute_dtype_is_f32(self) -> None:
+        self.edit(lambda s: s.update(compute_dtype="f16"), os.path.join(self.root, "quant", self.CASES[1] + ".json"))
+        self.assert_problem("compute_dtype 'f16' (dequantize: f32)")
+
+    def test_ids_dtype(self) -> None:
+        self.edit(lambda s: s["tensors"][1].update(dtype="f32"), os.path.join(self.root, "quant", self.CASES[2] + ".json"))
+        self.assert_problem("tensor 'ids' is f32")
+
+    def test_subnormal_expected_value(self) -> None:
+        st = os.path.join(self.root, "quant", self.CASES[1] + ".safetensors")
+        start = fixturelib.read_safetensors_header(st, {"U8": 1})["expected"]["data_offsets"][0]
+        with open(st, "r+b") as f:
+            (n,) = struct.unpack("<Q", f.read(8))
+            f.seek(8 + n + start)
+            f.write(struct.pack("<I", 1))
+        self.assert_problem("tensor 'expected' has subnormal values at flat indices [0]")
+
+    def test_unexpected_files(self) -> None:
+        write(os.path.join(self.root, "quant", "stray.json"), b"{}")
+        write(os.path.join(self.root, "quant", "dequantize", "x.bin"), b"")
+        self.assert_problem("quant/stray.json: not in quant/<kernel>/")
+        self.assert_problem("quant/dequantize/x.bin: only <case>.json and <case>.safetensors")
+
+    def test_u8_is_not_an_op_dtype(self) -> None:
+        # The op sidecars keep their dtypes: a U8 tensor there is still an error.
+        st = os.path.join(self.root, "quant", self.CASES[1] + ".safetensors")
+        with self.assertRaises(fixturelib.FixtureError):
+            fixturelib.read_safetensors_header(st)
+
+
+@unittest.skipUnless(os.path.isdir(GGUF), "committed GGUF files not present")
+class GgufValidationTest(unittest.TestCase):
+    """Copies committed GGUF test files (testing-strategy.md §3.12, expectation schema 1) and breaks them."""
+
+    CASES = ("alignment_64", "err_duplicate_key", "err_offset_gap", "real_ggml_vocab_aquila")
+
+    def setUp(self) -> None:
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        self.dir = os.path.join(self.root, "gguf")
+        os.makedirs(self.dir)
+        for case in self.CASES:
+            for ext in (".json", ".gguf"):
+                if os.path.exists(os.path.join(GGUF, case + ext)):
+                    shutil.copy(os.path.join(GGUF, case + ext), os.path.join(self.dir, case + ext))
+
+    def path(self, name: str) -> str:
+        return os.path.join(self.dir, name)
+
+    def edit(self, case: str, change) -> None:
+        with open(self.path(case + ".json"), encoding="utf-8") as f:
+            exp = json.load(f)
+        change(exp)
+        with open(self.path(case + ".json"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(fixturelib.canonical_json(exp))
+
+    def assert_problem(self, text: str) -> None:
+        problems = check_fixtures.check(self.root)
+        self.assertTrue(any(text in p for p in problems), problems)
+
+    def test_copy_is_clean(self) -> None:
+        self.assertEqual(check_fixtures.check(self.root), [])
+
+    def test_gguf_without_expectation(self) -> None:
+        os.remove(self.path("alignment_64.json"))
+        self.assert_problem("gguf/alignment_64.gguf: no expectation")
+
+    def test_expectation_without_gguf(self) -> None:
+        os.remove(self.path("err_offset_gap.gguf"))
+        self.assert_problem("gguf/err_offset_gap.json: no .gguf file")
+
+    def test_real_files_are_not_committed(self) -> None:
+        write(self.path("real_ggml_vocab_aquila.gguf"), b"GGUF")
+        self.assert_problem("real files are manifest entries")
+
+    def test_wrong_error_kind(self) -> None:
+        self.edit("err_offset_gap", lambda e: e.update(expect={"error": "MisalignedTensor", "tensor": "t1"}))
+        self.assert_problem("the reference reader says {'error': 'NonContiguous', 'tensor': 't1'}")
+
+    def test_wrong_error_context(self) -> None:
+        self.edit("err_duplicate_key", lambda e: e["expect"].update(key="test.other"))
+        self.assert_problem("expected {'error': 'DuplicateKey', 'key': 'test.other'}")
+
+    def test_unknown_error_kind(self) -> None:
+        self.edit("err_duplicate_key", lambda e: e.update(expect={"error": "Oops"}))
+        self.assert_problem("expect must be")
+
+    def test_ok_expectation_against_the_file(self) -> None:
+        self.edit("alignment_64", lambda e: e["metadata"][2].update(value=8))
+        self.assert_problem("metadata differs from the reference reader's view")
+        self.edit("alignment_64", lambda e: (e["metadata"][2].update(value=7), e["tensors"][0].update(sha256="0" * 64)))
+        self.assert_problem("tensors differs")
+
+    def test_changed_file_bytes(self) -> None:
+        with open(self.path("alignment_64.gguf"), "r+b") as f:
+            f.seek(-1, os.SEEK_END)
+            f.write(b"\x01")  # padding of the last tensor: still valid, same expectation
+        self.assertEqual(check_fixtures.check(self.root), [])
+        with open(self.path("alignment_64.gguf"), "r+b") as f:
+            f.seek(4)
+            f.write(struct.pack("<I", 4))
+        self.assert_problem("expected ok, the reference reader says UnsupportedVersion")
+
+    def test_ok_keys_only_for_ok(self) -> None:
+        self.edit("err_offset_gap", lambda e: e.update(version=3))
+        self.assert_problem("differ from the schema")
+
+    def test_byte_range_must_follow_offset_and_type(self) -> None:
+        self.edit("real_ggml_vocab_aquila", lambda e: e.update(data_offset=10))
+        self.assert_problem("data_offset 10")
+
+    def test_files_in_subdirectories(self) -> None:
+        write(os.path.join(self.dir, "sub", "x.gguf"), b"")
+        self.assert_problem("only <case>.gguf and <case>.json files belong directly in gguf/")
 
 
 if __name__ == "__main__":

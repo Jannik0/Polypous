@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "case": "err_type_4",
+  "description": "ggml type id 4 (removed, rule 17)",
+  "expect": {
+    "error": "UnknownGgmlType",
+    "tensor": "t1"
+  },
+  "generator": "tools/reference/gen_gguf.py",
+  "versions": {
+    "python": "3.14",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}
