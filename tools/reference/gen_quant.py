@@ -506,14 +506,22 @@ def dequantize_cases() -> list[QCase]:
         b, s = ggmllib.block_geometry(t)
 
         def build(rng: Any) -> dict[str, Any]:
-            return {"blocks": rng.integers(0, 256, size=(4, 16 * s), dtype=np.uint8), "row_len": 16 * b}
+            blocks = rng.integers(0, 256, size=(4, 16, s), dtype=np.uint8)
+            if t == "MXFP4":
+                # Owner decision (PR 160): no subnormal fixtures. MXFP4's E8M0 exponents 0 and 1 (byte 0
+                # of each block) dequantize to f32 subnormals, so they are excluded here explicitly:
+                # 0 -> 2 and 1 -> 3. They are covered by a Rust unit test in #142 instead.
+                e = blocks[:, :, 0]
+                blocks[:, :, 0] = np.where(e < 2, e + 2, e)
+            return {"blocks": blocks.reshape(4, 16 * s), "row_len": 16 * b}
 
-        return QCase(
-            "dequantize", f"{t.lower()}_random", t, "f32",
-            f"{t} (fallback type): 64 blocks of random bytes in 4 rows",
-            "Random bytes, so some scales are infinite or NaN (f16) or extreme (E8M0, E4M3). The reference is "
-            "gguf-py's dequantization (quantization.md §2.6), host only.",
-            build)
+        notes = ("Random bytes, so some scales are infinite or NaN (f16) or extreme (E8M0, E4M3). The reference is "
+                 "gguf-py's dequantization (quantization.md §2.6), host only.")
+        if t == "MXFP4":
+            notes += (" E8M0 exponents 0 and 1 are excluded (replaced by 2 and 3) because they give f32 subnormals, "
+                      "which fixtures don't contain; they are covered by a Rust unit test in #142 instead.")
+        return QCase("dequantize", f"{t.lower()}_random", t, "f32",
+                     f"{t} (fallback type): 64 blocks of random bytes in 4 rows", notes, build)
 
     cases += [fallback(t) for t in ggmllib.FALLBACK_TYPES]
     return cases

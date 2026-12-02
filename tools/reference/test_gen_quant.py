@@ -158,6 +158,14 @@ class NumpyTest(unittest.TestCase):
             blocks = gen_quant.random_blocks(rng, t, 8)
             self.assertEqual(blocks.shape, (8, ggmllib.block_geometry(t)[1]))
 
+    def test_mxfp4_excludes_subnormal_exponents(self) -> None:
+        # E8M0 exponents 0 and 1 give f32 subnormals; the builder excludes them for every seed.
+        case = next(c for c in gen_quant.build_cases() if c.name == "mxfp4_random")
+        for seed in range(200):
+            blocks = case.build(np.random.Generator(np.random.PCG64(seed)))["blocks"].reshape(-1, 17)
+            self.assertGreaterEqual(int(blocks[:, 0].min()), 2, seed)
+        self.assertIn("E8M0 exponents 0 and 1 are excluded", case.notes)
+
     def test_spec_order_negative_control(self) -> None:
         # Q6_K with a zero scale and a negative quant: (h(d) · f(S)) · f(q) is -0, h(d) · f(S · q) is +0.
         blocks = gen_quant.pack("Q6_K", d=np.array([0x3C00]), scales=np.zeros((1, 16), dtype=np.int64),

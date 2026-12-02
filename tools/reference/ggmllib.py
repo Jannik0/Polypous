@@ -402,8 +402,11 @@ def read_gguf(data: bytes) -> GgufFile:
         raise GgufError("TooManyTensors", f"{tensor_count} tensors, the limit is {MAX_TENSORS}")
     if kv_count > MAX_METADATA:
         raise GgufError("TooManyMetadata", f"{kv_count} key-value pairs, the limit is {MAX_METADATA}")
-    if kv_count * MIN_KV_BYTES > c.left() or tensor_count * MIN_TENSOR_INFO_BYTES > c.left():
-        raise GgufError("UnexpectedEof", f"{kv_count} key-value pairs and {tensor_count} tensor infos don't fit in {c.left()} bytes")
+    # Rule 4's remaining-bytes check, per count, the tensor count first (after both limits).
+    if tensor_count * MIN_TENSOR_INFO_BYTES > c.left():
+        raise GgufError("UnexpectedEof", f"{tensor_count} tensor infos don't fit in {c.left()} bytes")
+    if kv_count * MIN_KV_BYTES > c.left():
+        raise GgufError("UnexpectedEof", f"{kv_count} key-value pairs don't fit in {c.left()} bytes")
 
     f = GgufFile(version=version, alignment=DEFAULT_ALIGNMENT, header_end=0, data_offset=0)
     keys: set[str] = set()
