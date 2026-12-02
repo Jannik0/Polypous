@@ -116,9 +116,10 @@ files and the map are untrusted.
      projection) are one upload used by both ops.
    - **Dequantized when loading**: a native-format param with any other use, and every param of a
      fallback type. The host dequantizes it to `f32` with the format's reference formula (bit-exact,
-     quantization.md §6). A fallback type is then rounded once to `f16` (quantization.md §1's
-     fallback) and loaded like an `F16` param; a native-format param is loaded like an `F32` param.
-     Either way it is cast as below, and the extra memory is logged as a warning naming the tensor.
+     quantization.md §6; for a fallback type gguf-py 0.19.0's, quantization.md §2.6) and loads it
+     like an `F32` param: cast once to the compute dtype as below, with no `f16` step
+     (quantization.md §1), for fallback and native-format params alike. The extra memory is logged
+     as a warning naming the tensor.
    - **Float** (`F32`, `F16`, `BF16`, and the dequantized params above): cast once. A param stored
      in the compute dtype is uploaded as it is. Otherwise `F16`/`BF16` data is widened to `f32` on
      the host (exact), uploaded, and cast on the device to the compute dtype, so every value is

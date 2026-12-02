@@ -22,7 +22,7 @@ numerical result is checked against an established reference implementation.
 | Comparison | Tolerance |
 |---|---|
 | Integer, shape, token ids, tokenizer output | exact |
-| Dequantization | bit-exact (f32) |
+| Dequantization | bit-exact (f32), any NaN matching any NaN |
 | f32 op vs PyTorch f32 | `atol = 1e-5`, `rtol = 1e-4` (reductions/matmul: `rtol = 1e-3`) |
 | f16/bf16 compute | `rtol = 1e-2` |
 | `transformer.rope` (§3.11) | f32: the elementwise class (`atol = 1e-5`, `rtol = 1e-4`); f16/bf16: sum-relative, `rtol = 1e-2`, `atol = 1e-5` |
@@ -179,6 +179,10 @@ fixtures/
     training/<model>/model.safetensors   its weights, given to the call as params
     training/<model>/<case>.safetensors  one training-mode call: inputs, expected outputs, running statistics, masks, gradients
     training/<model>/<case>.json         its sidecar (model case schema version 2, §3.10)
+    quant/<kernel>/<case>.safetensors    one quantized-kernel case: blocks, inputs, expected outputs (§3.12)
+    quant/<kernel>/<case>.json           its sidecar (quant sidecar schema version 1, §3.12)
+    gguf/<case>.gguf                     one GGUF reader test file, valid or malformed (§3.12)
+    gguf/<case>.json                     its expectation (GGUF expectation schema version 1, §3.12)
 ```
 
 - `<op>` is the IR op name from [graph-ir.md §3](specs/graph-ir.md#3-opsets), for example
@@ -189,8 +193,8 @@ fixtures/
   belong to the same fixture when their paths agree up to the first `.` of the file name.
 - `<model>` is `[a-z0-9_]`, for example `fixtures/small/models/mlp/batch4_f32.json`. Its cases are
   usually named `batch<N>_<dtype>`.
-- Other areas (`quant/`, `tokenizers/`, …) get their own directories under `small/` when they get
-  their first fixtures, with the same pairing of tensors and sidecar.
+- Other areas (`tokenizers/`, …) get their own directories under `small/` when they get their first
+  fixtures, with the same pairing of data and sidecar (`quant/` and `gguf/`: §3.12).
 
 ### 3.2 Op sidecar (schema version 1)
 
@@ -641,6 +645,172 @@ the size budget, for example `[1, 4096] × [4096, 16]`), with `scale` tensors, j
 against transformers in f64, owner decision D4) are specified with `polyps/` and the pipeline (T3),
 and use the same op semantics: a model graph with an f32 cache compares with transformers in f64
 directly; with an f16 cache the reference rounds its cache the same way.
+
+### 3.12 Quantized blocks and GGUF files (M3)
+
+Fixtures for the dequantizers and quantized kernels ([quantization.md](specs/quantization.md)) and
+test files for the GGUF reader ([formats.md §2](specs/formats.md#2-gguf)), with the rules of §3.3
+(fixed seeds, pinned versions, `--check`, no hand-edited files).
+
+**Generators and pins.**
+- `tools/reference/gen_quant.py` writes `fixtures/small/quant/`, `tools/reference/gen_gguf.py`
+  writes `fixtures/small/gguf/`. Neither needs PyTorch.
+- `requirements.txt` gets **`gguf==0.19.0`** (PyPI, MIT; owner decision D10), the reference of
+  quantization.md §2 and the writer of the valid GGUF files, with its dependencies pinned exactly:
+  `PyYAML` (MIT, imported by `gguf`), and `requests` (Apache-2.0) and `tqdm` (MPL-2.0 and MIT), which
+  gguf-py declares but the generators never import. NumPy stays at its pin (2.5.4). The generators
+  record `gguf` in `versions` and refuse other versions, like `torch`.
+- gguf-py 0.19.0 and ggml's C dequantizers at the reference commit give identical bits on every
+  type of the fallback and native sets (quantization.md §2.5), on Python 3.13 and 3.14.6 with
+  NumPy 2.5.4.
+
+**Layout and size.** `fixtures/small/quant/<kernel>/<case>.{safetensors,json}` with `<kernel>` one of
+`dequantize`, `qmatvec`, `qmatmul`, `qget_rows`, and `fixtures/small/gguf/<case>.{gguf,json}`. Case
+names are `[a-z0-9_]` and start with the ggml type in lower case where there is one
+(`q4_k_edge_scales`, `iq4_xs_random`). Each pair is one fixture for the size budget (§3.1).
+`tools/ci/check_fixtures.py` learns both schemas (with #137): sidecar keys and order, the
+`blocks` length (`rows · row_bytes` for the named type, formats.md §2.2), the tensors against the
+safetensors header, and that every `.gguf` file has its expectation. Expectations of real files
+(`real_*.json`, below) have no `.gguf` next to them.
+
+#### Quant sidecar (schema version 1)
+
+The safetensors file holds the case's tensors under the names the sidecar gives, with no
+`__metadata__`:
+- `blocks`: `U8`, shape `[rows, row_bytes]`, the GGUF block bytes of the weight exactly as a file
+  stores them (formats.md §2.1, quantization.md §2);
+- `x` (`qmatvec`, `qmatmul`): the activations `[n, in]` in the compute dtype; `bias` (optional):
+  `[out]` in the compute dtype; `ids` (`qget_rows`): `I64` or `I32`, any shape;
+- `expected`: the expected output; `scale_expected`: the per-element `M` of the sum-relative class
+  (`F32`, `qmatvec`/`qmatmul` only, §3.11's `scale`).
+
+The sidecar is UTF-8 JSON with exactly these keys, in this order (2-space indent, LF):
+
+| Key | Type | Meaning |
+|---|---|---|
+| `schema_version` | int | `1` |
+| `kernel` | string | `dequantize`, `qmatvec`, `qmatmul` or `qget_rows`, equal to the directory name |
+| `case` | string | Case name, equal to the file name without extension |
+| `description` | string | What the case covers |
+| `ggml_type` | string | The weight's type, as formats.md §2.2 names it (`Q4_K`) |
+| `shape` | array of int | The weight's logical shape in graph order, `[rows, row_len]` |
+| `compute_dtype` | string | `f32`, `f16` or `bf16` (`dequantize`: always `f32`) |
+| `tensors` | array | Every tensor of the file, in the order above: `{"name", "role", "dtype", "shape"}`, `role` one of `blocks`, `x`, `bias`, `ids`, `expected`, `scale` |
+| `tolerance` | object | `{"exact", "atol", "rtol"}`, plus `"scale": "scale_expected"` for the sum-relative class; compared as §3.2 and §3.11 (any NaN matches any NaN) |
+| `reference` | string | For example `gguf.quants.dequantize` or `f64 matmul of gguf.quants.dequantize(W) with x` |
+| `notes` | string | Semantics the case relies on (may be empty) |
+| `seed` | int | Seed of the case's random data |
+| `generator` | string | Script that wrote it, relative to the repository root |
+| `versions` | object | `python` (major.minor), `numpy`, `gguf`, `safetensors` |
+
+**Expected values.**
+- `dequantize`: gguf-py 0.19.0's `gguf.quants.dequantize(blocks, type)`, `F32`, `exact: true`. For
+  the native types the generator also evaluates quantization.md §2.3's formulas with its own
+  element-by-element implementation and fails on any mismatch with gguf-py, so a fixture can't
+  disagree with the spec's text.
+- `qmatvec`/`qmatmul`: the dequantized weight (as above) times `x` (widened exactly) in `f64`, plus
+  `bias`, rounded once to the compute dtype; `scale_expected = Σ_j |w_j · x_j|` in `f64`, rounded to
+  `f32`; tolerance as quantization.md §6 (f32: `rtol 1e-3`, `atol 1e-5`; f16/bf16: `rtol 1e-2`,
+  `atol 1e-3`). The generator checks that a NumPy `f32` computation meets the tolerance.
+- `qget_rows`: the dequantized rows at `ids`, rounded once to the compute dtype, `exact: true`.
+
+**Cases** (each well below 1 MiB):
+- `dequantize`, every native type (`q8_0`, `q4_k`, `q5_k`, `q6_k`):
+  - `edge_scales`: each f16 scale field set to each of `±0`, `±2^-24`, the largest subnormal
+    (`0x03ff`), the smallest normal (`0x0400`), `±65504`, `±inf`, a quiet NaN (`0x7e00`), a
+    signaling NaN (`0x7c01`), a negative NaN (`0xfd00`) and `1.0`; for `Q4_K`/`Q5_K` every pair of
+    them in `d` and `dmin` (196 blocks), with random quants;
+  - `all_quants`: every quant value with every scale: `Q8_0` all of `−128…127`; `Q4_K`/`Q5_K`
+    every 6-bit scale and min (0–63, so the high bits of `get_scale_min_k4` are set) in each of the
+    eight sub-block positions, with all 16 (32) quant values; `Q6_K` every `i8` scale and every
+    quant `−32…31`;
+  - `signed_zeros`: zero scales with negative quants (`Q6_K`, `Q8_0`) and zero `d` with non-zero
+    `dmin` (`Q4_K`, `Q5_K`), whose `±0` results depend on the order of quantization.md §2.4;
+  - `random`: shape `[4, 4 · B · 4]` (several rows of several blocks) with random quants and
+    normal scales, so the row layout is tested.
+- `dequantize`, every fallback type (19 types, quantization.md §1): `<type>_random`, 64 blocks of
+  random bytes in 4 rows (about one f16 or E8M0/E4M3 scale in 32 is non-finite, so NaN and infinity
+  propagation is covered), the blocks of quantization.md §2.5's comparison.
+- `qmatvec`, every native type: `x` rows 1 and 8 (the `qmatvec` limit, quantization.md §4), `in`
+  256 and 4096, `out` 16 and 33, with and without `bias`, compute dtypes `f32`, `f16` and `bf16`;
+  a cancelling case (an output near 0, where only the `atol · M` term passes); one block with a NaN
+  scale (NaN exactly in the outputs that use it).
+- `qmatmul`, every native type: `x` rows 9 and 64, `in` 512 and 4096, `out` 17 and 64 (not a
+  multiple of typical tile sizes), `f32`, `f16`, `bf16`.
+- `qget_rows`, every native type: ids with repeats, the first and the last row, `I32` and `I64`,
+  compute dtypes `f32`, `f16`, `bf16`.
+
+**Kernel tests that are not fixtures** (unit and integration tests in `polypous-quant`, on every
+device):
+- **Chunking** (quantization.md §3) with a limit `L` injected by a test-only parameter: one chunk,
+  two chunks, many chunks with a last partial chunk, a chunk boundary inside a word (a `Q8_0` row of
+  34 bytes), an `L` at which `R` rows fill the largest multiple of 4 below `L` exactly (and `R + 1`
+  rows would not fit), and `R = 0` (`RowTooLarge`). The results must equal the one-chunk
+  results bit for bit (`dequantize`, `qget_rows`) or exactly the same accumulation (`qmatvec`).
+- **CPU variants and threads:** every fixture runs on the scalar kernel and on every SIMD variant
+  the CPU supports (quantization.md §5.2; a missing variant is reported as skipped); `qmatvec` and
+  `qmatmul` with 1, 2 and 4 `rayon` threads give bit-identical results per variant.
+- **Error kinds:** `InvalidShape`, `LayoutMismatch`, `SizeOverflow`, `ShapeMismatch`,
+  `DtypeMismatch`, `DeviceMismatch` and `IndexOutOfRange` (ids `−1` and `rows`), each before any
+  kernel runs.
+
+#### GGUF test files (expectation schema version 1)
+
+Valid files are written with gguf-py 0.19.0's `GGUFWriter` where it can write them, and read back
+with gguf-py's `GGUFReader` by the generator to check the expectation independently; files it can't
+write (version 2, `n_dims = 0`, trailing bytes, and every malformed file) come from a small
+byte-level writer in the generator that follows formats.md §2.1. The expectation sidecar is UTF-8
+JSON with these keys, in this order:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `schema_version` | int | `1` |
+| `case`, `description` | string | As in §3.2 |
+| `expect` | string or object | `"ok"`, or `{"error": "<ErrorKind>"}` with optional `"key"` and `"tensor"` (the context the error must name, formats.md §2.4) |
+| `version`, `alignment`, `data_offset` | int | `ok` cases only: formats.md §2.1's values |
+| `metadata` | array | `ok` cases only: every pair in file order, `{"key", "type", "value"}`. `UINT64`/`INT64` values are decimal strings, other integers JSON numbers, floats their bit patterns as hex strings (`"0x7fc00000"`, so NaN and `-0` are exact), strings as JSON strings; arrays are `{"element_type", "len", "values"}` |
+| `tensors` | array | `ok` cases only: every tensor in file order, `{"name", "ggml_type", "ne", "shape", "offset", "byte_range", "sha256"}` (`shape` in graph order, `byte_range` absolute, `sha256` of the data bytes) |
+| `generator`, `versions` | | As in §3.2 (`python`, `numpy`, `gguf`) |
+
+**Valid cases:**
+- `all_value_types_v3` and `all_value_types_v2`: one key of every value type and one array of
+  every element type (formats.md §2.3), including empty arrays, an empty string, multi-byte UTF-8,
+  the integer extremes, and `±0`, `±inf` and NaN floats; a few small tensors;
+- `all_ggml_types`: one tensor of every known type of formats.md §2.2 (two blocks of random bytes
+  each), so every block geometry and every padded offset is checked;
+- `alignment_1`, `alignment_64`, `alignment_4096` (`general.alignment`), and the default 32 without
+  the key in the other cases;
+- `no_tensors` (the file ends at `header_end`), `zero_elements` (a tensor with a dim of 0, sharing
+  its offset with the next one), `rank0_and_rank4` (`n_dims` 0 and 4, `shape = reverse(ne)`),
+  `trailing_bytes`, `split_count_1`;
+- `tokenizer_like`: `tokenizer.ggml.tokens`, `token_type`, `scores` and `merges` arrays of a few
+  thousand entries and a `tokenizer.chat_template` string, as plain values.
+
+**Malformed cases:** at least one file per rule of formats.md §2.4, each violating exactly that rule,
+named after it (`err_magic`, `err_version_1`, `err_big_endian`, …), and every variant a rule
+names: versions 0, 1 and 4; a big-endian version-3 file; truncation inside each section; counts above
+the limits and counts within the limits but beyond the file; an empty key, a key with NUL, a
+non-UTF-8 key, a duplicate key; value type 13 and a nested array; strings and arrays claiming
+lengths above the limits **in files of a few hundred bytes** (the reader must fail before
+allocating); a `BOOL` byte of 2; non-UTF-8 string values; `general.alignment` as `UINT64`, 0, 3 and
+2^21; `split.count` 2; a 64-byte tensor name, a duplicate name; `n_dims` 5; a dim of `2^63` and dims
+whose product overflows; type ids 4, 31, 44 and `2^32 − 1`; a row length that isn't a multiple of
+the block size; a misaligned offset; offsets with a gap, an overlap and two tensors swapped; data
+ending one byte past the end of the file.
+
+**Limits at full size** are Rust unit tests that build the file in memory (`GgufFile::from_bytes`),
+not fixtures: a `tokenizer.ggml.tokens` array of 1,048,576 entries and a `merges` array of 4,194,304
+(pipelines.md §2.3.1), and exactly `MAX_ARRAY_LEN`, `MAX_STRING_LEN`, `MAX_KEY_LEN`, `MAX_METADATA`
+and `MAX_TENSORS` (accepted) next to one more (rejected).
+
+**Real files** (manifest entries, §3.4, fetched with `fetch_fixtures.py`, hash-verified):
+- llama.cpp's vocabulary files at the reference commit (MIT): `ggml-vocab-llama-bpe.gguf`,
+  `ggml-vocab-llama-spm.gguf`, `ggml-vocab-aquila.gguf` (version 2) and `ggml-vocab-gemma-4.gguf`
+  (514,906 merges; 15.8 MB). `gen_gguf.py` writes their expectations (`fixtures/small/gguf/real_*.json`:
+  keys, types, array lengths and the first and last elements of each array) from gguf-py's reader;
+- the exit model of owner decision D1 (Llama 3-8B-Instruct `Q4_K_M`, pinned by its SHA-256 by the
+  model task): the reader test checks 291 tensors (193 `Q4_K`, 33 `Q6_K`, 65 `F32`), 4,912,898,048
+  data bytes, and every shape and byte range against gguf-py's reader.
 
 ## 4. Backends in tests
 

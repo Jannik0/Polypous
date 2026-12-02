@@ -1,7 +1,8 @@
 # Spec: Model File Formats
 
 **Status:** §1 (safetensors) implemented in M1 ([#37](https://github.com/Jannik0/Polypous/issues/37)).
-§2 (GGUF) follows in M3. **Crate:** `polypous-formats`
+§2 (GGUF) specified for M3 ([#136](https://github.com/Jannik0/Polypous/issues/136)), binding for the
+reader ([#141](https://github.com/Jannik0/Polypous/issues/141)). **Crate:** `polypous-formats`
 **Decisions:** [ADR-0006](../adr/0006-polyp-files-are-data-only.md) (weights are data only),
 [ADR-0010](../adr/0010-mit-license.md) (dependency licenses)
 
@@ -230,3 +231,331 @@ accept:
   the target, so an existing file that is still mapped somewhere is never truncated in place. On
   Windows the rename fails while the target is mapped; drop the reader first. The temporary file is
   removed on error.
+
+## 2. GGUF
+
+Format references, read at these versions (Polypous files may link them; the reader's behavior is
+defined here, not by them):
+- the GGUF description in ggml's [`docs/gguf.md`](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md);
+- llama.cpp's ggml at commit `75bfc7d` (2026-12-01, the commit graph-ir.md §3.4 cites):
+  [`ggml/include/gguf.h`](https://github.com/ggml-org/llama.cpp/blob/75bfc7de2e3ef91254aae7dac51a382465b66e76/ggml/include/gguf.h)
+  and [`ggml/src/gguf.cpp`](https://github.com/ggml-org/llama.cpp/blob/75bfc7de2e3ef91254aae7dac51a382465b66e76/ggml/src/gguf.cpp)
+  (the reference reader: `gguf_init_from_reader`), `ggml/include/ggml.h` (`enum ggml_type`),
+  `ggml/src/ggml.c` (`type_traits`: block size and bytes per block) and `ggml/src/ggml-common.h`
+  (the `block_*` structs);
+- gguf-py 0.19.0 (PyPI `gguf`, MIT; the pin of the generators, [testing-strategy.md §3.12](../testing-strategy.md#312-quantized-blocks-and-gguf-files-m3)):
+  `gguf/constants.py` (`GGUFValueType`, `GGMLQuantizationType`, `GGML_QUANT_SIZES`),
+  `gguf/gguf_reader.py`, `gguf/gguf_writer.py`.
+
+**Versions 2 and 3** are read. They have the same little-endian layout (version 3 only added
+big-endian files, which are rejected, §2.4 rule 3); version 1 (32-bit counts) is rejected, as by
+llama.cpp. A file is one model: split GGUF files are not supported in v1 (rule 13).
+
+### 2.1 Layout
+
+All integers and floats are **little-endian**. A string is a `u64` byte length `n` followed by `n`
+bytes of UTF-8, without a terminator. A file is:
+
+```
+[ magic: 4 bytes "GGUF" (0x47 0x47 0x55 0x46) ]
+[ version: u32 ]                                  2 or 3
+[ tensor_count: u64 ]
+[ metadata_kv_count: u64 ]
+[ metadata_kv_count × key-value pair ]            §2.3
+[ tensor_count × tensor info ]                    below
+[ padding: 0 to alignment − 1 bytes ]             only if tensor_count > 0
+[ data section: tensor data, each tensor's start padded to the alignment ]
+```
+
+A **key-value pair** is the key (a string), the value type (`u32`, §2.3) and the value. A **tensor
+info** is:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | The tensor's name, unique in the file |
+| `n_dims` | `u32` | Number of dims, 0 to 4 |
+| `ne` | `n_dims × u64` | The dims, **innermost first** (ggml's `ne[0]` is the row length) |
+| `type` | `u32` | The ggml type id (§2.2) |
+| `offset` | `u64` | Start of the tensor's data, relative to the start of the data section |
+
+**Alignment.** `alignment` is the value of the metadata key `general.alignment` (`UINT32`, rule 12)
+if present, else **32**. File offsets (`header_end`, `data_offset`, byte ranges) count from byte 0
+of the file; a tensor info's `offset` counts from `data_offset`.
+
+**Data offset.** `header_end` is the file offset just after the last tensor info. If
+`tensor_count > 0`, the data section starts at `data_offset = header_end` rounded up to a multiple
+of `alignment`; the padding bytes are not checked (writers write zeros). If `tensor_count = 0`
+there is no data section and the file may end at `header_end` (llama.cpp's vocabulary files do;
+gguf-py's writer pads it to the alignment, and both are accepted); `data_offset` is then
+`header_end`.
+
+**Shapes.** The reader gives each tensor's shape in **graph order**, outermost first: `shape =
+reverse(ne)`, as safetensors and the graph IR do. `token_embd.weight` with `ne = [4096, 128256]` has
+shape `[128256, 4096]`: 128,256 rows of 4,096 elements. With `n_dims = 0` the shape is `[]` (one
+element, as llama.cpp). `numel` is the product of the dims (1 for `[]`).
+
+**Data.** A tensor of ggml type `t` (§2.2) with block size `B` and `S` bytes per block is stored as
+whole blocks along the row (the last dim of the shape, `ne[0]`), rows one after another (row-major):
+its byte size is `nbytes = (numel / B) · S`, which rule 18 makes exact. Its data is the file range
+`[data_offset + offset, data_offset + offset + nbytes)`. Element types (`B = 1`) are plain
+little-endian arrays. Block types are ggml's `block_*` structs, byte for byte
+([quantization.md §2](quantization.md#2-block-layouts)).
+
+### 2.2 ggml types
+
+Every type id that ggml defines at the pinned commit is **known**: a file whose tensors have any of
+them opens, and every tensor's type, shape and byte range are visible (rules 18 and 19 need the
+block geometry to check the byte range). The column "As a weight" says what the runtime does with it
+([runtime.md §2](runtime.md#2-weights) step 2, [quantization.md §1](quantization.md#1-scope)); the
+reader itself never interprets block contents.
+
+| Id | Type | Block size `B` | Bytes per block `S` | As a weight | Readable as values (§2.5) |
+|---|---|---|---|---|---|
+| 0 | `F32` | 1 | 4 | float | `F32`, `to_f32_vec` |
+| 1 | `F16` | 1 | 2 | float | `F16` (bit patterns), `to_f32_vec` |
+| 2 | `Q4_0` | 32 | 18 | fallback | no |
+| 3 | `Q4_1` | 32 | 20 | fallback | no |
+| 6 | `Q5_0` | 32 | 22 | fallback | no |
+| 7 | `Q5_1` | 32 | 24 | fallback | no |
+| 8 | `Q8_0` | 32 | 34 | **native** | no |
+| 9 | `Q8_1` | 32 | 36 | unsupported | no |
+| 10 | `Q2_K` | 256 | 84 | fallback | no |
+| 11 | `Q3_K` | 256 | 110 | fallback | no |
+| 12 | `Q4_K` | 256 | 144 | **native** | no |
+| 13 | `Q5_K` | 256 | 176 | **native** | no |
+| 14 | `Q6_K` | 256 | 210 | **native** | no |
+| 15 | `Q8_K` | 256 | 292 | unsupported | no |
+| 16 | `IQ2_XXS` | 256 | 66 | fallback | no |
+| 17 | `IQ2_XS` | 256 | 74 | fallback | no |
+| 18 | `IQ3_XXS` | 256 | 98 | fallback | no |
+| 19 | `IQ1_S` | 256 | 50 | fallback | no |
+| 20 | `IQ4_NL` | 32 | 18 | fallback | no |
+| 21 | `IQ3_S` | 256 | 110 | fallback | no |
+| 22 | `IQ2_S` | 256 | 82 | fallback | no |
+| 23 | `IQ4_XS` | 256 | 136 | fallback | no |
+| 24 | `I8` | 1 | 1 | non-float | no |
+| 25 | `I16` | 1 | 2 | non-float | no |
+| 26 | `I32` | 1 | 4 | non-float | `I32` |
+| 27 | `I64` | 1 | 8 | non-float | `I64` |
+| 28 | `F64` | 1 | 8 | unsupported | no |
+| 29 | `IQ1_M` | 256 | 56 | fallback | no |
+| 30 | `BF16` | 1 | 2 | float | `BF16` (bit patterns), `to_f32_vec` |
+| 34 | `TQ1_0` | 256 | 54 | fallback | no |
+| 35 | `TQ2_0` | 256 | 66 | fallback | no |
+| 39 | `MXFP4` | 32 | 17 | fallback | no |
+| 40 | `NVFP4` | 64 | 36 | fallback | no |
+| 41 | `Q1_0` | 128 | 18 | unsupported | no |
+| 42 | `Q2_0` | 64 | 18 | unsupported | no |
+| 43 | `F8_E4M3` | 1 | 1 | unsupported | no |
+
+- **float**: loaded like safetensors' `F32`/`F16`/`BF16`. **native**: kept quantized
+  (quantization.md §1). **fallback**: dequantized when loading (quantization.md §1, owner decision D5:
+  exactly the types gguf-py 0.19.0 dequantizes). **unsupported**: `UnsupportedWeightDtype` naming
+  the tensor and its type (gguf-py 0.19.0 has no dequantizer for these: `Q8_1` and `Q8_K` are ggml's
+  intermediate types for activations, `Q1_0`, `Q2_0` and `F8_E4M3` are newer than it, and `F64` is
+  unsupported as in safetensors). **non-float**: `WeightDtype`.
+- The ids 4, 5 (removed `Q4_2`, `Q4_3`), 31–33 (removed `Q4_0_4_4`, `Q4_0_4_8`, `Q4_0_8_8`),
+  36–38 (removed `IQ4_NL_4_4`, `IQ4_NL_4_8`, `IQ4_NL_8_8`) and every id ≥ 44 are **unknown**:
+  rule 17. ggml gives the removed ids block size 0 and rejects them the same way.
+- The block sizes and bytes come from ggml (`type_traits` and `sizeof(block_*)`, compiled at the
+  pinned commit). They equal gguf-py 0.19.0's `GGML_QUANT_SIZES` except for **`Q8_1`**, where
+  gguf-py 0.19.0 says 40 bytes and ggml 36 (`ggml_half2 ds` + 32 quants; gguf-py's master has
+  fixed it). ggml is authoritative; no GGUF file stores `Q8_1` tensors in practice.
+- Names are written as ggml's `GGMLQuantizationType` names (upper case) in Polypous's messages,
+  `.polyp` files and fixtures. graph-ir.md §2.2 writes the native formats in lower case (`q4_k`)
+  as storage dtypes; they are the same types.
+
+### 2.3 Metadata
+
+Each value has one of these types (`GGUFValueType`):
+
+| Id | Type | Encoding | `MetadataValue` (§2.5) |
+|---|---|---|---|
+| 0 | `UINT8` | 1 byte | `U8(u8)` |
+| 1 | `INT8` | 1 byte, two's complement | `I8(i8)` |
+| 2 | `UINT16` | 2 bytes | `U16(u16)` |
+| 3 | `INT16` | 2 bytes, two's complement | `I16(i16)` |
+| 4 | `UINT32` | 4 bytes | `U32(u32)` |
+| 5 | `INT32` | 4 bytes, two's complement | `I32(i32)` |
+| 6 | `FLOAT32` | 4 bytes, IEEE binary32 | `F32(f32)` |
+| 7 | `BOOL` | 1 byte, `0` or `1` (rule 10) | `Bool(bool)` |
+| 8 | `STRING` | a string (§2.1): `u64` length, UTF-8 bytes (rules 8, 11) | `String(&str)` |
+| 9 | `ARRAY` | element type (`u32`, any id here except 9), `u64` element count, then the elements, each encoded as its type (strings with their own lengths) | `Array(MetadataArray)` |
+| 10 | `UINT64` | 8 bytes | `U64(u64)` |
+| 11 | `INT64` | 8 bytes, two's complement | `I64(i64)` |
+| 12 | `FLOAT64` | 8 bytes, IEEE binary64 | `F64(f64)` |
+
+- **Nested arrays** (an array whose element type is `ARRAY`) are rejected (rule 7), as llama.cpp's
+  reader does; no model file llama.cpp can load contains one.
+- Floats are given as stored, NaN and infinities included; whether a non-finite value is acceptable
+  is the consumer's decision (polyp-format.md §8.2 rejects it for hyperparameters).
+- Keys are compared byte for byte. The reader gives every key and value, including keys it doesn't
+  know; only `general.alignment` (rule 12) and `split.count` (rule 13) affect reading.
+
+**Real files** (checked with a header reader written from this section): community `Q4_K_M`,
+`Q5_K_M`, `Q8_0` and `IQ4_XS` files of Llama 3-8B-Instruct, Llama 3.2-1B-Instruct, gemma-2-2b-it,
+Qwen2.5-0.5B-Instruct, Phi-3-mini-4k-instruct and Mistral-7B-Instruct-v0.3, and the 19 vocabulary
+files `models/ggml-vocab-*.gguf` of llama.cpp: versions 3 (and 2 for `ggml-vocab-aquila.gguf`),
+16–42 keys, alignment 32 everywhere (no `general.alignment` key), integer hyperparameters `UINT32`,
+floats `FLOAT32`, `tokenizer.ggml.token_type` `ARRAY[INT32]`, `scores` `ARRAY[FLOAT32]`, up to
+262,144 tokens and 514,906 merges (`ggml-vocab-gemma-4.gguf`), token texts up to 1,024 bytes and
+merges up to 1,025, strings up to 12,045 bytes (a chat template), every one of their 5,246,317
+strings (keys, values, array elements, tensor names) valid UTF-8, every `BOOL` `0` or `1`, tensor
+names up to 33 bytes, at most 2 dims, and offsets exactly as rule 21 requires.
+
+### 2.4 Validation (reader)
+
+The reader rejects a file unless all of the following hold. It checks them in the order of the
+file, before it exposes anything, and reports the first violation. The column "Reference" compares
+with llama.cpp's `gguf.cpp` at the pinned commit (and its model loader for rule 22).
+
+| # | Rule | `ErrorKind` | Reference |
+|---|---|---|---|
+| 1 | The file is at least 24 bytes long (magic, version, both counts) | `FileTooSmall` | same |
+| 2 | The magic is `GGUF` | `InvalidMagic` | same |
+| 3 | The version is 2 or 3. A version whose low 16 bits are 0 (a version-3 big-endian file reads as `0x0300_0000`) is `BigEndian`; any other version (0, 1, ≥ 4) is `UnsupportedVersion` | `BigEndian`, `UnsupportedVersion` | same tests and messages |
+| 4 | `tensor_count ≤ 1,048,576` (`MAX_TENSORS`) and `metadata_kv_count ≤ 65,536` (`MAX_METADATA`); each count is also checked against the bytes left in the file (a key-value pair takes at least 14 bytes, a tensor info at least 24) before anything is reserved | `TooManyTensors`, `TooManyMetadata` (or `UnexpectedEof`) | **stricter**: llama.cpp allows up to `SIZE_MAX / sizeof(entry)` |
+| 5 | Every field lies inside the file: no read starts or ends beyond its last byte | `UnexpectedEof` (naming what was being read: the key, or the tensor index and field) | same |
+| 6 | A key is 1 to 65,535 bytes (`MAX_KEY_LEN`, checked from its length prefix before it is read), valid UTF-8, without a NUL byte, and no key appears twice | `InvalidKey`, `DuplicateKey` | empty, NUL and duplicates: same; length and UTF-8 **stricter** (the GGUF description requires both) |
+| 7 | A value type is one of §2.3's ids; an array's element type is one of them except `ARRAY` | `InvalidValueType` (naming the key and the id), `NestedArray` | same |
+| 8 | A string value or string array element is at most 67,108,864 bytes (`MAX_STRING_LEN`, 64 MiB: the size limit of a `tokenizer.json` in polyp-format.md §6.2, which some converters embed as a string) | `StringTooLong` | **stricter**: llama.cpp allows 1 GiB |
+| 9 | An array has at most 16,777,216 elements (`MAX_ARRAY_LEN`), and `count × element size` (8 per string, its length prefix) fits in the bytes left in the file. Both are checked from the header before any element is read | `ArrayTooLong` (or `UnexpectedEof`) | **stricter**: llama.cpp allows 2^30; the remaining-bytes check is the same |
+| 10 | Every `BOOL` byte, scalar or array element, is `0` or `1` | `InvalidBool` | **stricter**: llama.cpp reads any non-zero byte as true; gguf-py writes `0`/`1` |
+| 11 | Every string value and string array element is valid UTF-8 | `InvalidUtf8` (naming the key and the element index) | **stricter**: llama.cpp doesn't check |
+| 12 | `general.alignment`, if present, is a `UINT32` power of two from 1 to 1,048,576 (2^20) | `InvalidAlignment` | type and power of two: same; the upper bound **stricter** |
+| 13 | `split.count`, if present, is an integer (any integer type) at most 1 | `SplitFile` (naming the count) | Polypous only: llama.cpp loads split files through its loader (§2.7) |
+| 14 | A tensor name is at most 63 bytes (ggml's `GGML_MAX_NAME − 1`, checked from its length prefix), valid UTF-8, without a NUL byte, and no name appears twice | `InvalidTensorName`, `DuplicateTensor` | length, NUL and duplicates: same; UTF-8 **stricter** |
+| 15 | `n_dims ≤ 4` (`MAX_DIMS`, ggml's `GGML_MAX_DIMS`) | `RankTooLarge` | same |
+| 16 | Every dim is at most `2^63 − 1`, `numel` is at most `2^63 − 1`, and every dim and `numel` fits in `usize` (checked multiplication) | `SizeOverflow` | same (`INT64_MAX`); the `usize` check matters on 32-bit targets |
+| 17 | The type id is known (§2.2) | `UnknownGgmlType` (naming the id and the tensor) | same: llama.cpp rejects ids ≥ `GGML_TYPE_COUNT` and the removed ids (block size 0) |
+| 18 | The row length `ne[0]` (1 for `n_dims = 0`) is a multiple of the type's block size `B` | `PartialBlock` (naming the type, the row length and `B`) | same |
+| 19 | `nbytes = (numel / B) · S` fits in `usize`, and so do `offset + nbytes`, that sum rounded up to a multiple of `alignment` (rule 21), `data_offset` (`header_end` rounded up) and `data_offset + offset + nbytes` (checked arithmetic) | `SizeOverflow` | same |
+| 20 | `offset` is a multiple of `alignment` | `MisalignedTensor` | same (implied by rule 21 there) |
+| 21 | Tensor data is **packed in file order**: the first tensor's `offset` is 0, and each next tensor's `offset` is the previous tensor's `offset + nbytes` rounded up to a multiple of `alignment`. So tensors don't overlap, every gap is padding shorter than `alignment`, and a tensor's byte range is a function of the infos before it | `NonContiguous` (naming the tensor, its offset and the expected one) | same (`gguf_init_from_reader` requires `offset == ctx->size`) |
+| 22 | Every tensor's data ends inside the file: `data_offset + offset + nbytes ≤ file length` | `DataOutOfBounds` | same as llama.cpp's model loader ("tensor data is not within the file bounds") |
+
+Notes:
+
+- **Trailing bytes** after the last tensor's data (its padding, or anything else) are allowed and
+  ignored, as by llama.cpp; gguf-py's writer pads the last tensor too. With no tensors, bytes after
+  the metadata are ignored likewise.
+- **Zero-element tensors** (a dim of 0) are allowed: `nbytes = 0`, and the next tensor starts at the
+  same offset.
+- **Sizes before allocation.** Rules 4 and 9 bound what is reserved: memory while opening is
+  proportional to the number of key-value pairs and tensors (each a small entry), not to the array
+  lengths. Arrays are not copied: the reader walks their elements once to check rules 8–11 and keeps
+  only their byte range; elements are decoded from the file bytes when they are accessed (§2.5). A
+  `tokenizer.ggml.merges` array of 4,194,304 entries (the limit of pipelines.md §2.3.1) is well
+  inside rules 8 and 9.
+- **Untrusted input.** Every offset and size is computed with checked arithmetic, also when a `u64`
+  is converted to a 32-bit `usize`; no value from the file is used as an allocation size before
+  rules 4, 8 and 9 have bounded it; the reader never panics on malformed input.
+- **What is not checked:** padding bytes, the values of metadata keys other than rules 12 and 13
+  (in particular `general.architecture`, `general.file_type` and `general.quantization_version`),
+  tensor names beyond rule 14, and the contents of tensor data (blocks with NaN scales are data).
+
+### 2.5 API
+
+Module `polypous_formats::gguf`. All fallible functions return `Result<T, Error>`. Borrowed values
+(`&str`, `MetadataValue<'_>`, `&[u8]`) point into the file's bytes without copying.
+
+```rust
+// Opening
+GgufFile::open(path) -> Result<GgufFile>                 // mmap; copy fallback, see §2.6
+GgufFile::from_bytes(Vec<u8>) -> Result<GgufFile>        // owned buffer (tests, in-memory data)
+file.path() -> Option<&Path>
+file.is_memory_mapped() -> bool
+file.version() -> u32                                    // 2 or 3
+file.alignment() -> u64                                  // general.alignment or 32
+file.data_offset() -> u64                                // absolute start of the data section (§2.1)
+
+// Metadata (§2.3), in file order
+file.metadata_len() -> usize
+file.metadata() -> impl Iterator<Item = (&str, MetadataValue<'_>)>
+file.get(key) -> Option<MetadataValue<'_>>               // None if absent
+
+MetadataValue<'a>: U8(u8) | I8(i8) | U16(u16) | I16(i16) | U32(u32) | I32(i32) | U64(u64) | I64(i64)
+                 | F32(f32) | F64(f64) | Bool(bool) | String(&'a str) | Array(MetadataArray<'a>)
+  value.value_type() -> ValueType                       // the GGUF type (§2.3)
+  value.as_int() -> Option<i128>                        // any integer type, exactly
+  value.as_float() -> Option<f64>                       // FLOAT32 (widened exactly) or FLOAT64
+  value.as_bool() -> Option<bool>, value.as_str() -> Option<&'a str>, value.as_array() -> Option<MetadataArray<'a>>
+MetadataArray<'a>:
+  array.element_type() -> ValueType                     // never Array
+  array.len() -> usize, array.is_empty() -> bool        // from the header, before any element is read
+  array.iter() -> impl Iterator<Item = MetadataValue<'a>>   // in order, no allocation per element
+  array.get(i) -> Option<MetadataValue<'a>>             // O(1) for fixed-size types, O(i) for strings
+ValueType: Uint8 | Int8 | Uint16 | Int16 | Uint32 | Int32 | Float32 | Bool | String | Array
+         | Uint64 | Int64 | Float64;  id() -> u32, name() -> &'static str ("UINT32", …)
+
+// Tensors (§2.1, §2.2), in file order
+file.tensor_count() -> usize
+file.tensors() -> impl Iterator<Item = &GgufTensorInfo>
+file.contains(name) -> bool
+file.info(name) -> Option<&GgufTensorInfo>
+file.tensor(name) -> Result<GgufTensorView<'_>>         // TensorNotFound if absent
+
+GgufTensorInfo: name() -> &str, ggml_type() -> GgmlType,
+                ne() -> &[u64]                           // as stored, innermost first
+                shape() -> &[usize]                      // graph order: reverse(ne)
+                numel() -> usize, nbytes() -> usize
+                offset() -> u64                          // relative to the data section
+                byte_range() -> Range<u64>               // absolute: [data_offset + offset, … + nbytes)
+GgufTensorView<'a>: info(), name(), ggml_type(), shape(), numel(),
+                    data() -> &'a [u8]                   // the raw bytes (blocks for block types), no copy
+                    values() -> Result<TensorValues>     // F32, F16, BF16, I32, I64 (§2.2)
+                    to_f32_vec() -> Result<Vec<f32>>     // F32, F16, BF16
+GgmlType (#[non_exhaustive]): F32 | F16 | Q4_0 | … | F8_E4M3   // every known id of §2.2
+  GgmlType::from_id(u32) -> Option<GgmlType>             // None for unknown ids
+  t.id() -> u32, t.name() -> &'static str ("Q4_K"), t.block_size() -> usize, t.block_bytes() -> usize
+  t.row_bytes(row_len) -> Option<usize>                  // None unless row_len is a multiple of block_size (checked arithmetic)
+```
+
+- `TensorValues`, `f16_to_f32` and `bf16_to_f32` are §1.3's, shared by both readers (the reader
+  task may move them to the crate root and keep them re-exported from `safetensors`); `values()` and
+  `to_f32_vec()` decode as §1.1 does (copying,
+  independent of alignment and host endianness). Other types return `UnsupportedDtype` naming the
+  ggml type: decoding blocks is `polypous-quant`'s job (quantization.md §2), which gets the raw
+  bytes from `data()` and the geometry from `GgmlType`.
+- **Tokenizer and chat-template metadata are plain values:** `tokenizer.ggml.tokens` is an
+  `ARRAY[STRING]`, `tokenizer.chat_template` a `STRING`; there is no tokenizer-specific API.
+  `array.len()` gives `n_vocab` and the merge count before any element is read, so the consumer
+  checks its own limits (pipelines.md §2.3.1) first.
+- The resolved weight map (polyp-format.md §10.7) takes `shape()` and `byte_range()` of a tensor and
+  narrows them for leading views; the runtime reads the bytes through `GgufFile`.
+
+**Errors.** `Error` has the same form as §1.3's: an `ErrorKind` (`#[non_exhaustive]`: one variant
+per rule of §2.4, plus `Io`, `FileTooLarge` (the copy fallback of a file whose length doesn't fit in
+`usize`), `TensorNotFound`, `UnsupportedDtype` and `AllocationFailed`) and, where known, the file
+path (`Error::path`), the metadata key (`Error::key`) and the tensor name (`Error::tensor`). Its
+`Display` includes them. At the facade (the error table of public-api.md §1.3), `Io` maps to `Io`; `UnsupportedVersion`,
+`BigEndian`, `UnknownGgmlType` and `SplitFile` (a file Polypous doesn't support, not a broken one)
+map to `UnsupportedModel`; every other kind is `InvalidInput` with the file and tensor as context,
+like a malformed safetensors file.
+
+### 2.6 Memory mapping
+
+As §1.4: `GgufFile::open` maps the file read-only with `memmap2` (the same single `unsafe`
+function), under the same assumption that nobody modifies or truncates the file while it is mapped,
+with the same Windows behavior and the same copy fallback (`is_memory_mapped()` tells which
+happened). An empty file is not mapped; it fails rule 1.
+
+Tensor data in the file is aligned to `alignment` relative to byte 0, and a mapping starts on a page
+boundary, but the copy fallback and `from_bytes` give no alignment guarantee: views are `&[u8]`, and
+consumers must not assume any alignment of `data()` (the CPU kernels read blocks byte by byte or
+with unaligned loads, quantization.md §5).
+
+### 2.7 What the reader does not interpret
+
+- **Tokenizers and chat templates:** `polypous-pipelines` builds the tokenizer from the
+  `tokenizer.ggml.*` values and renders `tokenizer.chat_template` (pipelines.md §2.3.1, §2.4).
+- **Hyperparameters and weight names:** the `.polyp` layer reads `general.architecture` and the
+  `<arch>.*` keys and maps tensor names to graph params (polyp-format.md §6.1, §8.2, §10), including
+  the RoPE style of llama.cpp's permuted `q`/`k` rows.
+- **Block contents:** dequantization and the quantized kernels are `polypous-quant`'s
+  (quantization.md). The reader checks only the block geometry (rules 17–19).
+- **Split files** (`gguf-split`'s `-00001-of-0000N.gguf`, marked by `split.count > 1`): rejected by
+  rule 13 in v1, so a shard never loads as a partial model. Reading them is later work (they would
+  need a multi-file view like §1.5's).
+- **No GGUF writer** in M3. The GGUF test files are written by the generator with gguf-py
+  (testing-strategy.md §3.12).

@@ -746,6 +746,8 @@ pointer in `context.pointer`, the `.polyp` file in `context.file` and every diag
 | Device unknown, unavailable or not compiled in | `BackendUnavailable` | `device` |
 | A model file or the `.polyp` can't be read | `Io` | `file` |
 | Unknown model format; a malformed GGUF header or HF JSON file | `UnsupportedModel` (format), `InvalidInput` (malformed) | `file` |
+| A GGUF file Polypous doesn't support rather than a broken one: a version other than 2 and 3, a big-endian file, an unknown ggml type id, a split file (formats.md §2.4: `UnsupportedVersion`, `BigEndian`, `UnknownGgmlType`, `SplitFile`) | `UnsupportedModel` | `file`, `tensor` (unknown type id) |
+| A weight stored in a type that can't be loaded: `Q8_1`, `Q8_K`, `Q1_0`, `Q2_0`, `F8_E4M3`, `F64` (runtime.md §2 step 2, quantization.md §1) | `UnsupportedModel` | `tensor`, `file` |
 | The definition is invalid; ambiguous or unknown definition; registration failures | `InvalidInput` (polyp-format.md §3.4) | `file`, `pointer`, `details` |
 | No definition matches; the model doesn't fit the definition (metadata, checks, instantiated graph, tensors, dtypes, shapes, tokenizer, chat template); the definition needs a newer Polypous | `UnsupportedModel` (polyp-format.md §3.4) | `file`, `pointer`, `tensor`, `details` |
 | Compute, KV cache or value dtype unsupported by the device | `UnsupportedOperation` | `device`, `node` |
