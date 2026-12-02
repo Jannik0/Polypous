@@ -1,40 +1,11 @@
 //! A single safetensors file, memory-mapped or in memory (`docs/specs/formats.md` §1.3, §1.4).
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::header::{self, Header};
 use super::{Error, ErrorKind, TensorInfo, TensorView};
-
-/// The bytes of a file.
-enum Storage {
-    Mapped(memmap2::Mmap),
-    Owned(Vec<u8>),
-}
-
-impl Storage {
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Storage::Mapped(map) => map,
-            Storage::Owned(vec) => vec,
-        }
-    }
-}
-
-/// Maps `file` read-only.
-///
-/// The only `unsafe` code in this crate (`docs/specs/formats.md` §1.4).
-#[allow(unsafe_code)]
-fn map_file(file: &File) -> std::io::Result<memmap2::Mmap> {
-    // SAFETY: `Mmap::map` is unsafe because the mapping aliases the file: if the file is modified
-    // or truncated while mapped, the `&[u8]` views handed out by `SafetensorsFile` change under
-    // the borrow checker or (truncation) fault on access. We assume, and docs/specs/formats.md §1.4
-    // documents as the caller's contract, that the file is not modified while mapped. The map is
-    // read-only, owned by the `SafetensorsFile`, and outlives every view borrowed from it.
-    unsafe { memmap2::Mmap::map(file) }
-}
+use crate::mmap::{self, LoadError, Storage};
 
 /// A validated safetensors file.
 ///
@@ -68,33 +39,11 @@ impl SafetensorsFile {
     }
 
     fn open_inner(path: &Path) -> Result<SafetensorsFile, Error> {
-        let mut file = File::open(path).map_err(ErrorKind::Io)?;
-        let len = file.metadata().map_err(ErrorKind::Io)?.len();
-        if len < header::LEN_PREFIX as u64 {
-            // Also avoids mapping an empty file, which fails on some platforms.
-            return Err(ErrorKind::FileTooSmall { len }.into());
-        }
-        let len_usize = usize::try_from(len).map_err(|_| ErrorKind::FileTooLarge { len })?;
-        let storage = match map_file(&file) {
-            Ok(map) => Storage::Mapped(map),
-            Err(err) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %err,
-                    "memory-mapping failed; reading the file into memory instead"
-                );
-                // Copy fallback: the length fits in `usize`; read at most that many bytes, so a
-                // file that grows meanwhile can't make us allocate more.
-                let mut buf = Vec::new();
-                buf.try_reserve_exact(len_usize)
-                    .map_err(|_| ErrorKind::FileTooLarge { len })?;
-                (&mut file)
-                    .take(len)
-                    .read_to_end(&mut buf)
-                    .map_err(ErrorKind::Io)?;
-                Storage::Owned(buf)
-            }
-        };
+        let storage = mmap::load(path, header::LEN_PREFIX as u64).map_err(|e| match e {
+            LoadError::Io(err) => ErrorKind::Io(err),
+            LoadError::TooSmall { len } => ErrorKind::FileTooSmall { len },
+            LoadError::TooLarge { len } => ErrorKind::FileTooLarge { len },
+        })?;
         let header = header::parse(storage.bytes())?;
         Ok(SafetensorsFile {
             storage,
@@ -120,7 +69,7 @@ impl SafetensorsFile {
 
     /// Whether the data is memory-mapped (`false` after the copy fallback or for `from_bytes`).
     pub fn is_memory_mapped(&self) -> bool {
-        matches!(self.storage, Storage::Mapped(_))
+        self.storage.is_memory_mapped()
     }
 
     /// The `__metadata__` entries; empty if the header has none.
