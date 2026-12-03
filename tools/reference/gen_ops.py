@@ -13,6 +13,11 @@ kernel the CPU picks (see `ref_matmul` and `OpSpec.f64`). PyTorch's own result i
 test is checked against the tolerance. Ops with params (the `nn` ops) write them to the sidecar's
 `params` key, after the inputs (`Case.params`, docs/testing-strategy.md §3.2).
 
+The transformer ops and the model-scale matmul cases use op sidecar schema version 3
+(docs/testing-strategy.md §3.11, `Case3`): expected values from graph-ir.md §3.4's reference functions
+in f64, `scale_<output>` tensors for the sum-relative tolerance, `output_tolerances` for attention's
+cache ports, and the generator's own checks. `--report` prints their measured values.
+
 Needs the pinned versions from requirements.txt; `--check` refuses to compare otherwise.
 """
 
@@ -20,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import math
 import os
 import platform
 import re
@@ -2266,6 +2272,709 @@ def build_cases() -> list[Case]:
 
 
 # ---------------------------------------------------------------------------------------------
+# Transformer ops and model-scale matmuls: op sidecar schema version 3 (docs/testing-strategy.md
+# §3.11). Expected values come from the reference functions of graph-ir.md §3.4.1 (`rope_reference`)
+# and §3.4.2 (`attention_reference`) in f64 on the inputs in the dtype under test, rounded once. A
+# schema 3 case may store per-element scale tensors `scale_<output>` (the `M` of §2's sum-relative
+# class) and per-output tolerances (`output_tolerances`, the exact cache ports of attention). Every
+# case runs PyTorch's own f32 computation and checks it against its tolerance, plus the assertions
+# §3.11 names (band counts, the f32-angle miss, the sliding-window edge, ...). Measured values that
+# are deterministic (computed in f64, or with correctly rounded f32 operations) go into `notes`;
+# platform-dependent ones (PyTorch's f32 kernels) only into `--report`.
+
+def sum_relative(rtol: float) -> dict[str, Any]:
+    """§2's sum-relative class: |actual - expected| <= rtol * |expected| + atol * M, M = scale_out."""
+    return {"exact": False, "atol": 1e-5, "rtol": rtol, "scale": "scale_out"}
+
+
+ROPE_F32_TOL = F32_ELEMENTWISE
+ROPE_HALF_TOL = sum_relative(1e-2)
+MATMUL_SUM_TOL = sum_relative(1e-3)
+
+
+def attention_tol(dtype: str) -> dict[str, Any]:
+    return sum_relative(1e-3 if dtype == "f32" else 1e-2)
+
+
+def rope_tol(dtype: str) -> dict[str, Any]:
+    return ROPE_F32_TOL if dtype == "f32" else ROPE_HALF_TOL
+
+
+def tol_fraction(actual: Any, expected: Any, tol: dict[str, Any], m: Any = None) -> float:
+    """The worst element's error as a fraction of what the tolerance allows (> 1: the tolerance is
+    missed). NaN must meet NaN and an infinity the same infinity (§3.2); those count as 0 or inf."""
+    a, e = actual.double(), expected.double()
+    nan_e = torch.isnan(e)
+    if bool((torch.isnan(a) != nan_e).any()):
+        return math.inf
+    inf_e = torch.isinf(e)
+    if bool((inf_e & (a != e)).any()):
+        return math.inf
+    ok = ~(nan_e | inf_e)
+    if not bool(ok.any()):
+        return 0.0
+    a, e = a[ok], e[ok]
+    scale = m.double()[ok] if m is not None else torch.ones_like(e)
+    allowed = tol["atol"] * scale + tol["rtol"] * e.abs()
+    err = (a - e).abs()
+    frac = torch.where(err == 0, torch.zeros_like(err), err / allowed)
+    return float(frac.max())
+
+
+def fmt(v: float) -> str:
+    """Measured values in notes: two significant digits, so they are stable under tiny changes."""
+    return f"{v:.2g}"
+
+
+def normal(rng: Any, shape: list[int], dtype: str, sigma: float = 1.0) -> Any:
+    """Standard normal values (clipped to ±3, times sigma), rounded once to `dtype`. Values below
+    2^-13 in magnitude become 0, so neither they nor their f16 cache copies are subnormal."""
+    v = np.clip(rng.standard_normal(size=shape), -3.0, 3.0) * sigma
+    v[np.abs(v) < 2.0**-13] = 0.0
+    return torch.from_numpy(v).to(torch_dtype(dtype))
+
+
+@dataclasses.dataclass
+class Built:
+    """What a schema 3 case writes: inputs (then params), expected outputs, scale tensors, and the
+    measured values for `notes` (deterministic) and for `--report` (PyTorch's own f32 result)."""
+
+    inputs: list[tuple[str, Any]]
+    outputs: list[tuple[str, Any]]
+    scales: list[tuple[str, Any]]
+    notes: str = ""
+    report: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass(frozen=True)
+class Case3:
+    op: str
+    name: str
+    description: str
+    seed: int
+    attributes: dict[str, Any]
+    build: Callable[[Any], Built]
+    reference_text: str
+    tolerance: dict[str, Any]
+    output_tolerances: dict[str, Any] = dataclasses.field(default_factory=dict)
+    params: tuple[str, ...] | None = None
+    notes: str = ""
+
+
+def require_native(case: str, frac: float, what: str = "PyTorch's f32 computation") -> str:
+    if not frac <= 1.0:
+        raise SystemExit(f"{case}: {what} misses the tolerance ({frac:.3g} of it)")
+    return f"{what}: worst element at {frac:.3g} of the tolerance"
+
+
+# --- transformer.rope (graph-ir.md §3.4.1) ---------------------------------------------------
+
+
+def rope_omega(rotary_dim: int, theta: float, scaling: str = "none", factor: float | None = None,
+               low_freq_factor: float | None = None, high_freq_factor: float | None = None,
+               original_max_position: int | None = None, freq_factors: Any = None) -> Any:
+    """Steps 1-2 of §3.4.1 in f64, exactly as `rope_reference` writes them; `freq_factors` (the
+    param) is read as f32 values."""
+    r = rotary_dim
+    inv = 1.0 / theta ** (torch.arange(0, r, 2, dtype=torch.float64) / r)
+    if freq_factors is not None:
+        inv = inv / freq_factors.to(torch.float32).to(torch.float64)
+    if scaling == "linear":
+        inv = inv / factor
+    elif scaling == "llama3":
+        wl = 2 * math.pi / inv
+        s = (original_max_position / wl - low_freq_factor) / (high_freq_factor - low_freq_factor)
+        inv = torch.where(wl < original_max_position / high_freq_factor, inv,
+                          torch.where(wl > original_max_position / low_freq_factor, inv / factor,
+                                      (1 - s) * inv / factor + s * inv))
+    return inv
+
+
+def llama3_bands(rotary_dim: int, theta: float, low_freq_factor: float, high_freq_factor: float,
+                 original_max_position: int) -> tuple[int, int, int]:
+    """(high, medium, low) frequency counts of `llama3` scaling, with transformers' strict bounds."""
+    inv = 1.0 / theta ** (torch.arange(0, rotary_dim, 2, dtype=torch.float64) / rotary_dim)
+    wl = 2 * math.pi / inv
+    high = int((wl < original_max_position / high_freq_factor).sum())
+    low = int((wl > original_max_position / low_freq_factor).sum())
+    return high, rotary_dim // 2 - high - low, low
+
+
+def rope_table(positions: Any, omega: Any) -> tuple[Any, Any]:
+    """Step 3: the f32 table (as f64 values), [pb, 1, seq, R/2]."""
+    ang = positions.to(torch.float64)[:, None, :, None] * omega
+    return torch.cos(ang).to(torch.float32).to(torch.float64), torch.sin(ang).to(torch.float32).to(torch.float64)
+
+
+def rope_rotate(x: Any, cos: Any, sin: Any, style: str, rotary_dim: int) -> tuple[Any, Any]:
+    """The rotation of §3.4.1 in the precision of `x` (f64 for the reference, f32 for PyTorch's own
+    computation), and the per-element M = |first product| + |second product| (0 where passed through)."""
+    r = rotary_dim
+    xr, xp = x[..., :r], x[..., r:]
+    if style == "neox":
+        a, b = xr[..., : r // 2], xr[..., r // 2:]
+    else:
+        a, b = xr[..., 0::2], xr[..., 1::2]
+    ra, rb = a * cos - b * sin, b * cos + a * sin
+    ma, mb = (a * cos).abs() + (b * sin).abs(), (b * cos).abs() + (a * sin).abs()
+
+    def join(u: Any, w: Any) -> Any:
+        return torch.cat([u, w], -1) if style == "neox" else torch.stack([u, w], -1).flatten(-2)
+
+    return torch.cat([join(ra, rb), xp], -1), torch.cat([join(ma, mb), torch.zeros_like(xp)], -1)
+
+
+def rope_reference(x: Any, positions: Any, style: str, theta: float, rotary_dim: int | None = None,
+                   omega: Any = None, **scaling: Any) -> tuple[Any, Any]:
+    """graph-ir.md §3.4.1's `rope_reference`: the result in x's dtype and M (f64). `omega` replaces
+    steps 1-2 (for the generator's own comparisons)."""
+    r = rotary_dim or x.shape[-1]
+    if omega is None:
+        omega = rope_omega(r, theta, **scaling)
+    cos, sin = rope_table(positions, omega)
+    out, m = rope_rotate(x.to(torch.float64), cos, sin, style, r)
+    return out.to(x.dtype), m
+
+
+def rope_native(x: Any, positions: Any, style: str, r: int, omega: Any) -> Any:
+    """PyTorch's f32 computation: transformers' formula (`q * cos + rotate_half(q) * sin`, or its
+    interleaved form) in f32 with the f32 table from f64, rounded to x's dtype."""
+    cos, sin = rope_table(positions, omega)
+    out, _ = rope_rotate(x.to(torch.float32), cos.float(), sin.float(), style, r)
+    return out.to(x.dtype)
+
+
+def rope_f32_angle(x: Any, positions: Any, style: str, r: int, omega: Any) -> Any:
+    """transformers-style f32 angle: phi = f32(f32(p) * f32(omega)) (the product of transformers'
+    f32 `inv_freq` and f32 positions), then cos and sin of that angle (in f64, rounded to f32, so
+    only the angle's error shows), then the reference rotation."""
+    ang = (positions.to(torch.float32)[:, None, :, None] * omega.to(torch.float32)).to(torch.float64)
+    cos, sin = torch.cos(ang).float().double(), torch.sin(ang).float().double()
+    out, _ = rope_rotate(x.to(torch.float64), cos, sin, style, r)
+    return out.to(x.dtype)
+
+
+def llama31_converter_factors(head_dim: int = 128, theta: float = 500000.0, factor: float = 8.0,
+                              low_freq_factor: float = 1.0, high_freq_factor: float = 4.0,
+                              old_context_len: int = 8192, native_pow: bool = False) -> Any:
+    """`rope_freqs.weight` as llama.cpp's converter computes it for Llama 3.1 (`LlamaModel`'s
+    `generate_extra_tensors`, in f32 with PyTorch). The one platform-dependent step, the f32 `pow`, is
+    modeled as the f64 pow rounded once to f32 (`native_pow` uses PyTorch's own f32 pow instead)."""
+    exps = torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim
+    powf = theta ** exps if native_pow else (theta ** exps.double()).float()
+    freqs = 1.0 / powf
+    low_freq_wavelen = old_context_len / low_freq_factor
+    high_freq_wavelen = old_context_len / high_freq_factor
+    rope_factors: list[Any] = []
+    for freq in freqs:
+        wavelen = 2 * math.pi / freq
+        if wavelen < high_freq_wavelen:
+            rope_factors.append(1)
+        elif wavelen > low_freq_wavelen:
+            rope_factors.append(factor)
+        else:
+            smooth = (old_context_len / wavelen - low_freq_factor) / (high_freq_factor - low_freq_factor)
+            rope_factors.append(1 / ((1 - smooth) / factor + smooth))
+    return torch.tensor(rope_factors, dtype=torch.float32)
+
+
+LLAMA31 = {"scaling": "llama3", "factor": 8.0, "low_freq_factor": 1.0, "high_freq_factor": 4.0,
+           "original_max_position": 8192}
+LARGE_POSITIONS = [0, 1, 4095, 8191, 131071, 2**31 - 1]
+ROPE_REFERENCE_TEXT = ("rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, "
+                       "high_freq_factor, original_max_position, freq_factors) (graph-ir.md §3.4.1)")
+ROPE_NOTES = (
+    "Expected out is graph-ir.md §3.4.1's rope_reference: frequencies and angles in f64, the cos/sin table "
+    "rounded once to f32, the rotation in f64 on x, rounded once to x's dtype. PyTorch's f32 rotation with "
+    "that table meets the tolerance (checked by the generator)."
+)
+ROPE_HALF_NOTES = (
+    " f16/bf16: sum-relative tolerance, scale_out is M = |first product| + |second product| of each "
+    "element's rotation (out[i] = a*c - b*s: |a*c| + |b*s|; out[i + R/2] = b*c + a*s: |b*c| + |a*s|), 0 for "
+    "passed-through features."
+)
+
+
+def rope_case(name: str, seed: int, dtype: str, style: str, theta: float, x_shape: list[int],
+              positions: list[list[int]] | None, description: str, rotary_dim: int | None = None,
+              pos_dtype: str = "i64", scaling: dict[str, Any] | None = None, factors: Any = None,
+              check: Callable[[dict[str, Any]], str] | None = None, notes: str = "") -> Case3:
+    """A `transformer.rope` case. `positions` None: [1, seq] = 0 … seq-1. `factors`: the param
+    `freq_factors` (an f32 tensor). `check` gets the computed values and returns notes text."""
+    head_dim = x_shape[-1]
+    r = rotary_dim or head_dim
+    scaling = scaling or {}
+    attrs: dict[str, Any] = {"style": style, "theta": float(theta)}
+    if rotary_dim is not None:
+        attrs["rotary_dim"] = rotary_dim
+    attrs |= {k: (float(v) if isinstance(v, float) else v) for k, v in scaling.items()}
+    tol = rope_tol(dtype)
+    pos_values = positions if positions is not None else [list(range(x_shape[2]))]
+
+    def build(rng: Any) -> Built:
+        x = normal(rng, x_shape, dtype)
+        pos = from_list(pos_values, pos_dtype)
+        omega = rope_omega(r, theta, freq_factors=factors, **scaling)
+        out, m = rope_reference(x, pos, style, theta, r, omega=omega)
+        if r < head_dim and not torch.equal(out[..., r:].view(torch.int16 if dtype != "f32" else torch.int32),
+                                            x[..., r:].view(torch.int16 if dtype != "f32" else torch.int32)):
+            raise SystemExit(f"transformer.rope/{name}: passed-through features differ from x's bits")
+        native = rope_native(x, pos, style, r, omega)
+        mm = m if dtype != "f32" else None
+        report = [require_native(f"transformer.rope/{name}", tol_fraction(native, out, tol, mm))]
+        text = ""
+        if r < head_dim:
+            text += f" Features {r}..{head_dim - 1} pass through: they equal x's bits (checked by the generator); compare them exactly."
+        if check is not None:
+            text += check({"x": x, "positions": pos, "out": out, "m": m, "omega": omega, "r": r, "tol": tol,
+                           "style": style, "theta": theta, "dtype": dtype, "factors": factors})
+        inputs = [("x", x), ("positions", pos)] + ([("freq_factors", factors)] if factors is not None else [])
+        scales = [("scale_out", m.to(torch.float32))] if dtype != "f32" else []
+        return Built(inputs, [("out", out)], scales, text, report)
+
+    rest = ROPE_NOTES + (ROPE_HALF_NOTES if dtype != "f32" else "") + (" " + notes if notes else "")
+    return Case3(op="transformer.rope", name=name, description=description, seed=seed, attributes=attrs, build=build,
+                 reference_text=ROPE_REFERENCE_TEXT, tolerance=tol, params=("freq_factors",) if factors is not None else (),
+                 notes=rest)
+
+
+def f32_angle_check(must_miss: bool) -> Callable[[dict[str, Any]], str]:
+    """Records how far the transformers-style f32 angle misses the f32 tolerance at each position
+    >= 4,095 (and asserts it misses there when `must_miss`, §3.11)."""
+
+    def check(v: dict[str, Any]) -> str:
+        x, pos, out, r = v["x"], v["positions"], v["out"], v["r"]
+        style = v["style"]
+        approx = rope_f32_angle(x, pos, style, r, v["omega"])
+        parts = []
+        for t, p in enumerate(pos[0].tolist()):
+            frac = tol_fraction(approx[..., t, :], out[..., t, :], ROPE_F32_TOL)
+            if p >= 4095:
+                if must_miss and not frac > 1.0:
+                    raise SystemExit(f"transformer.rope: the f32 angle meets the tolerance at position {p} ({frac:.3g})")
+                parts.append(f"{p}: {fmt(frac)}x")
+            elif frac > 1.0:
+                parts.append(f"{p}: {fmt(frac)}x")
+        return (" A transformers-style f32 angle (f32(f32(p) * f32(omega)), cos and sin of it rounded to f32) misses "
+                "the f32 tolerance by (worst element / allowed error, per position): " + ", ".join(parts) + ".")
+
+    return check
+
+
+def joined(style: str, u: Any) -> Any:
+    """A per-pair tensor [..., R/2] spread to both features of each pair, in `style`'s layout."""
+    return torch.cat([u, u], -1) if style == "neox" else torch.stack([u, u], -1).flatten(-2)
+
+
+def llama3_band_check(theta: float, rotary_dim: int, expected: tuple[int, int, int] | None,
+                      **scaling: Any) -> Callable[[dict[str, Any]], str]:
+    """Asserts that `llama3` scaling hits all three bands (exactly `expected`, if given)."""
+
+    def check(v: dict[str, Any]) -> str:
+        bands = llama3_bands(rotary_dim, theta, scaling["low_freq_factor"], scaling["high_freq_factor"],
+                             scaling["original_max_position"])
+        if (expected is not None and bands != expected) or min(bands) == 0:
+            raise SystemExit(f"transformer.rope: llama3 bands {bands}, expected {expected or 'all non-empty'}")
+        return (f" llama3 bands (checked by the generator): {bands[0]} high-frequency (unscaled), {bands[1]} medium "
+                f"(interpolated), {bands[2]} low-frequency (divided by factor).")
+
+    return check
+
+
+def llama31_factor_check(v: dict[str, Any]) -> str:
+    """freq_factors from llama.cpp's converter vs `llama3` scaling with the same parameters (§3.11):
+    their frequencies agree to about f32 rounding, and where the two results differ beyond the
+    tolerance, the factors' angle difference p * |omega_ff - omega_llama3| explains it."""
+    x, pos, out, r, style, tol, theta = v["x"], v["positions"], v["out"], v["r"], v["style"], v["tol"], v["theta"]
+    half = v["dtype"] != "f32"
+    omega_ff = v["omega"]
+    omega_l3 = rope_omega(r, theta, **LLAMA31)
+    rel = float(((omega_ff / omega_l3) - 1).abs().max())
+    if not rel <= 2.0**-22:
+        raise SystemExit(f"transformer.rope: converter factors differ from llama3 by {rel:.3g} relative")
+    native = llama31_converter_factors(native_pow=True)
+    ulps = int(((native.view(torch.int32) - v["factors"].view(torch.int32)).abs()).max())
+    if ulps > 2:
+        raise SystemExit(f"transformer.rope: PyTorch's own f32 pow changes the converter's factors by {ulps} ulp")
+    l3, _ = rope_reference(x, pos, style, theta, r, omega=omega_l3)
+    m = v["m"]
+    allowed = tol["atol"] * (m if half else 1.0) + tol["rtol"] * out.double().abs()
+    dphi = (pos.to(torch.float64)[:, None, :, None] * (omega_ff - omega_l3).abs())
+    xr = x.double()[..., :r]
+    a, b = (xr[..., : r // 2], xr[..., r // 2:]) if style == "neox" else (xr[..., 0::2], xr[..., 1::2])
+    bound = torch.cat([joined(style, (a.abs() + b.abs()) * dphi), torch.zeros_like(x.double()[..., r:])], -1)
+    diff = (out.double() - l3.double()).abs()
+    if bool((diff > bound + allowed).any()):
+        raise SystemExit("transformer.rope: freq_factors and llama3 differ beyond the factors' angle difference")
+    parts = [f"{p}: {fmt(tol_fraction(out[..., t, :], l3[..., t, :], tol, m[..., t, :] if half else None))}"
+             for t, p in enumerate(pos[0].tolist())]
+    text = (f" The factors are llama.cpp's converter's for Llama 3.1 (computed by the generator in f32; the f32 pow "
+            f"modeled as the f64 pow rounded once). omega = inv / freq_factors matches the f64 llama3 frequencies to "
+            f"{fmt(rel)} relative; the result differs from llama3 scaling on the same x by (fraction of the tolerance, "
+            f"per position) " + ", ".join(parts) + ", which the factors' f32 rounding explains (checked by the "
+            "generator: every difference is within p * |omega_ff - omega_llama3| * (|a| + |b|) plus the tolerance).")
+    if half:
+        omega_h = rope_omega(r, theta, freq_factors=v["factors"].to(torch.float16))
+        rounded, _ = rope_reference(x, pos, style, theta, r, omega=omega_h)
+        frac = tol_fraction(rounded, out, tol, m)
+        if not frac > 1.0:
+            raise SystemExit(f"transformer.rope: factors rounded to f16 meet the tolerance ({frac:.3g})")
+        text += (f" Factors rounded to f16 before use (instead of being read as f32) miss the tolerance by "
+                 f"{fmt(frac)}x (checked by the generator: they must miss).")
+    return text
+
+
+def rope_cases() -> list[Case3]:
+    cases: list[Case3] = []
+    seed = 5000
+    # Basic cases: both styles, head_dim 2, 8 and 64, theta 10000 and 500000, in f32, f16 and bf16;
+    # x [2, 3, 5, head_dim], positions [1, 5] = 0 … 4 (broadcast over the batch).
+    for dtype in FLOATS:
+        for style in ("neox", "interleaved"):
+            for head_dim in (2, 8, 64):
+                for theta, tname in ((10000.0, "10k"), (500000.0, "500k")):
+                    seed += 1
+                    cases.append(rope_case(
+                        f"{style}_d{head_dim}_theta{tname}_{dtype}", seed, dtype, style, theta, [2, 3, 5, head_dim], None,
+                        f"{dtype} {style}, head_dim {head_dim}, theta {theta:g}, positions [1, 5] = 0..4 broadcast over batch 2."))
+    # rotary_dim < head_dim (Phi-3's partial rotary).
+    for name, dtype, style in (("partial_neox_f32", "f32", "neox"), ("partial_interleaved_f32", "f32", "interleaved"),
+                               ("partial_neox_bf16", "bf16", "neox"), ("partial_interleaved_f16", "f16", "interleaved")):
+        seed += 1
+        cases.append(rope_case(name, seed, dtype, style, 10000.0, [1, 2, 6, 32], [[0, 1, 2, 3, 9, 40]],
+                               f"{dtype} {style}, rotary_dim 12 of head_dim 32: features 12..31 pass through unchanged.",
+                               rotary_dim=12))
+    # Positions: per batch row, non-consecutive, repeated, 0.
+    cases += [
+        rope_case("positions_rows_neox_f32", 5101, "f32", "neox", 10000.0, [2, 2, 6, 16],
+                  [[0, 3, 3, 17, 5, 100], [9, 0, 2, 2, 511, 40]],
+                  "positions [2, 6]: a different row per batch entry, non-consecutive, repeated, 0 (i64)."),
+        rope_case("positions_rows_interleaved_f32", 5102, "f32", "interleaved", 500000.0, [2, 2, 6, 16],
+                  [[7, 7, 0, 1, 1000, 2], [0, 0, 0, 65, 64, 3]],
+                  "positions [2, 6] as i32: a different row per batch entry, non-consecutive, repeated, 0.", pos_dtype="i32"),
+        rope_case("positions_shared_noncons_neox_f32", 5103, "f32", "neox", 10000.0, [2, 2, 6, 16],
+                  [[5, 5, 0, 12, 1000, 3]],
+                  "positions [1, 6] broadcast over batch 2: non-consecutive, repeated, 0."),
+    ]
+    # Large positions: the f64 table holds where an f32 angle doesn't (§3.11).
+    for name, seed_, style, theta, head_dim, pos_dtype, must in (
+            ("large_positions_neox_f32", 5111, "neox", 10000.0, 64, "i64", True),
+            ("large_positions_interleaved_f32", 5112, "interleaved", 10000.0, 64, "i32", True),
+            ("large_positions_theta500k_neox_f32", 5113, "neox", 500000.0, 128, "i64", False)):
+        cases.append(rope_case(
+            name, seed_, "f32", style, theta, [1, 2, 6, head_dim], [LARGE_POSITIONS],
+            f"f32 {style}, theta {theta:g}, head_dim {head_dim}, positions {LARGE_POSITIONS} ({pos_dtype}): angles up to 2^31 - 1.",
+            pos_dtype=pos_dtype, check=f32_angle_check(must)))
+    # Scaling.
+    cases.append(rope_case(
+        "linear_factor4_neox_f32", 5121, "f32", "neox", 10000.0, [1, 2, 5, 64], [[0, 1, 17, 4095, 16383]],
+        "f32 neox, linear scaling with factor 4 (omega = inv / 4), positions up to 16383.",
+        scaling={"scaling": "linear", "factor": 4.0}, check=f32_angle_check(False)))
+    llama31_positions = [[0, 1, 8191, 8192, 32768, 131071]]
+    for name, seed_, style in (("llama3_llama31_neox_f32", 5122, "neox"), ("llama3_llama31_interleaved_f32", 5123, "interleaved")):
+        band = llama3_band_check(500000.0, 128, (29, 6, 29), **LLAMA31)
+        angle = f32_angle_check(False)
+        cases.append(rope_case(
+            name, seed_, "f32", style, 500000.0, [1, 2, 6, 128], llama31_positions,
+            f"f32 {style}, llama3 scaling with Llama 3.1's parameters (factor 8, low_freq_factor 1, high_freq_factor 4, "
+            "original_max_position 8192, theta 500000, head_dim 128), positions beyond original_max_position up to 131071.",
+            scaling=LLAMA31, check=lambda v, band=band, angle=angle: band(v) + angle(v)))
+    small = {"scaling": "llama3", "factor": 8.0, "low_freq_factor": 1.0, "high_freq_factor": 4.0, "original_max_position": 64}
+    for name, seed_, dtype in (("llama3_small_neox_f32", 5124, "f32"), ("llama3_small_neox_f16", 5125, "f16")):
+        cases.append(rope_case(
+            name, seed_, dtype, "neox", 10000.0, [1, 2, 6, 16], [[0, 1, 30, 63, 64, 500]],
+            f"{dtype} neox, llama3 scaling with original_max_position 64 and head_dim 16 (factor 8, low 1, high 4, "
+            "theta 10000): every band with small tensors, positions beyond original_max_position.",
+            scaling=small, check=llama3_band_check(10000.0, 16, None, **small)))
+    # freq_factors (scaling "none").
+    ff = llama31_converter_factors()
+    for name, seed_, dtype, style in (("freq_factors_llama31_neox_f32", 5131, "f32", "neox"),
+                                      ("freq_factors_llama31_interleaved_f32", 5132, "f32", "interleaved"),
+                                      ("freq_factors_llama31_neox_f16", 5133, "f16", "neox")):
+        cases.append(rope_case(
+            name, seed_, dtype, style, 500000.0, [1, 2, 6, 128], [LARGE_POSITIONS],
+            f"{dtype} {style}, freq_factors of llama.cpp's converter for Llama 3.1 (theta 500000, head_dim 128, factor 8, "
+            f"low 1, high 4, original_max_position 8192) as an f32 param, positions {LARGE_POSITIONS}.",
+            factors=ff, check=llama31_factor_check))
+    cases.append(rope_case(
+        "freq_factors_partial_interleaved_f32", 5134, "f32", "interleaved", 10000.0, [1, 2, 5, 16], [[0, 3, 100, 777, 4095]],
+        "f32 interleaved, arbitrary positive freq_factors [0.75, 1, 2.5, 7.3, 13, 1.1] with rotary_dim 12 of head_dim 16.",
+        rotary_dim=12, factors=from_list([0.75, 1.0, 2.5, 7.3, 13.0, 1.1], "f32")))
+    return cases
+
+
+# --- transformer.attention (graph-ir.md §3.4.2) ----------------------------------------------
+
+# The cache ports' expected values. Tensor names are unique per file (§3.2), and the inputs already
+# are `k_cache` and `v_cache`, so the outputs are `new_k_cache` and `new_v_cache` (as the updated
+# running statistics of §3.6 are `new_running_mean` and `new_running_var`); they are the op's output
+# ports `k_cache` and `v_cache`, in port order.
+NEW_K_CACHE = "new_k_cache"
+NEW_V_CACHE = "new_v_cache"
+
+
+def attention_reference(q: Any, k: Any, v: Any, mask: str, window: int | None = None, scale: float | None = None,
+                        softcap: float | None = None, past: int | None = None, k_cache: Any = None,
+                        v_cache: Any = None) -> dict[str, Any]:
+    """graph-ir.md §3.4.2's `attention_reference`, plus M = sum_j p_j |V_j| (f64) and what the
+    generator's checks need (the attended K and V, the mask, the raw scores)."""
+    s = q.shape[2]
+    scale = q.shape[3] ** -0.5 if scale is None else scale
+    if k_cache is not None:
+        k_cache, v_cache = k_cache.clone(), v_cache.clone()
+        k_cache[:, :, past:past + s] = k.to(k_cache.dtype)
+        v_cache[:, :, past:past + s] = v.to(v_cache.dtype)
+        kk, vv, t = k_cache[:, :, :past + s], v_cache[:, :, :past + s], past + torch.arange(s)
+    else:
+        kk, vv, t = k, v, torch.arange(s)
+    g = q.shape[1] // kk.shape[1]
+    k64 = kk.to(torch.float64).repeat_interleave(g, dim=1)
+    v64 = vv.to(torch.float64).repeat_interleave(g, dim=1)
+    raw = (q.to(torch.float64) @ k64.transpose(-1, -2)) * scale
+    z = softcap * torch.tanh(raw / softcap) if softcap is not None else raw
+    j = torch.arange(kk.shape[2])
+    allowed = torch.ones(s, kk.shape[2], dtype=torch.bool)
+    if mask in ("causal", "sliding"):
+        allowed = j[None, :] <= t[:, None]
+    if mask == "sliding":
+        allowed &= (t[:, None] - j[None, :]) < window
+    p = torch.softmax(z.masked_fill(~allowed, float("-inf")), -1)
+    return {"out": (p @ v64).to(q.dtype), "k_cache": k_cache, "v_cache": v_cache, "m": p @ v64.abs(),
+            "K": kk, "V": vv, "allowed": allowed, "raw": raw, "scale": scale}
+
+
+def attention_native(q: Any, kk: Any, vv: Any, allowed: Any, scale: float, softcap: float | None) -> Any:
+    """PyTorch's f32 computation: F.scaled_dot_product_attention with enable_gqa=True, or the eager
+    form (Gemma 2's) with softcap; K and V as attended (in the cache dtype), all converted to f32."""
+    qf, kf, vf = q.float(), kk.float(), vv.float()
+    if softcap is None:
+        out = F.scaled_dot_product_attention(qf, kf, vf, attn_mask=allowed, scale=scale, enable_gqa=True)
+    else:
+        g = q.shape[1] // kk.shape[1]
+        kr, vr = kf.repeat_interleave(g, dim=1), vf.repeat_interleave(g, dim=1)
+        z = (qf @ kr.transpose(-1, -2)) * scale
+        z = softcap * torch.tanh(z / softcap)
+        out = torch.softmax(z.masked_fill(~allowed, float("-inf")), -1) @ vr
+    return out.to(q.dtype)
+
+
+ATTENTION_REFERENCE_TEXT = "attention_reference(q, k, v, mask, window, scale, softcap, past, k_cache, v_cache) (graph-ir.md §3.4.2)"
+ATTENTION_NOTES = (
+    "Expected out is graph-ir.md §3.4.2's attention_reference in f64 on the inputs, rounded once to q's dtype; "
+    "sum-relative tolerance with scale_out = M = sum_j p_j |V_j| (the reference's probabilities, the values as "
+    "attended, after rounding to the cache dtype). PyTorch's f32 computation meets it (checked by the generator)."
+)
+CACHE_NOTES = (
+    " With the cache: the inputs' cache positions [past, max_ctx) hold NaN, so a node that reads a position before "
+    "writing it, or reads beyond past + seq, gets NaN; new_k_cache and new_v_cache are the k_cache and v_cache "
+    "output ports (in port order; renamed because tensor names are unique per file), compared exactly: the new "
+    "tokens rounded once to the cache dtype at [past, past + seq), every other position unchanged (NaN included)."
+)
+EXACT_TOL = {"exact": True, "atol": 0.0, "rtol": 0.0}
+
+
+def attention_case(name: str, seed: int, dtype: str, description: str, *, n_heads: int, n_kv_heads: int, seq: int,
+                   mask: str, batch: int = 1, head_dim: int = 16, v_dim: int | None = None, kv_seq: int | None = None,
+                   window: int | None = None, scale: float | None = None, softcap: float | None = None,
+                   cache: dict[str, Any] | None = None, big_value_key: int | None = None,
+                   checks: tuple[str, ...] = ()) -> Case3:
+    """A `transformer.attention` case. `cache`: {"past", "max_ctx", "dtype", "past_dtype"}.
+    `big_value_key`: the key whose values are set to ±30 (the sliding-window edge). `checks`:
+    "edge" (a window one too wide misses), "wide" (equals causal), "softcap" (tanh saturates)."""
+    v_dim = v_dim or head_dim
+    kv_seq = kv_seq or seq
+    attrs: dict[str, Any] = {"mask": mask}
+    if window is not None:
+        attrs["window"] = window
+    if scale is not None:
+        attrs["scale"] = float(scale)
+    if softcap is not None:
+        attrs["softcap"] = float(softcap)
+    tol = attention_tol(dtype)
+
+    def build(rng: Any) -> Built:
+        q = normal(rng, [batch, n_heads, seq, head_dim], dtype)
+        k = normal(rng, [batch, n_kv_heads, kv_seq, head_dim], dtype)
+        v = normal(rng, [batch, n_kv_heads, kv_seq, v_dim], dtype)
+        inputs = [("q", q), ("k", k), ("v", v)]
+        kw: dict[str, Any] = {}
+        if cache is not None:
+            past, max_ctx, cdt = cache["past"], cache["max_ctx"], cache["dtype"]
+            kc = normal(rng, [batch, n_kv_heads, max_ctx, head_dim], cdt)
+            vc = normal(rng, [batch, n_kv_heads, max_ctx, v_dim], cdt)
+            kc[:, :, past:] = float("nan")
+            vc[:, :, past:] = float("nan")
+            if big_value_key is not None:
+                big = torch.from_numpy(np.where(rng.random(size=[batch, n_kv_heads, v_dim]) < 0.5, -30.0, 30.0))
+                if big_value_key < past:
+                    vc[:, :, big_value_key] = big.to(vc.dtype)
+                else:
+                    v[:, :, big_value_key - past] = big.to(v.dtype)
+            pst = from_list([past], cache.get("past_dtype", "i64"))
+            inputs += [("k_cache", kc), ("v_cache", vc), ("past", pst)]
+            kw = {"past": past, "k_cache": kc, "v_cache": vc}
+        elif big_value_key is not None:
+            big = torch.from_numpy(np.where(rng.random(size=[batch, n_kv_heads, v_dim]) < 0.5, -30.0, 30.0))
+            v[:, :, big_value_key] = big.to(v.dtype)
+        ref = attention_reference(q, k, v, mask, window, scale, softcap, **kw)
+        out, m = ref["out"], ref["m"]
+        native = attention_native(q, ref["K"], ref["V"], ref["allowed"], ref["scale"], softcap)
+        report = [require_native(f"transformer.attention/{name}", tol_fraction(native, out, tol, m))]
+        text = ""
+        if "edge" in checks:
+            wide = attention_reference(q, k, v, mask, window + 1, scale, softcap, **kw)["out"]
+            frac = tol_fraction(wide, out, tol, m)
+            if not frac > 1.0:
+                raise SystemExit(f"transformer.attention/{name}: window + 1 meets the tolerance ({frac:.3g})")
+            text += (f" Key {big_value_key} holds values ±30, just outside the window of row t_i = {big_value_key + window}; "
+                     f"a window one too wide misses the tolerance by {fmt(frac)}x (checked by the generator).")
+        if "wide" in checks:
+            causal = attention_reference(q, k, v, "causal", None, scale, softcap, **kw)["out"]
+            if not torch.equal(causal, out):
+                raise SystemExit(f"transformer.attention/{name}: a window >= seq differs from causal")
+            text += " The expected out equals causal's bit for bit (checked by the generator)."
+        if "softcap" in checks:
+            sat = float((ref["raw"].abs() / softcap).masked_fill(~ref["allowed"], 0.0).max())
+            if not sat >= 2.0:
+                raise SystemExit(f"transformer.attention/{name}: tanh doesn't saturate (max |z| / softcap {sat:.3g})")
+            text += (f" The largest allowed |scale * q.k| is {fmt(sat)}x softcap (tanh(2) = 0.96: saturated; checked "
+                     "by the generator to be >= 2).")
+        outputs = [("out", out)]
+        if cache is not None:
+            outputs += [(NEW_K_CACHE, ref["k_cache"]), (NEW_V_CACHE, ref["v_cache"])]
+        return Built(inputs, outputs, [("scale_out", m.to(torch.float32))], text, report)
+
+    return Case3(op="transformer.attention", name=name, description=description, seed=seed, attributes=attrs,
+                 build=build, reference_text=ATTENTION_REFERENCE_TEXT, tolerance=tol,
+                 output_tolerances={NEW_K_CACHE: EXACT_TOL, NEW_V_CACHE: EXACT_TOL} if cache is not None else {},
+                 notes=ATTENTION_NOTES + (CACHE_NOTES if cache is not None else ""))
+
+
+def attention_cases() -> list[Case3]:
+    cases: list[Case3] = []
+    seed = 6000
+    # Basic cases, in f32, f16 and bf16: each head ratio (causal), each mask kind without the cache
+    # (on 8/2), prefill and decode with the cache. The cache dtype is f16, bf16 for bf16 q/k/v.
+    for dtype in FLOATS:
+        cdt = "bf16" if dtype == "bf16" else "f16"
+        basic = [
+            ("causal_mha", dict(n_heads=4, n_kv_heads=4, seq=7, mask="causal"), "4 query and 4 key/value heads (MHA), causal, seq 7"),
+            ("causal_gqa8x2", dict(n_heads=8, n_kv_heads=2, seq=7, mask="causal"), "8/2 heads (GQA, 4 per group), causal, seq 7"),
+            ("causal_gqa6x3", dict(n_heads=6, n_kv_heads=3, seq=7, mask="causal"), "6/3 heads (GQA, 2 per group), causal, seq 7"),
+            ("causal_mqa", dict(n_heads=4, n_kv_heads=1, seq=7, mask="causal"), "4/1 heads (MQA), causal, seq 7"),
+            ("cross_gqa8x2", dict(n_heads=8, n_kv_heads=2, seq=5, kv_seq=9, mask="none"),
+             "8/2 heads, mask none with seq 5 and kv_seq 9 (cross-attention)"),
+            ("sliding3_gqa8x2", dict(n_heads=8, n_kv_heads=2, seq=7, mask="sliding", window=3),
+             "8/2 heads, sliding window 3, seq 7"),
+            ("cache_prefill", dict(n_heads=8, n_kv_heads=2, seq=6, mask="causal", cache={"past": 0, "max_ctx": 10, "dtype": cdt}),
+             f"8/2 heads, {cdt} cache, prefill: past 0, seq 6, max_ctx 10"),
+            ("cache_decode", dict(n_heads=8, n_kv_heads=2, seq=1, mask="causal",
+                                  cache={"past": 7, "max_ctx": 12, "dtype": cdt, "past_dtype": "i32"}),
+             f"8/2 heads, {cdt} cache, decode: past 7 (i32), seq 1, max_ctx 12"),
+        ]
+        for stem, kw, desc in basic:
+            seed += 1
+            cases.append(attention_case(f"{stem}_{dtype}", seed, dtype, f"{dtype} q/k/v, head_dim 16: {desc}.", **kw))
+    f16c = {"dtype": "f16"}
+    cases += [
+        attention_case("sliding1_f32", 6101, "f32", "f32, 4/2 heads, sliding window 1: each row attends only to itself.",
+                       n_heads=4, n_kv_heads=2, seq=6, mask="sliding", window=1),
+        attention_case("sliding_wide_f32", 6102, "f32", "f32, 4/2 heads, sliding window 9 >= seq 6: equal to causal.",
+                       n_heads=4, n_kv_heads=2, seq=6, mask="sliding", window=9, checks=("wide",)),
+        attention_case("sliding_edge_f32", 6103, "f32",
+                       "f32, 4/2 heads, seq 12, sliding window 4 without the cache: row 7 attends keys 4..7, key 3 holds values ±30.",
+                       n_heads=4, n_kv_heads=2, seq=12, mask="sliding", window=4, big_value_key=3, checks=("edge",)),
+        attention_case("cache_sliding_edge_f32", 6104, "f32",
+                       "f32 q/k/v, f16 cache, 4/2 heads, past 9, seq 3, max_ctx 16, sliding window 5: row 0 (t = 9) attends "
+                       "keys 5..9; key 4 (in the cache) holds values ±30.",
+                       n_heads=4, n_kv_heads=2, seq=3, mask="sliding", window=5,
+                       cache={"past": 9, "max_ctx": 16} | f16c, big_value_key=4, checks=("edge",)),
+        attention_case("cache_chunked_f32", 6105, "f32", "f32 q/k/v, f16 cache, 6/3 heads, chunked prefill: past 5, seq 4, max_ctx 16.",
+                       n_heads=6, n_kv_heads=3, seq=4, mask="causal", cache={"past": 5, "max_ctx": 16} | f16c),
+        attention_case("cache_last_position_f32", 6106, "f32",
+                       "f32 q/k/v, f16 cache, 4/1 heads, head_dim 64, decode at the last fitting position: past 63, seq 1, max_ctx 64.",
+                       n_heads=4, n_kv_heads=1, seq=1, head_dim=64, mask="causal", cache={"past": 63, "max_ctx": 64} | f16c),
+        attention_case("cache_fill_f32", 6107, "f32",
+                       "f32 q/k/v, f16 cache, 4/2 heads, chunked prefill that fills the cache: past 5, seq 3, max_ctx 8.",
+                       n_heads=4, n_kv_heads=2, seq=3, mask="causal", cache={"past": 5, "max_ctx": 8} | f16c),
+        attention_case("cache_f32cache_f32", 6108, "f32", "f32 q/k/v with an f32 cache, 8/2 heads: past 4, seq 3, max_ctx 12.",
+                       n_heads=8, n_kv_heads=2, seq=3, mask="causal", cache={"past": 4, "max_ctx": 12, "dtype": "f32"}),
+        attention_case("cache_bf16cache_f16", 6109, "f16", "f16 q/k/v with a bf16 cache, 8/2 heads: past 4, seq 3, max_ctx 12.",
+                       n_heads=8, n_kv_heads=2, seq=3, mask="causal", cache={"past": 4, "max_ctx": 12, "dtype": "bf16"}),
+        attention_case("softcap50_scale6_f32", 6110, "f32",
+                       "f32, 4/2 heads, head_dim 64, seq 16, causal, scale 6, softcap 50 (scores up to several times the cap).",
+                       n_heads=4, n_kv_heads=2, seq=16, head_dim=64, mask="causal", scale=6.0, softcap=50.0, checks=("softcap",)),
+        attention_case("softcap5_sliding_f32", 6111, "f32",
+                       "f32, 6/3 heads, head_dim 32, seq 10, sliding window 4, scale 1, softcap 5 (Gemma 2's combination).",
+                       n_heads=6, n_kv_heads=3, seq=10, head_dim=32, mask="sliding", window=4, scale=1.0, softcap=5.0,
+                       checks=("softcap",)),
+        attention_case("vdim_cross_f32", 6112, "f32", "f32, 4/2 heads, head_dim 16, v_dim 24, mask none, seq 3, kv_seq 8.",
+                       n_heads=4, n_kv_heads=2, seq=3, kv_seq=8, v_dim=24, mask="none"),
+        attention_case("cache_vdim_f32", 6113, "f32", "f32 q/k/v, f16 cache, 4/2 heads, head_dim 16, v_dim 8: past 3, seq 2, max_ctx 8.",
+                       n_heads=4, n_kv_heads=2, seq=2, v_dim=8, mask="causal", cache={"past": 3, "max_ctx": 8} | f16c),
+        attention_case("batch2_causal_f32", 6114, "f32", "f32, batch 2, 6/2 heads, causal, seq 5.",
+                       batch=2, n_heads=6, n_kv_heads=2, seq=5, mask="causal"),
+        attention_case("cache_batch2_f32", 6115, "f32", "f32 q/k/v, f16 cache, batch 2 (one past for both rows), 4/2 heads: past 4, seq 2, max_ctx 8.",
+                       batch=2, n_heads=4, n_kv_heads=2, seq=2, mask="causal", cache={"past": 4, "max_ctx": 8} | f16c),
+        attention_case("cache_none_f32", 6116, "f32", "f32 q/k/v, f16 cache, 4/4 heads, mask none with the cache: past 3, seq 2, max_ctx 8.",
+                       n_heads=4, n_kv_heads=4, seq=2, mask="none", cache={"past": 3, "max_ctx": 8} | f16c),
+        attention_case("large_head_dim_f32", 6117, "f32", "f32, 4/1 heads, head_dim 64, 64 keys, causal.",
+                       n_heads=4, n_kv_heads=1, seq=64, head_dim=64, mask="causal"),
+    ]
+    return cases
+
+
+# --- Model-scale core.matmul / nn.linear (§3.11) ---------------------------------------------
+
+MATMUL_SUM_NOTES = (
+    "Model scale (k >= 1024): expected out is the product in f64, rounded once to f32; sum-relative tolerance with "
+    "scale_out = M = sum_j |a_j * b_j| over each element's dot product{bias} (testing-strategy.md §2). PyTorch's f32 "
+    "result meets it (checked by the generator)."
+)
+
+
+def big_matmul_case(name: str, seed: int, lhs: list[int], rhs: list[int], description: str) -> Case3:
+    def build(rng: Any) -> Built:
+        a, b = uniform(rng, lhs, "f32", -1.0, 1.0), uniform(rng, rhs, "f32", -1.0, 1.0)
+        out = (a.double() @ b.double()).float()
+        m = a.double().abs() @ b.double().abs()
+        report = [require_native(f"core.matmul/{name}", tol_fraction(a @ b, out, MATMUL_SUM_TOL, m))]
+        return Built([("a", a), ("b", b)], [("out", out)], [("scale_out", m.float())], "", report)
+
+    return Case3(op="core.matmul", name=name, description=description, seed=seed, attributes={}, build=build,
+                 reference_text="torch.matmul(a.double(), b.double()).to(a.dtype)", tolerance=MATMUL_SUM_TOL,
+                 notes=MATMUL_SUM_NOTES.format(bias=""))
+
+
+def big_linear_case(name: str, seed: int, x_shape: list[int], out_features: int, description: str) -> Case3:
+    def build(rng: Any) -> Built:
+        x = uniform(rng, x_shape, "f32", -1.0, 1.0)
+        w = uniform(rng, [out_features, x_shape[-1]], "f32", -1.0, 1.0)
+        bias = uniform(rng, [out_features], "f32", -1.0, 1.0)
+        out = F.linear(x.double(), w.double(), bias.double()).float()
+        m = x.double().abs() @ w.double().abs().T + bias.double().abs()
+        report = [require_native(f"nn.linear/{name}", tol_fraction(F.linear(x, w, bias), out, MATMUL_SUM_TOL, m))]
+        return Built([("x", x), ("weight", w), ("bias", bias)], [("out", out)], [("scale_out", m.float())], "", report)
+
+    return Case3(op="nn.linear", name=name, description=description, seed=seed, attributes={}, build=build,
+                 reference_text="F.linear(x, weight, bias) in f64, rounded once to the dtype", tolerance=MATMUL_SUM_TOL,
+                 params=("weight", "bias"), notes=MATMUL_SUM_NOTES.format(bias=", plus |bias|"))
+
+
+def model_scale_cases() -> list[Case3]:
+    return [
+        big_matmul_case("model_scale_k4096_f32", 7001, [1, 4096], [4096, 16],
+                        "f32 [1, 4096] @ [4096, 16]: k = 4096, a decode-step projection."),
+        big_matmul_case("model_scale_k1024_f32", 7002, [8, 1024], [1024, 24], "f32 [8, 1024] @ [1024, 24]: k = 1024."),
+        big_linear_case("model_scale_k2048_f32", 7003, [4, 2048], 16, "f32 x [4, 2048], weight [16, 2048] with bias: k = 2048."),
+    ]
+
+
+def schema3_cases() -> list[Case3]:
+    return rope_cases() + attention_cases() + model_scale_cases()
+
+
+# ---------------------------------------------------------------------------------------------
 # Writing.
 
 DTYPE_OF = {}  # filled lazily: torch dtype -> Polypous dtype name
@@ -2357,6 +3066,70 @@ def write_case(case: Case, out_dir: str, versions: dict[str, str]) -> None:
         f.write(fixturelib.canonical_json(sidecar))
 
 
+def write_case3(case: Case3, out_dir: str, versions: dict[str, str], report: list[str] | None = None) -> None:
+    """A schema 3 case (docs/testing-strategy.md §3.11): §3.2's sidecar with `schema_version` 3 and
+    `output_tolerances` after `tolerance`; the scale tensors are stored but listed nowhere else."""
+    rng = np.random.Generator(np.random.PCG64(case.seed))
+    built = case.build(rng)
+    inputs = [(n, t.contiguous().clone()) for n, t in built.inputs]
+    outputs = [(n, t.contiguous().clone()) for n, t in built.outputs]
+    scales = [(n, t.contiguous().clone()) for n, t in built.scales]
+    for n, t in inputs + outputs + scales:
+        if t.is_floating_point():
+            d = t.double()
+            if ((d != 0) & (d.abs() < torch.finfo(t.dtype).tiny)).any():
+                raise SystemExit(f"{case.op}/{case.name}: tensor {n} has subnormal values (see F32_MIN_NORMAL)")
+    names = [n for n, _ in inputs + outputs + scales]
+    if len(set(names)) != len(names):
+        raise SystemExit(f"{case.op}/{case.name}: tensor names are not unique: {names}")
+    tolerances = {n: case.output_tolerances.get(n, case.tolerance) for n, _ in outputs}
+    if set(case.output_tolerances) - set(tolerances):
+        raise SystemExit(f"{case.op}/{case.name}: output_tolerances names no output")
+    scale_names = {n for n, _ in scales}
+    used = {tol["scale"] for tol in tolerances.values() if "scale" in tol}
+    if used != scale_names or any("scale" in tol and tol["scale"] != "scale_" + n for n, tol in tolerances.items()):
+        raise SystemExit(f"{case.op}/{case.name}: scale tensors {sorted(scale_names)} don't match the tolerances")
+    blob = safetensors.torch.save(dict(inputs + outputs + scales), metadata=None)
+
+    def entries(tensors: list[tuple[str, Any]]) -> list[dict[str, Any]]:
+        return [{"name": n, "dtype": dtype_name(t), "shape": list(t.shape)} for n, t in tensors]
+
+    param_names = case.params or ()
+    input_names = [n for n, _ in inputs]
+    if param_names and input_names[len(input_names) - len(param_names):] != list(param_names):
+        raise SystemExit(f"{case.op}/{case.name}: params {param_names} must follow the inputs, in order")
+    sidecar = {
+        "schema_version": fixturelib.OP_SCHEMA3_VERSION,
+        "op": case.op,
+        "case": case.name,
+        "description": case.description,
+        "attributes": case.attributes,
+        "inputs": entries([(n, t) for n, t in inputs if n not in param_names]),
+    }
+    if case.params is not None:
+        sidecar["params"] = entries([(n, t) for n, t in inputs if n in param_names])
+    sidecar |= {
+        "outputs": entries(outputs),
+        "tolerance": case.tolerance,
+        "output_tolerances": case.output_tolerances,
+        "reference": case.reference_text,
+        "notes": case.notes + built.notes,
+        "seed": case.seed,
+        "generator": GENERATOR,
+        "versions": versions,
+    }
+    op_dir = os.path.join(out_dir, case.op)
+    os.makedirs(op_dir, exist_ok=True)
+    with open(os.path.join(op_dir, case.name + ".safetensors"), "wb") as f:
+        f.write(blob)
+    with open(os.path.join(op_dir, case.name + ".json"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(fixturelib.canonical_json(sidecar))
+    if report is not None:
+        report += [f"{case.op}/{case.name}: {line}" for line in built.report]
+        if built.notes:
+            report.append(f"{case.op}/{case.name}: notes:{built.notes}")
+
+
 def remove_stale(out_dir: str) -> None:
     """Deletes earlier fixture files (only `.json` and `.safetensors`), so removed cases go away."""
     for rel in fixturelib.list_files(out_dir):
@@ -2367,9 +3140,10 @@ def remove_stale(out_dir: str) -> None:
             os.rmdir(dirpath)
 
 
-def generate(out_dir: str) -> int:
+def generate(out_dir: str, report: list[str] | None = None) -> int:
     cases = build_cases()
-    keys = [(c.op, c.name) for c in cases]
+    cases3 = schema3_cases()
+    keys = [(c.op, c.name) for c in cases] + [(c.op, c.name) for c in cases3]
     if len(set(keys)) != len(keys):
         raise SystemExit("duplicate case names")
     torch.use_deterministic_algorithms(True)
@@ -2377,7 +3151,9 @@ def generate(out_dir: str) -> int:
     versions = installed_versions()
     for case in cases:
         write_case(case, out_dir, versions)
-    return len(cases)
+    for case3 in cases3:
+        write_case3(case3, out_dir, versions, report)
+    return len(keys)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2389,6 +3165,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="generate with versions other than the pinned ones (never for committed fixtures)",
     )
+    parser.add_argument("--report", action="store_true",
+                        help="print the schema 3 cases' measured values (PyTorch's f32 error as a fraction of the tolerance, the generator's assertions)")
     args = parser.parse_args(argv)
     if IMPORT_ERROR is not None:
         print(f"error: {IMPORT_ERROR}. Install tools/reference/requirements.txt (docs/dev-environment.md).", file=sys.stderr)
@@ -2398,14 +3176,19 @@ def main(argv: list[str] | None = None) -> int:
         for line in mismatch:
             print(f"error: {line}", file=sys.stderr)
         return 2
+    report: list[str] | None = [] if args.report else None
     if not args.check:
         remove_stale(args.out)
-        n = generate(args.out)
+        n = generate(args.out, report)
         print(f"wrote {n} cases to {args.out}")
+        for line in report or ():
+            print(line)
         return 0
     with tempfile.TemporaryDirectory() as tmp:
-        n = generate(tmp)
+        n = generate(tmp, report)
         problems = fixturelib.compare_trees(args.out, tmp)
+    for line in report or ():
+        print(line)
     for line in problems:
         print(line, file=sys.stderr)
     if problems:

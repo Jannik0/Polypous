@@ -13,6 +13,9 @@ import struct
 from typing import Any
 
 SCHEMA_VERSION = 1
+# Op sidecar schema version 3 (docs/testing-strategy.md §3.11): the transformer ops and the model-scale
+# matmul cases, with `output_tolerances` and per-element `scale` tensors. Versions 1 and 2 are unchanged.
+OP_SCHEMA3_VERSION = 3
 
 # Polypous dtype name -> (safetensors dtype, element size in bytes).
 DTYPES: dict[str, tuple[str, int]] = {
@@ -73,6 +76,10 @@ COMPUTE_DTYPES = ("f32", "f16", "bf16")
 # `inputs`. Which ops have params is the op catalog's business (crates/polypous-ir/tests/catalog.rs
 # checks it); here both forms are valid.
 SIDECAR_KEYS_WITH_PARAMS = SIDECAR_KEYS[:6] + ("params",) + SIDECAR_KEYS[6:]
+
+# Op sidecar schema version 3 (docs/testing-strategy.md §3.11): `output_tolerances` after `tolerance`.
+SIDECAR3_KEYS = SIDECAR_KEYS[:8] + ("output_tolerances",) + SIDECAR_KEYS[8:]
+SIDECAR3_KEYS_WITH_PARAMS = SIDECAR3_KEYS[:6] + ("params",) + SIDECAR3_KEYS[6:]
 
 
 # Float formats by safetensors dtype: (struct code of the bit pattern, mantissa bits, exponent bits).
@@ -161,14 +168,18 @@ def validate_case(json_path: str) -> list[str]:
         return [f"{json_path}: cannot read sidecar: {e}"]
     if not isinstance(sidecar, dict):
         return [f"{json_path}: sidecar is not a JSON object"]
-    if tuple(sidecar.keys()) not in (SIDECAR_KEYS, SIDECAR_KEYS_WITH_PARAMS):
+    v3 = sidecar.get("schema_version") == OP_SCHEMA3_VERSION
+    keys = SIDECAR3_KEYS if v3 else SIDECAR_KEYS
+    if tuple(sidecar.keys()) not in ((SIDECAR3_KEYS, SIDECAR3_KEYS_WITH_PARAMS) if v3 else (SIDECAR_KEYS, SIDECAR_KEYS_WITH_PARAMS)):
         problems.append(
-            f"{json_path}: keys {list(sidecar.keys())} differ from the schema {list(SIDECAR_KEYS)} "
+            f"{json_path}: keys {list(sidecar.keys())} differ from the schema {list(keys)} "
             "(with `params` after `inputs` for ops with params)"
         )
         return problems
-    if sidecar["schema_version"] != SCHEMA_VERSION:
-        problems.append(f"{json_path}: schema_version {sidecar['schema_version']!r} is not {SCHEMA_VERSION}")
+    if sidecar["schema_version"] not in (SCHEMA_VERSION, OP_SCHEMA3_VERSION):
+        problems.append(
+            f"{json_path}: schema_version {sidecar['schema_version']!r} is not {SCHEMA_VERSION} or {OP_SCHEMA3_VERSION}"
+        )
     if text != canonical_json(sidecar):
         problems.append(f"{json_path}: not in canonical form (rerun the generator)")
     stem = os.path.splitext(os.path.basename(json_path))[0]
@@ -176,35 +187,102 @@ def validate_case(json_path: str) -> list[str]:
         problems.append(f"{json_path}: case {sidecar['case']!r} does not match the file name")
     if sidecar["op"] != os.path.basename(os.path.dirname(json_path)):
         problems.append(f"{json_path}: op {sidecar['op']!r} does not match the directory name")
-    problems += tolerance_problems(json_path, sidecar["tolerance"])
+    problems += tolerance_problems(json_path, sidecar["tolerance"], allow_scale=v3)
+    if v3:
+        problems += output_tolerance_problems(json_path, sidecar)
     st_path = os.path.splitext(json_path)[0] + ".safetensors"
     try:
         header = read_safetensors_header(st_path)
     except (OSError, FixtureError) as e:
         return problems + [str(e)]
-    problems += entry_problems(json_path, st_path, sidecar, header, ("inputs", "params", "outputs"))
+    scales = scale_problems(json_path, sidecar, header) if v3 and not problems else ([], [])
+    problems += scales[0]
+    problems += entry_problems(json_path, st_path, sidecar, header, ("inputs", "params", "outputs"), scales[1])
     return problems + subnormal_problems(st_path, header)
 
 
-def tolerance_problems(json_path: str, tol: Any) -> list[str]:
-    """A sidecar tolerance must be `{"exact", "atol", "rtol"}`, non-negative, and exact only with zeros."""
+def tolerance_problems(json_path: str, tol: Any, allow_scale: bool = False) -> list[str]:
+    """A sidecar tolerance must be `{"exact", "atol", "rtol"}`, non-negative, and exact only with zeros.
+    Schema 3 (`allow_scale`) admits a fourth key, `scale`: a tensor name, only on inexact tolerances
+    (docs/testing-strategy.md §3.11)."""
+    keys = ["exact", "atol", "rtol"] + (["scale"] if allow_scale and isinstance(tol, dict) and "scale" in tol else [])
     if not (
         isinstance(tol, dict)
-        and set(tol) == {"exact", "atol", "rtol"}
+        and list(tol) == keys
         and isinstance(tol["exact"], bool)
-        and all(isinstance(tol[k], (int, float)) and tol[k] >= 0 for k in ("atol", "rtol"))
+        and all(isinstance(tol[k], (int, float)) and not isinstance(tol[k], bool) and tol[k] >= 0 for k in ("atol", "rtol"))
         and (not tol["exact"] or tol["atol"] == tol["rtol"] == 0)
+        and ("scale" not in tol or (isinstance(tol["scale"], str) and not tol["exact"]))
     ):
         return [f"{json_path}: bad tolerance {tol!r}"]
     return []
 
 
+def output_tolerance_problems(json_path: str, sidecar: dict[str, Any]) -> list[str]:
+    """Schema 3's `output_tolerances`: an object whose keys name outputs and whose values are
+    tolerances that differ from `tolerance` (docs/testing-strategy.md §3.11)."""
+    tols = sidecar["output_tolerances"]
+    if not isinstance(tols, dict):
+        return [f"{json_path}: output_tolerances must be an object"]
+    outputs = sidecar["outputs"]
+    names = [o.get("name") for o in outputs if isinstance(o, dict)] if isinstance(outputs, list) else []
+    problems = []
+    for name, tol in tols.items():
+        if name not in names:
+            problems.append(f"{json_path}: output_tolerances names {name!r}, which is not an output")
+        problems += tolerance_problems(json_path, tol, allow_scale=True)
+        if tol == sidecar["tolerance"]:
+            problems.append(f"{json_path}: output_tolerances[{name!r}] repeats `tolerance`")
+    return problems
+
+
+def scale_problems(json_path: str, sidecar: dict[str, Any], header: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Schema 3's `scale` tensors (docs/testing-strategy.md §3.11): each output whose tolerance has
+    `scale` needs `scale_<output>`, an F32 tensor of the output's shape. Returns the problems and the
+    scale names that are in the file (allowed besides the declared tensors)."""
+    problems: list[str] = []
+    found: list[str] = []
+    outputs = sidecar["outputs"] if isinstance(sidecar["outputs"], list) else []
+    declared = {e.get("name") for role in ("inputs", "params", "outputs") for e in sidecar.get(role, []) if isinstance(e, dict)}
+    for out in outputs:
+        if not isinstance(out, dict):
+            continue
+        name = out.get("name")
+        tol = sidecar["output_tolerances"].get(name, sidecar["tolerance"])
+        if "scale" not in tol:
+            continue
+        scale = tol["scale"]
+        if scale != f"scale_{name}":
+            problems.append(f"{json_path}: the scale of output {name!r} is {scale!r}, not 'scale_{name}'")
+            continue
+        if scale in declared:
+            problems.append(f"{json_path}: scale tensor {scale!r} is also an input, param or output")
+            continue
+        info = header.get(scale)
+        if info is None:
+            problems.append(f"{json_path}: scale tensor {scale!r} is missing from the safetensors file")
+            continue
+        found.append(scale)
+        if info["dtype"] != "F32" or info["shape"] != out.get("shape"):
+            problems.append(
+                f"{json_path}: scale tensor {scale!r} is {info['dtype']} {info['shape']}, "
+                f"expected F32 {out.get('shape')} (the shape of {name!r})"
+            )
+    return problems, found
+
+
 def entry_problems(
-    json_path: str, st_path: str, sidecar: dict[str, Any], header: dict[str, Any], roles: tuple[str, ...]
+    json_path: str,
+    st_path: str,
+    sidecar: dict[str, Any],
+    header: dict[str, Any],
+    roles: tuple[str, ...],
+    others: list[str] | None = None,
 ) -> list[str]:
     """The tensor lists of a sidecar (`roles` that are present) against the safetensors header: each
     entry `{"name", "dtype", "shape"}` is in the file with that dtype and shape, names are unique and
-    the file has no other tensors. `outputs` must not be empty."""
+    the file has no other tensors than these and `others` (checked by the caller). `outputs` must
+    not be empty."""
     problems: list[str] = []
     declared: list[str] = []
     for role in roles:
@@ -230,7 +308,7 @@ def entry_problems(
                 )
     if len(set(declared)) != len(declared):
         problems.append(f"{json_path}: tensor names are not unique")
-    extra = sorted(set(header) - set(declared))
+    extra = sorted(set(header) - set(declared) - set(others or ()))
     if extra:
         problems.append(f"{json_path}: {st_path} has undeclared tensors {extra}")
     return problems

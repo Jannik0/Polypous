@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import math
 import os
 import shutil
 import sys
@@ -70,6 +72,27 @@ class CompareTreesTest(unittest.TestCase):
         self.assertTrue(all(p.startswith("missing: ") for p in problems))
 
 
+OPS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "fixtures", "small", "ops")
+
+
+class SchemaVersionTest(unittest.TestCase):
+    """Committed op sidecars: the transformer ops and the model-scale matmul cases use schema 3
+    (testing-strategy.md §3.11), every other case keeps schema 1."""
+
+    def test_versions(self) -> None:
+        seen = {1: 0, 3: 0}
+        for rel in fixturelib.list_files(OPS):
+            if not rel.endswith(".json"):
+                continue
+            with open(os.path.join(OPS, rel), encoding="utf-8") as f:
+                version = json.load(f)["schema_version"]
+            op, case = rel.split("/")
+            want = 3 if op.startswith("transformer.") or case.startswith("model_scale_") else 1
+            self.assertEqual(version, want, rel)
+            seen[version] += 1
+        self.assertGreater(seen[3], 0)
+
+
 try:
     import gen_ops  # noqa: E402
 
@@ -126,6 +149,101 @@ class GeneratorCheckTest(unittest.TestCase):
             self.assertEqual(gen_ops.main(["--out", self.out]), 0)
         self.assertEqual(self.check(), (0, ""))
         self.assertEqual(fixturelib.compare_trees(self.out, gen_ops.DEFAULT_OUT), [])
+
+
+    def test_detects_changed_schema3_case(self) -> None:
+        path = os.path.join(self.out, "transformer.attention", "cache_decode_f32.json")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text.replace('"rtol": 0.001', '"rtol": 0.002', 1))
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("changed: transformer.attention/cache_decode_f32.json", err)
+
+
+@unittest.skipUnless(HAVE_TORCH, "needs the pinned PyTorch environment from tools/reference/requirements.txt")
+class TransformerReferenceTest(unittest.TestCase):
+    """The generator's reference functions against properties graph-ir.md §3.4 states."""
+
+    def setUp(self) -> None:
+        self.torch = gen_ops.torch
+        self.rng = gen_ops.np.random.Generator(gen_ops.np.random.PCG64(1))
+
+    def test_interleaved_is_neox_on_reordered_features(self) -> None:
+        torch = self.torch
+        x = gen_ops.normal(self.rng, [2, 3, 4, 8], "f32")
+        pos = torch.tensor([[0, 5, 17, 4095]])
+        order = torch.tensor([0, 2, 4, 6, 1, 3, 5, 7])
+        inter, _ = gen_ops.rope_reference(x, pos, "interleaved", 10000.0)
+        neox, _ = gen_ops.rope_reference(x[..., order], pos, "neox", 10000.0)
+        self.assertTrue(torch.equal(inter[..., order], neox))
+
+    def test_rope_neox_matches_rotate_half(self) -> None:
+        # transformers' apply_rotary_pos_emb with partial rotary, in f64 with the f32 table.
+        torch = self.torch
+        x = gen_ops.normal(self.rng, [1, 2, 3, 10], "f32")
+        pos = torch.tensor([[0, 1, 300]])
+        r = 6
+        out, _ = gen_ops.rope_reference(x, pos, "neox", 10000.0, r)
+        cos, sin = gen_ops.rope_table(pos, gen_ops.rope_omega(r, 10000.0))
+        cos, sin = torch.cat([cos, cos], -1), torch.cat([sin, sin], -1)
+        xr = x.double()[..., :r]
+        rotated = torch.cat([-xr[..., r // 2:], xr[..., : r // 2]], -1)
+        want = torch.cat([xr * cos + rotated * sin, x.double()[..., r:]], -1).float()
+        self.assertTrue(torch.equal(out, want))
+
+    def test_llama31_bands(self) -> None:
+        self.assertEqual(gen_ops.llama3_bands(128, 500000.0, 1.0, 4.0, 8192), (29, 6, 29))
+
+    def test_converter_factors(self) -> None:
+        ff = gen_ops.llama31_converter_factors()
+        self.assertEqual(ff.dtype, self.torch.float32)
+        self.assertEqual(ff[:29].tolist(), [1.0] * 29)
+        self.assertEqual(ff[35:].tolist(), [8.0] * 29)
+        self.assertTrue(all(1.0 < f < 8.0 for f in ff[29:35].tolist()))
+        omega = gen_ops.rope_omega(128, 500000.0, freq_factors=ff)
+        l3 = gen_ops.rope_omega(128, 500000.0, **gen_ops.LLAMA31)
+        self.assertLess(float(((omega / l3) - 1).abs().max()), 2.0**-22)
+
+    def test_attention_matches_sdpa_in_f64(self) -> None:
+        torch, F = self.torch, gen_ops.F
+        q = gen_ops.normal(self.rng, [1, 6, 5, 8], "f32")
+        k = gen_ops.normal(self.rng, [1, 2, 5, 8], "f32")
+        v = gen_ops.normal(self.rng, [1, 2, 5, 4], "f32")
+        for mask, window in (("none", None), ("causal", None), ("sliding", 2)):
+            ref = gen_ops.attention_reference(q.double(), k.double(), v.double(), mask, window)
+            want = F.scaled_dot_product_attention(q.double(), k.double(), v.double(), attn_mask=ref["allowed"], enable_gqa=True)
+            self.assertLess(float((ref["out"] - want).abs().max()), 1e-12, mask)
+
+    def test_sliding_window_counts_keys(self) -> None:
+        q = gen_ops.normal(self.rng, [1, 1, 6, 4], "f32")
+        k = gen_ops.normal(self.rng, [1, 1, 6, 4], "f32")
+        ref = gen_ops.attention_reference(q, k, k, "sliding", 3)
+        self.assertEqual(ref["allowed"].sum(-1).tolist(), [1, 2, 3, 3, 3, 3])
+        self.assertEqual(ref["allowed"][5].tolist(), [False, False, False, True, True, True])
+
+    def test_cache_write_rounds_and_keeps_the_rest(self) -> None:
+        torch = self.torch
+        q = gen_ops.normal(self.rng, [1, 2, 2, 4], "f32")
+        k = gen_ops.normal(self.rng, [1, 1, 2, 4], "f32")
+        kc = torch.full([1, 1, 6, 4], float("nan"), dtype=torch.float16)
+        kc[:, :, :3] = 0.5
+        ref = gen_ops.attention_reference(q, k, k, "causal", past=3, k_cache=kc, v_cache=kc.clone())
+        self.assertTrue(torch.equal(ref["k_cache"][:, :, 3:5], k.to(torch.float16)))
+        self.assertTrue(bool(ref["k_cache"][:, :, 5].isnan().all()))
+        self.assertTrue(bool((ref["k_cache"][:, :, :3] == 0.5).all()))
+        self.assertFalse(bool(ref["out"].isnan().any()))
+
+    def test_tol_fraction(self) -> None:
+        torch = self.torch
+        tol = {"exact": False, "atol": 1e-5, "rtol": 1e-3}
+        e = torch.tensor([1.0, 0.0, float("nan")])
+        self.assertEqual(gen_ops.tol_fraction(e, e, tol), 0.0)
+        self.assertTrue(math.isinf(gen_ops.tol_fraction(torch.tensor([1.0, 0.0, 1.0]), e, tol)))
+        a = torch.tensor([1.0, 2e-5, float("nan")])
+        self.assertAlmostEqual(gen_ops.tol_fraction(a, e, tol), 2.0, places=6)
+        self.assertAlmostEqual(gen_ops.tol_fraction(a, e, tol, torch.tensor([1.0, 4.0, 1.0])), 0.5, places=6)
 
 
 if __name__ == "__main__":

@@ -1255,12 +1255,14 @@ rest pass through.
     values widened exactly to `f32`, or dequantized, before the cast to the compute dtype, so an
     `f16` compute dtype doesn't round them), and for params given to a call
     ([runtime.md §3.2](runtime.md#32-params-given-by-the-caller)) before the call's first node runs
-    (the given tensor widened to `f32`). A non-finite or non-positive value is `InvalidInput` naming
-    the param, the node and the first bad index, and nothing is uploaded or run.
+    (a given `freq_factors` tensor must be `f32` whatever the compute dtype, so it is never rounded
+    to `f16` or `bf16` either). A non-finite or non-positive value is `InvalidInput` naming the
+    param, the node and the first bad index, and nothing is uploaded or run.
   - Informative: the factors are `f32` values computed by the converter from an `f32` frequency, so
-    `inv_i / freq_factors[i]` matches the `f64` `llama3` frequencies of step 2 to about `1.2e-7`
-    relative for Llama 3.1-8B's and 3.2-1B's parameters (checked with a NumPy model of the
-    converter). That difference belongs to the GGUF file, not to the op.
+    `inv_i / freq_factors[i]` matches the `f64` `llama3` frequencies of step 2 to about `1.9e-7`
+    relative for Llama 3.1-8B's parameters (measured by the op fixture generator, which runs the
+    converter's computation in torch `f32`, with its `f32` `pow` modelled as the `f64` `pow` rounded
+    once; testing-strategy.md §3.11). That difference belongs to the GGUF file, not to the op.
 
 **Frequencies and angles: computed in `f64`, rounded once to `f32`.** With `R = rotary_dim` and
 `i = 0 … R/2 − 1`, in IEEE `f64`, in this order:

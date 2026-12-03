@@ -15,7 +15,10 @@
 //!   its reason (`SKIP …`), plus an op × device × dtype summary (`SUMMARY …`). Run with
 //!   `--nocapture` to see them.
 //! - compares each output with the sidecar tolerance exactly as testing-strategy.md §3.2 defines
-//!   it, and on failure prints the max abs/rel error and the worst element's index.
+//!   it, and on failure prints the max abs/rel error and the worst element's index. Schema 3
+//!   sidecars (testing-strategy.md §3.11) may give an output its own tolerance
+//!   (`output_tolerances`) and a `scale` tensor, the per-element `M` of the sum-relative class:
+//!   an element passes when `|actual − expected| ≤ rtol · |expected| + atol · M`.
 //!
 //! **Params** (graph-ir.md §2.4): a sidecar of an op with params has a `params` list after
 //! `inputs` (testing-strategy.md §3.2): the params that are present, in catalog order. The harness
@@ -49,6 +52,14 @@ pub struct Tolerance {
     pub rtol: f64,
 }
 
+/// How one output is compared: its tolerance and, for the sum-relative class of schema 3
+/// (testing-strategy.md §3.11), the `scale` tensor `M` (f32, the output's shape).
+#[derive(Clone, Debug)]
+pub struct OutputCheck {
+    pub tolerance: Tolerance,
+    pub scale: Option<TensorData>,
+}
+
 /// One fixture case: sidecar fields and the tensors from its safetensors file.
 #[derive(Clone, Debug)]
 pub struct Case {
@@ -63,6 +74,9 @@ pub struct Case {
     /// Expected outputs in order, with their names.
     pub outputs: Vec<(String, TensorData)>,
     pub tolerance: Tolerance,
+    /// How each output is compared, in output order: `tolerance` without a scale, unless a
+    /// schema 3 sidecar says otherwise.
+    pub checks: Vec<OutputCheck>,
     /// The names of `inputs`, in order.
     pub input_names: Vec<String>,
     /// `"inference"`, or `"training"` for the training-mode gradient cases (schema 2,
@@ -206,20 +220,22 @@ pub fn list_sidecars(dir: &Path) -> Vec<PathBuf> {
 }
 
 fn load_case(op: &str, sidecar: &Path) -> Case {
-    let (json, file) = read_sidecar(op, sidecar, 1);
+    // Forward cases: schema 1, or 3 for the cases of testing-strategy.md §3.11.
+    let (json, file) = read_sidecar(op, sidecar, &[1, 3]);
     case_from(op, sidecar, &json, &file)
 }
 
-/// Reads a sidecar and its safetensors file and checks `schema_version`, `op` and `case`.
-pub fn read_sidecar(op: &str, sidecar: &Path, schema: u64) -> (Value, SafetensorsFile) {
+/// Reads a sidecar and its safetensors file and checks `schema_version` (one of `schemas`),
+/// `op` and `case`.
+pub fn read_sidecar(op: &str, sidecar: &Path, schemas: &[u64]) -> (Value, SafetensorsFile) {
     let text = std::fs::read_to_string(sidecar)
         .unwrap_or_else(|err| panic!("{}: {err}", sidecar.display()));
     let json: Value =
         serde_json::from_str(&text).unwrap_or_else(|err| panic!("{}: {err}", sidecar.display()));
-    assert_eq!(
-        sidecar_field(&json, sidecar, "schema_version"),
-        schema,
-        "{}",
+    let version = sidecar_field(&json, sidecar, "schema_version").as_u64();
+    assert!(
+        version.is_some_and(|v| schemas.contains(&v)),
+        "{}: schema_version {version:?}, expected one of {schemas:?}",
         sidecar.display()
     );
     assert_eq!(
@@ -309,7 +325,35 @@ pub fn parse_tolerance(value: &Value) -> Tolerance {
     }
 }
 
-/// The [`Case`] of a sidecar (the keys schema 1 and 2 share).
+/// How each output of a sidecar is compared (testing-strategy.md §3.2, §3.11): its entry in
+/// `output_tolerances` or else `tolerance`, with the `scale` tensor that tolerance names.
+fn output_checks(json: &Value, file: &SafetensorsFile, sidecar: &Path) -> Vec<OutputCheck> {
+    let default = sidecar_field(json, sidecar, "tolerance");
+    let outputs = sidecar_field(json, sidecar, "outputs")
+        .as_array()
+        .expect("outputs list");
+    outputs
+        .iter()
+        .map(|output| {
+            let tol = json
+                .get("output_tolerances")
+                .and_then(|t| t.get(output["name"].as_str().expect("output name")))
+                .unwrap_or(default);
+            let scale = tol.get("scale").map(|name| {
+                let spec =
+                    serde_json::json!({ "name": name, "dtype": "f32", "shape": output["shape"] });
+                load_tensor(file, sidecar, &spec).1
+            });
+            OutputCheck {
+                tolerance: parse_tolerance(tol),
+                scale,
+            }
+        })
+        .collect()
+}
+
+/// The [`Case`] of a sidecar (the keys schemas 1, 2 and 3 share, and schema 3's per-output
+/// tolerances).
 pub fn case_from(op: &str, sidecar: &Path, json: &Value, file: &SafetensorsFile) -> Case {
     // Only ops with params have the key (testing-strategy.md §3.2).
     let params = if json.get("params").is_some() {
@@ -329,6 +373,7 @@ pub fn case_from(op: &str, sidecar: &Path, json: &Value, file: &SafetensorsFile)
         params,
         outputs: load_list(json, file, sidecar, "outputs"),
         tolerance: parse_tolerance(sidecar_field(json, sidecar, "tolerance")),
+        checks: output_checks(json, file, sidecar),
         input_names,
         mode: json
             .get("mode")
@@ -518,14 +563,18 @@ fn run_case(case: &Case, device: DeviceId, run: &Runner) -> (Outcome, Tracked) {
     }
     let mut problems = String::new();
     let mut read = Vec::with_capacity(outputs.len());
-    for (actual, (name, expected)) in outputs.into_iter().zip(&case.outputs) {
+    for ((actual, (name, expected)), check) in
+        outputs.into_iter().zip(&case.outputs).zip(&case.checks)
+    {
         if actual.device() != device {
             let _ = write!(problems, "\n  {name}: on {}, not {device}", actual.device());
             continue;
         }
         match actual.into_data() {
             Ok(actual) => {
-                if let Err(message) = compare(expected, &actual, case.tolerance) {
+                let result =
+                    compare_scaled(expected, &actual, check.tolerance, check.scale.as_ref());
+                if let Err(message) = result {
                     let _ = write!(problems, "\n  {name}: {message}");
                 }
                 read.push(actual);
@@ -655,6 +704,18 @@ pub fn same_values(expected: &TensorData, actual: &TensorData) -> Result<(), Str
 /// mismatch: for tolerance comparisons the number of bad elements, max abs and rel error and the
 /// worst element.
 pub fn compare(expected: &TensorData, actual: &TensorData, tol: Tolerance) -> Result<(), String> {
+    compare_scaled(expected, actual, tol, None)
+}
+
+/// [`compare`] with the sum-relative class of testing-strategy.md §2 and §3.11 when `scale` (`M`,
+/// the expected tensor's shape) is given: an element passes when `|actual − expected| ≤ rtol ·
+/// |expected| + atol · M`. Without it, §3.2's rule.
+pub fn compare_scaled(
+    expected: &TensorData,
+    actual: &TensorData,
+    tol: Tolerance,
+    scale: Option<&TensorData>,
+) -> Result<(), String> {
     if actual.dtype != expected.dtype {
         return Err(format!(
             "dtype {}, expected {}",
@@ -692,6 +753,16 @@ pub fn compare(expected: &TensorData, actual: &TensorData, tol: Tolerance) -> Re
         };
     }
     let (e, a) = (floats(expected), floats(actual));
+    let m = match scale {
+        Some(m) if m.shape == expected.shape && m.dtype.is_float() => floats(m),
+        Some(m) => {
+            return Err(format!(
+                "scale {} {:?}, expected the output's shape",
+                m.dtype, m.shape
+            ));
+        }
+        None => vec![1.0; e.len()],
+    };
     let (eb, ab) = (float_bits(expected), float_bits(actual));
     let mut bad = 0usize;
     let mut max_abs = 0.0f64;
@@ -714,7 +785,7 @@ pub fn compare(expected: &TensorData, actual: &TensorData, tol: Tolerance) -> Re
             ok = x == y;
         } else {
             let err = (y - x).abs();
-            let allowed = tol.atol + tol.rtol * x.abs();
+            let allowed = tol.atol * m[i] + tol.rtol * x.abs();
             ok = err <= allowed;
             score = if allowed > 0.0 { err / allowed } else { err };
         }

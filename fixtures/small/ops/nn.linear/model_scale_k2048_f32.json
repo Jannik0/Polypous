@@ -1,0 +1,61 @@
+{
+  "schema_version": 3,
+  "op": "nn.linear",
+  "case": "model_scale_k2048_f32",
+  "description": "f32 x [4, 2048], weight [16, 2048] with bias: k = 2048.",
+  "attributes": {},
+  "inputs": [
+    {
+      "name": "x",
+      "dtype": "f32",
+      "shape": [
+        4,
+        2048
+      ]
+    }
+  ],
+  "params": [
+    {
+      "name": "weight",
+      "dtype": "f32",
+      "shape": [
+        16,
+        2048
+      ]
+    },
+    {
+      "name": "bias",
+      "dtype": "f32",
+      "shape": [
+        16
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "out",
+      "dtype": "f32",
+      "shape": [
+        4,
+        16
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 1e-05,
+    "rtol": 0.001,
+    "scale": "scale_out"
+  },
+  "output_tolerances": {},
+  "reference": "F.linear(x, weight, bias) in f64, rounded once to the dtype",
+  "notes": "Model scale (k >= 1024): expected out is the product in f64, rounded once to f32; sum-relative tolerance with scale_out = M = sum_j |a_j * b_j| over each element's dot product, plus |bias| (testing-strategy.md \u00a72). PyTorch's f32 result meets it (checked by the generator).",
+  "seed": 7003,
+  "generator": "tools/reference/gen_ops.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "schema_version": 3,
+  "op": "transformer.rope",
+  "case": "llama3_small_neox_f16",
+  "description": "f16 neox, llama3 scaling with original_max_position 64 and head_dim 16 (factor 8, low 1, high 4, theta 10000): every band with small tensors, positions beyond original_max_position.",
+  "attributes": {
+    "style": "neox",
+    "theta": 10000.0,
+    "scaling": "llama3",
+    "factor": 8.0,
+    "low_freq_factor": 1.0,
+    "high_freq_factor": 4.0,
+    "original_max_position": 64
+  },
+  "inputs": [
+    {
+      "name": "x",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        6,
+        16
+      ]
+    },
+    {
+      "name": "positions",
+      "dtype": "i64",
+      "shape": [
+        1,
+        6
+      ]
+    }
+  ],
+  "params": [],
+  "outputs": [
+    {
+      "name": "out",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        6,
+        16
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 1e-05,
+    "rtol": 0.01,
+    "scale": "scale_out"
+  },
+  "output_tolerances": {},
+  "reference": "rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, high_freq_factor, original_max_position, freq_factors) (graph-ir.md \u00a73.4.1)",
+  "notes": "Expected out is graph-ir.md \u00a73.4.1's rope_reference: frequencies and angles in f64, the cos/sin table rounded once to f32, the rotation in f64 on x, rounded once to x's dtype. PyTorch's f32 rotation with that table meets the tolerance (checked by the generator). f16/bf16: sum-relative tolerance, scale_out is M = |first product| + |second product| of each element's rotation (out[i] = a*c - b*s: |a*c| + |b*s|; out[i + R/2] = b*c + a*s: |b*c| + |a*s|), 0 for passed-through features. llama3 bands (checked by the generator): 1 high-frequency (unscaled), 2 medium (interpolated), 5 low-frequency (divided by factor).",
+  "seed": 5125,
+  "generator": "tools/reference/gen_ops.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4"
+  }
+}

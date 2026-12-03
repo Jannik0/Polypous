@@ -1,0 +1,71 @@
+{
+  "schema_version": 3,
+  "op": "transformer.attention",
+  "case": "sliding_edge_f32",
+  "description": "f32, 4/2 heads, seq 12, sliding window 4 without the cache: row 7 attends keys 4..7, key 3 holds values \u00b130.",
+  "attributes": {
+    "mask": "sliding",
+    "window": 4
+  },
+  "inputs": [
+    {
+      "name": "q",
+      "dtype": "f32",
+      "shape": [
+        1,
+        4,
+        12,
+        16
+      ]
+    },
+    {
+      "name": "k",
+      "dtype": "f32",
+      "shape": [
+        1,
+        2,
+        12,
+        16
+      ]
+    },
+    {
+      "name": "v",
+      "dtype": "f32",
+      "shape": [
+        1,
+        2,
+        12,
+        16
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "out",
+      "dtype": "f32",
+      "shape": [
+        1,
+        4,
+        12,
+        16
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 1e-05,
+    "rtol": 0.001,
+    "scale": "scale_out"
+  },
+  "output_tolerances": {},
+  "reference": "attention_reference(q, k, v, mask, window, scale, softcap, past, k_cache, v_cache) (graph-ir.md \u00a73.4.2)",
+  "notes": "Expected out is graph-ir.md \u00a73.4.2's attention_reference in f64 on the inputs, rounded once to q's dtype; sum-relative tolerance with scale_out = M = sum_j p_j |V_j| (the reference's probabilities, the values as attended, after rounding to the cache dtype). PyTorch's f32 computation meets it (checked by the generator). Key 3 holds values \u00b130, just outside the window of row t_i = 7; a window one too wide misses the tolerance by 6.2e+05x (checked by the generator).",
+  "seed": 6103,
+  "generator": "tools/reference/gen_ops.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4"
+  }
+}
