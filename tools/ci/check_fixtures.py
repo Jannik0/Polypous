@@ -4,7 +4,10 @@
 - Size budget: each fixture (a case's `.safetensors` and `.json` together) under 1 MiB, everything
   under fixtures/small/ under 50 MiB.
 - Every sidecar under fixtures/small/ops/ follows the schema and matches its safetensors header
-  (names, dtypes, shapes, data offsets), and every `.safetensors` file has a sidecar.
+  (names, dtypes, shapes, data offsets), and every `.safetensors` file has a sidecar. Schema version
+  3 (§3.11, the transformer ops and the model-scale matmul cases) adds `output_tolerances` (keys
+  naming outputs, tolerances that differ from `tolerance`) and `scale` tensors: `scale_<output>`,
+  F32 with the output's shape, in the file but in no tensor list.
 - Every gradient sidecar under fixtures/small/grads/<op>/ follows op sidecar schema version 2
   (§3.6: keys and their order, `mask` and `running_stats` only where allowed, upstream and gradient
   names, dtypes and shapes) and matches its safetensors header.

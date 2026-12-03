@@ -1,0 +1,73 @@
+{
+  "schema_version": 3,
+  "op": "transformer.attention",
+  "case": "softcap5_sliding_f32",
+  "description": "f32, 6/3 heads, head_dim 32, seq 10, sliding window 4, scale 1, softcap 5 (Gemma 2's combination).",
+  "attributes": {
+    "mask": "sliding",
+    "window": 4,
+    "scale": 1.0,
+    "softcap": 5.0
+  },
+  "inputs": [
+    {
+      "name": "q",
+      "dtype": "f32",
+      "shape": [
+        1,
+        6,
+        10,
+        32
+      ]
+    },
+    {
+      "name": "k",
+      "dtype": "f32",
+      "shape": [
+        1,
+        3,
+        10,
+        32
+      ]
+    },
+    {
+      "name": "v",
+      "dtype": "f32",
+      "shape": [
+        1,
+        3,
+        10,
+        32
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "out",
+      "dtype": "f32",
+      "shape": [
+        1,
+        6,
+        10,
+        32
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 1e-05,
+    "rtol": 0.001,
+    "scale": "scale_out"
+  },
+  "output_tolerances": {},
+  "reference": "attention_reference(q, k, v, mask, window, scale, softcap, past, k_cache, v_cache) (graph-ir.md \u00a73.4.2)",
+  "notes": "Expected out is graph-ir.md \u00a73.4.2's attention_reference in f64 on the inputs, rounded once to q's dtype; sum-relative tolerance with scale_out = M = sum_j p_j |V_j| (the reference's probabilities, the values as attended, after rounding to the cache dtype). PyTorch's f32 computation meets it (checked by the generator). The largest allowed |scale * q.k| is 4.5x softcap (tanh(2) = 0.96: saturated; checked by the generator to be >= 2).",
+  "seed": 6111,
+  "generator": "tools/reference/gen_ops.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4"
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "schema_version": 3,
+  "op": "transformer.rope",
+  "case": "freq_factors_llama31_neox_f16",
+  "description": "f16 neox, freq_factors of llama.cpp's converter for Llama 3.1 (theta 500000, head_dim 128, factor 8, low 1, high 4, original_max_position 8192) as an f32 param, positions [0, 1, 4095, 8191, 131071, 2147483647].",
+  "attributes": {
+    "style": "neox",
+    "theta": 500000.0
+  },
+  "inputs": [
+    {
+      "name": "x",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        6,
+        128
+      ]
+    },
+    {
+      "name": "positions",
+      "dtype": "i64",
+      "shape": [
+        1,
+        6
+      ]
+    }
+  ],
+  "params": [
+    {
+      "name": "freq_factors",
+      "dtype": "f32",
+      "shape": [
+        64
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "out",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        6,
+        128
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 1e-05,
+    "rtol": 0.01,
+    "scale": "scale_out"
+  },
+  "output_tolerances": {},
+  "reference": "rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, high_freq_factor, original_max_position, freq_factors) (graph-ir.md \u00a73.4.1)",
+  "notes": "Expected out is graph-ir.md \u00a73.4.1's rope_reference: frequencies and angles in f64, the cos/sin table rounded once to f32, the rotation in f64 on x, rounded once to x's dtype. PyTorch's f32 rotation with that table meets the tolerance (checked by the generator). f16/bf16: sum-relative tolerance, scale_out is M = |first product| + |second product| of each element's rotation (out[i] = a*c - b*s: |a*c| + |b*s|; out[i + R/2] = b*c + a*s: |b*c| + |a*s|), 0 for passed-through features. The factors are llama.cpp's converter's for Llama 3.1 (computed by the generator in f32; the f32 pow modeled as the f64 pow rounded once). omega = inv / freq_factors matches the f64 llama3 frequencies to 1.9e-07 relative; the result differs from llama3 scaling on the same x by (fraction of the tolerance, per position) 0: 0, 1: 0, 4095: 0, 8191: 0, 131071: 0.072, 2147483647: 53, which the factors' f32 rounding explains (checked by the generator: every difference is within p * |omega_ff - omega_llama3| * (|a| + |b|) plus the tolerance). Factors rounded to f16 before use (instead of being read as f32) miss the tolerance by 3.8e+02x (checked by the generator: they must miss).",
+  "seed": 5133,
+  "generator": "tools/reference/gen_ops.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4"
+  }
+}

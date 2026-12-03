@@ -1,0 +1,52 @@
+{
+  "schema_version": 3,
+  "op": "core.matmul",
+  "case": "model_scale_k4096_f32",
+  "description": "f32 [1, 4096] @ [4096, 16]: k = 4096, a decode-step projection.",
+  "attributes": {},
+  "inputs": [
+    {
+      "name": "a",
+      "dtype": "f32",
+      "shape": [
+        1,
+        4096
+      ]
+    },
+    {
+      "name": "b",
+      "dtype": "f32",
+      "shape": [
+        4096,
+        16
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "out",
+      "dtype": "f32",
+      "shape": [
+        1,
+        16
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 1e-05,
+    "rtol": 0.001,
+    "scale": "scale_out"
+  },
+  "output_tolerances": {},
+  "reference": "torch.matmul(a.double(), b.double()).to(a.dtype)",
+  "notes": "Model scale (k >= 1024): expected out is the product in f64, rounded once to f32; sum-relative tolerance with scale_out = M = sum_j |a_j * b_j| over each element's dot product (testing-strategy.md \u00a72). PyTorch's f32 result meets it (checked by the generator).",
+  "seed": 7001,
+  "generator": "tools/reference/gen_ops.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4"
+  }
+}
