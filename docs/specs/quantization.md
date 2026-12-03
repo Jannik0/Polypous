@@ -304,7 +304,7 @@ dequantize(&QTensor) -> Result<DynTensor>                              // f32, s
 dequantize_host(BlockType, &[u8], shape) -> Result<Vec<f32>>           // host: native (§2.3) and fallback (§2.6) types
 qmatvec(x: &DynTensor, w: &QTensor, bias: Option<&DynTensor>) -> Result<DynTensor>
 qmatmul(x: &DynTensor, w: &QTensor, bias: Option<&DynTensor>) -> Result<DynTensor>
-qget_rows(w: &QTensor, ids: &DynTensor) -> Result<DynTensor>
+qget_rows(w: &QTensor, ids: &DynTensor, dtype: DType) -> Result<DynTensor>
 ```
 
 - `BlockType` (`#[non_exhaustive]`) lists the native and the fallback types of §1, with the ggml
@@ -324,6 +324,8 @@ qget_rows(w: &QTensor, ids: &DynTensor) -> Result<DynTensor>
   `DynTensor` on that device, built from the kernel's buffer by the helper. Its size is checked
   before it is allocated: an output that isn't strictly below the device's largest buffer is
   `OutputTooLarge` (for example `dequantize` of a large weight on lavapipe, M3-4).
+- A weight in host storage (`QStorage::Host`) counts as on `cpu`: the inputs must be on `cpu`
+  (`DeviceMismatch` otherwise), and the outputs are on `cpu` (owner decision, PR 164).
 
 **Errors.** `polypous_quant::Error` carries a `#[non_exhaustive]` `QuantErrorKind`: `InvalidShape`,
 `SizeOverflow`, `LayoutMismatch`, `RowTooLarge`, `OutputTooLarge`, `ShapeMismatch`, `DtypeMismatch`,
