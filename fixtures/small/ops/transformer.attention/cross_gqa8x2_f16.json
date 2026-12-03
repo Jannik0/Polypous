@@ -1,0 +1,70 @@
+{
+  "schema_version": 3,
+  "op": "transformer.attention",
+  "case": "cross_gqa8x2_f16",
+  "description": "f16 q/k/v, head_dim 16: 8/2 heads, mask none with seq 5 and kv_seq 9 (cross-attention).",
+  "attributes": {
+    "mask": "none"
+  },
+  "inputs": [
+    {
+      "name": "q",
+      "dtype": "f16",
+      "shape": [
+        1,
+        8,
+        5,
+        16
+      ]
+    },
+    {
+      "name": "k",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        9,
+        16
+      ]
+    },
+    {
+      "name": "v",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        9,
+        16
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "out",
+      "dtype": "f16",
+      "shape": [
+        1,
+        8,
+        5,
+        16
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 1e-05,
+    "rtol": 0.01,
+    "scale": "scale_out"
+  },
+  "output_tolerances": {},
+  "reference": "attention_reference(q, k, v, mask, window, scale, softcap, past, k_cache, v_cache) (graph-ir.md \u00a73.4.2)",
+  "notes": "Expected out is graph-ir.md \u00a73.4.2's attention_reference in f64 on the inputs, rounded once to q's dtype; sum-relative tolerance with scale_out = M = sum_j p_j |V_j| (the reference's probabilities, the values as attended, after rounding to the cache dtype). PyTorch's f32 computation meets it (checked by the generator).",
+  "seed": 6013,
+  "generator": "tools/reference/gen_ops.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4"
+  }
+}

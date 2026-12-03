@@ -1,0 +1,128 @@
+{
+  "schema_version": 3,
+  "op": "transformer.attention",
+  "case": "cache_decode_f16",
+  "description": "f16 q/k/v, head_dim 16: 8/2 heads, f16 cache, decode: past 7 (i32), seq 1, max_ctx 12.",
+  "attributes": {
+    "mask": "causal"
+  },
+  "inputs": [
+    {
+      "name": "q",
+      "dtype": "f16",
+      "shape": [
+        1,
+        8,
+        1,
+        16
+      ]
+    },
+    {
+      "name": "k",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        1,
+        16
+      ]
+    },
+    {
+      "name": "v",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        1,
+        16
+      ]
+    },
+    {
+      "name": "k_cache",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        12,
+        16
+      ]
+    },
+    {
+      "name": "v_cache",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        12,
+        16
+      ]
+    },
+    {
+      "name": "past",
+      "dtype": "i32",
+      "shape": [
+        1
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "out",
+      "dtype": "f16",
+      "shape": [
+        1,
+        8,
+        1,
+        16
+      ]
+    },
+    {
+      "name": "new_k_cache",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        12,
+        16
+      ]
+    },
+    {
+      "name": "new_v_cache",
+      "dtype": "f16",
+      "shape": [
+        1,
+        2,
+        12,
+        16
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 1e-05,
+    "rtol": 0.01,
+    "scale": "scale_out"
+  },
+  "output_tolerances": {
+    "new_k_cache": {
+      "exact": true,
+      "atol": 0.0,
+      "rtol": 0.0
+    },
+    "new_v_cache": {
+      "exact": true,
+      "atol": 0.0,
+      "rtol": 0.0
+    }
+  },
+  "reference": "attention_reference(q, k, v, mask, window, scale, softcap, past, k_cache, v_cache) (graph-ir.md \u00a73.4.2)",
+  "notes": "Expected out is graph-ir.md \u00a73.4.2's attention_reference in f64 on the inputs, rounded once to q's dtype; sum-relative tolerance with scale_out = M = sum_j p_j |V_j| (the reference's probabilities, the values as attended, after rounding to the cache dtype). PyTorch's f32 computation meets it (checked by the generator). With the cache: the inputs' cache positions [past, max_ctx) hold NaN, so a node that reads a position before writing it, or reads beyond past + seq, gets NaN; new_k_cache and new_v_cache are the k_cache and v_cache output ports (in port order; renamed because tensor names are unique per file), compared exactly: the new tokens rounded once to the cache dtype at [past, past + seq), every other position unchanged (NaN included).",
+  "seed": 6016,
+  "generator": "tools/reference/gen_ops.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4"
+  }
+}

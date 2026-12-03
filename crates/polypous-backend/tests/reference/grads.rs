@@ -84,7 +84,7 @@ pub fn load_grad_cases(op: &str) -> Vec<GradCase> {
 }
 
 fn load_grad_case(op: &str, sidecar: &Path) -> GradCase {
-    let (json, file) = read_sidecar(op, sidecar, 2);
+    let (json, file) = read_sidecar(op, sidecar, &[2]);
     let case = case_from(op, sidecar, &json, &file);
     let optional = |key: &str| {
         if json.get(key).is_some() {

@@ -193,6 +193,167 @@ class SidecarValidationTest(unittest.TestCase):
         self.assertEqual(check_fixtures.check(self.root), ["ops/core.add/same_shape_f32.safetensors: no JSON sidecar"])
 
 
+OPS = os.path.join(REPO, "fixtures", "small", "ops")
+ATTENTION_SAMPLE = os.path.join(OPS, "transformer.attention", "cache_decode_f32")
+ROPE_SAMPLE = os.path.join(OPS, "transformer.rope", "freq_factors_partial_interleaved_f32")
+
+
+def write_safetensors(path: str, tensors: dict[str, tuple[str, list[int]]]) -> None:
+    """A safetensors file of zeros with the given (dtype, shape) per tensor."""
+    width = {"F32": 4, "F16": 2, "BF16": 2, "I64": 8, "I32": 4, "BOOL": 1}
+    header, size = {}, 0
+    for name, (dtype, shape) in tensors.items():
+        n = width[dtype]
+        for d in shape:
+            n *= d
+        header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [size, size + n]}
+        size += n
+    raw = json.dumps(header).encode()
+    write(path, struct.pack("<Q", len(raw)) + raw + bytes(size))
+
+
+@unittest.skipUnless(os.path.exists(ATTENTION_SAMPLE + ".json"), "committed schema 3 fixtures not present")
+class Schema3ValidationTest(unittest.TestCase):
+    """Op sidecar schema version 3 (testing-strategy.md §3.11): copies committed transformer cases
+    (attention with the cache: `output_tolerances` and `scale_out`; rope with the `freq_factors`
+    param) and breaks them."""
+
+    def setUp(self) -> None:
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        for sample in (ATTENTION_SAMPLE, ROPE_SAMPLE):
+            op = os.path.basename(os.path.dirname(sample))
+            os.makedirs(os.path.join(self.root, "ops", op), exist_ok=True)
+            for ext in (".json", ".safetensors"):
+                shutil.copy(sample + ext, os.path.join(self.root, "ops", op, os.path.basename(sample) + ext))
+        self.json = os.path.join(self.root, "ops", "transformer.attention", "cache_decode_f32.json")
+        self.st = os.path.splitext(self.json)[0] + ".safetensors"
+
+    def edit_sidecar(self, change, path: str | None = None) -> None:
+        path = path or self.json
+        with open(path, encoding="utf-8") as f:
+            sidecar = json.load(f)
+        change(sidecar)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(fixturelib.canonical_json(sidecar))
+
+    def assert_problem(self, text: str) -> None:
+        problems = check_fixtures.check(self.root)
+        self.assertTrue(any(text in p for p in problems), problems)
+
+    def test_copy_is_clean(self) -> None:
+        self.assertEqual(check_fixtures.check(self.root), [])
+
+    def test_samples_use_the_schema(self) -> None:
+        with open(self.json, encoding="utf-8") as f:
+            sidecar = json.load(f)
+        self.assertEqual(sidecar["schema_version"], 3)
+        self.assertEqual(sidecar["tolerance"]["scale"], "scale_out")
+        self.assertEqual(list(sidecar["output_tolerances"]), ["new_k_cache", "new_v_cache"])
+
+    def test_output_tolerances_is_required(self) -> None:
+        self.edit_sidecar(lambda s: s.pop("output_tolerances"))
+        self.assert_problem("differ from the schema")
+
+    def test_output_tolerances_after_tolerance(self) -> None:
+        def change(sidecar: dict) -> None:
+            tols = sidecar.pop("output_tolerances")
+            items = list(sidecar.items())
+            sidecar.clear()
+            for key, value in items:
+                if key == "tolerance":
+                    sidecar["output_tolerances"] = tols
+                sidecar[key] = value
+
+        self.edit_sidecar(change)
+        self.assert_problem("differ from the schema")
+
+    def test_schema_1_has_no_output_tolerances(self) -> None:
+        self.edit_sidecar(lambda s: s.update(schema_version=1))
+        self.assert_problem("differ from the schema")
+
+    def test_schema_1_has_no_scale(self) -> None:
+        def change(sidecar: dict) -> None:
+            sidecar["schema_version"] = 1
+            del sidecar["output_tolerances"]
+
+        self.edit_sidecar(change)
+        self.assert_problem("bad tolerance")
+
+    def test_unknown_schema_version(self) -> None:
+        self.edit_sidecar(lambda s: s.update(schema_version=4))
+        self.assert_problem("differ from the schema")
+
+    def test_output_tolerances_must_name_outputs(self) -> None:
+        self.edit_sidecar(lambda s: s["output_tolerances"].update(k_cache={"exact": True, "atol": 0.0, "rtol": 0.0}))
+        self.assert_problem("output_tolerances names 'k_cache', which is not an output")
+
+    def test_output_tolerances_must_differ(self) -> None:
+        self.edit_sidecar(lambda s: s["output_tolerances"].update(out=dict(s["tolerance"])))
+        self.assert_problem("output_tolerances['out'] repeats `tolerance`")
+
+    def test_output_tolerances_must_be_an_object(self) -> None:
+        self.edit_sidecar(lambda s: s.update(output_tolerances=[]))
+        self.assert_problem("output_tolerances must be an object")
+
+    def test_exact_tolerance_has_no_scale(self) -> None:
+        self.edit_sidecar(lambda s: s["output_tolerances"]["new_k_cache"].update(scale="scale_new_k_cache"))
+        self.assert_problem("bad tolerance")
+
+    def test_scale_must_be_a_name(self) -> None:
+        self.edit_sidecar(lambda s: s["tolerance"].update(scale=1.0))
+        self.assert_problem("bad tolerance")
+
+    def test_scale_name_follows_the_output(self) -> None:
+        self.edit_sidecar(lambda s: s["tolerance"].update(scale="scale_q"))
+        self.assert_problem("the scale of output 'out' is 'scale_q', not 'scale_out'")
+
+    def test_scale_not_referenced_is_undeclared(self) -> None:
+        self.edit_sidecar(lambda s: s["tolerance"].pop("scale"))
+        self.assert_problem("undeclared tensors ['scale_out']")
+
+    def test_scale_missing_from_the_file(self) -> None:
+        def change(sidecar: dict) -> None:
+            sidecar["output_tolerances"]["new_v_cache"] = {"exact": False, "atol": 1e-5, "rtol": 0.0, "scale": "scale_new_v_cache"}
+
+        self.edit_sidecar(change)
+        self.assert_problem("scale tensor 'scale_new_v_cache' is missing from the safetensors file")
+
+    def test_scale_must_not_be_a_declared_tensor(self) -> None:
+        self.edit_sidecar(lambda s: s["inputs"].append({"name": "scale_out", "dtype": "f32", "shape": [1, 8, 1, 16]}))
+        self.assert_problem("scale tensor 'scale_out' is also an input, param or output")
+
+    def scale_file(self, dtype: str, shape: list[int]) -> None:
+        """Replaces the case's tensors by zeros of the sidecar's dtypes and shapes, with scale_out as given."""
+        with open(self.json, encoding="utf-8") as f:
+            sidecar = json.load(f)
+        dtypes = {"f32": "F32", "f16": "F16", "bf16": "BF16", "i64": "I64", "i32": "I32"}
+        tensors = {e["name"]: (dtypes[e["dtype"]], e["shape"]) for role in ("inputs", "outputs") for e in sidecar[role]}
+        tensors["scale_out"] = (dtype, shape)
+        write_safetensors(self.st, tensors)
+
+    def test_rebuilt_file_is_clean(self) -> None:
+        self.scale_file("F32", [1, 8, 1, 16])
+        self.assertEqual(check_fixtures.check(self.root), [])
+
+    def test_scale_must_be_f32(self) -> None:
+        self.scale_file("F16", [1, 8, 1, 16])
+        self.assert_problem("scale tensor 'scale_out' is F16 [1, 8, 1, 16], expected F32 [1, 8, 1, 16]")
+
+    def test_scale_must_have_the_output_shape(self) -> None:
+        self.scale_file("F32", [1, 8, 16])
+        self.assert_problem("scale tensor 'scale_out' is F32 [1, 8, 16], expected F32 [1, 8, 1, 16]")
+
+    def test_params_key_with_schema_3(self) -> None:
+        rope = os.path.join(self.root, "ops", "transformer.rope", "freq_factors_partial_interleaved_f32.json")
+
+        def change(sidecar: dict) -> None:
+            sidecar["params"][0]["shape"] = [5]
+
+        self.edit_sidecar(change, rope)
+        self.assert_problem("params tensor 'freq_factors' is f32 [5]")
+
+
 @unittest.skipUnless(os.path.isdir(MODEL_SAMPLE), "committed model fixtures not present")
 class ModelValidationTest(unittest.TestCase):
     """Copies the committed CNN model (graph, weights, one case) and breaks it in different ways."""

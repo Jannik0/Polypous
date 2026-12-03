@@ -379,6 +379,16 @@ fn catalog_matches_fixtures() {
     let mut sidecars: Vec<PathBuf> = Vec::new();
     for op_dir in std::fs::read_dir(&dir).unwrap() {
         let op_dir = op_dir.unwrap().path();
+        // The `transformer` opset (graph-ir.md §3.4) enters the catalog with its implementation
+        // task, #145, which removes this skip; its fixtures (testing-strategy.md §3.11) are
+        // committed first.
+        if op_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("transformer."))
+        {
+            continue;
+        }
         for f in std::fs::read_dir(&op_dir).unwrap() {
             let f = f.unwrap().path();
             if f.extension().is_some_and(|e| e == "json") {
