@@ -213,7 +213,7 @@ written by the generator only):
 | `description` | string | What the case covers |
 | `attributes` | object | The op's attributes (for example `{"dtype": "f16"}` for `core.cast`, `{"shape": [4, 6]}` for `core.reshape`). Names follow the op catalog; the generator is the only place that writes them |
 | `inputs` | array | The op's inputs **in order**: `{"name", "dtype", "shape"}` with dtype `f32`/`f16`/`bf16`/`i64`/`i32`/`bool` |
-| `params` | array | Only for ops with params ([graph-ir.md §2.4](specs/graph-ir.md#24-parameters), the op catalog), and then always (possibly empty): the params that are present, **in catalog order**, same form as `inputs`. Each holds the param in the compute dtype the case tests. An absent optional param is left out, and the case name says so (`no_bias_f32`). Ops without params have no `params` key |
+| `params` | array | Only for ops with params ([graph-ir.md §2.4](specs/graph-ir.md#24-parameters), the op catalog), and then always (possibly empty): the params that are present, **in catalog order**, same form as `inputs`. Each holds the param in the compute dtype the case tests, except a param that the op reads as `f32` values, which is stored as `F32` whatever the compute dtype (today only `transformer.rope`'s `freq_factors`, graph-ir.md §3.4.1). An absent optional param is left out, and the case name says so (`no_bias_f32`). Ops without params have no `params` key |
 | `outputs` | array | Expected outputs in order, same form. Tensor names are unique across inputs, params and outputs |
 | `tolerance` | object | `{"exact", "atol", "rtol"}`, see below |
 | `reference` | string | The reference expression, for example `torch.add(a, b)` |
