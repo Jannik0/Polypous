@@ -1315,7 +1315,8 @@ sequence index `t`, with `p = positions[b or 0, t]`, `c_i = c_{p,i}`, `s_i = s_{
 | `neox` | `a = x[i]`, `b = x[i + R/2]` | `out[i] = a·c_i − b·s_i`, `out[i + R/2] = b·c_i + a·s_i` |
 | `interleaved` | `a = x[2i]`, `b = x[2i + 1]` | `out[2i] = a·c_i − b·s_i`, `out[2i + 1] = b·c_i + a·s_i` |
 
-`out[j] = x[j]` for `j ≥ R` (copied exactly). The result is rounded once to `x`'s dtype. The two
+`out[j] = x[j]` for `j ≥ R`, bit-exact: those features are copied, never rounded or recomputed
+(a NaN stays a NaN). The rotated features are rounded once to `x`'s dtype. The two
 products and the sum are separate `f32` operations, but a device may contract them into an FMA
 (ADR-0015, M3-1, M3-2); the tolerance covers it. NaN and infinities in `x` follow IEEE 754 through
 the formulas (an infinity times `s_i = 0` is NaN, as in transformers).
