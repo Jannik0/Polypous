@@ -768,7 +768,8 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   attributes (transformers' Llama 3.1/3.2 checkpoints, whose `config.json` has `rope_scaling` or
   `rope_parameters` with `rope_type: "llama3"`, `factor`, `low_freq_factor`, `high_freq_factor`,
   `original_max_position_embeddings`), and plain (Llama 2 and 3, Mistral). Both sources then give
-  the same frequencies up to the `f32` rounding of the file's factors (about `1.2e-7` relative).
+  the same frequencies up to the `f32` rounding of the file's factors (about `1.9e-7` relative for
+  Llama 3.1-8B, graph-ir.md §3.4.1).
 - **Tied output projections** (Llama 3.2, Gemma 2, Qwen2-0.5B): one param used by `nn.embedding`
   and `nn.linear`, chosen with a templated param name (`head` in §2); it stays quantized for both
   uses (graph-ir.md §2.2).

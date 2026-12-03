@@ -247,12 +247,16 @@ file (§2):
 - the map holds exactly the graph's declared params, unused ones included: a missing or extra name
   is `InvalidInput` naming it;
 - each tensor has the compute dtype and exactly the declared shape, and lives on the plan's device;
-  otherwise `InvalidInput` naming the param, the expected and the given dtype, shape or device.
+  otherwise `InvalidInput` naming the param, the expected and the given dtype, shape or device. The
+  one exception (M3) is a param used as `freq_factors` of `transformer.rope`: it must be `f32`
+  whatever the compute dtype (with compute dtype `f32` the rule is the same), because the op reads
+  it as `f32` values and an `f16` or `bf16` copy would already have rounded them (graph-ir.md
+  §3.4.1); any other dtype is `InvalidInput` naming the param, `f32` and the given dtype.
 
 Nothing is cast, copied or moved, and the tensor values aren't inspected. The checks use only
 metadata, so they allocate nothing. The one exception (M3) is a given `freq_factors` param of
-`transformer.rope`: it is read to the host once, widened to `f32`, and checked as in §2 step 7
-(`InvalidInput` naming the param) before the first node runs.
+`transformer.rope`: its `f32` values are read to the host once, unchanged, and checked as in §2
+step 7 (`InvalidInput` naming the param) before the first node runs.
 
 **Tracked tensors and inference-only ops (M3).** If any given param, input or state tensor carries
 autodiff tracking and the graph contains an inference-only op (graph-ir.md §3.1.11), the call
