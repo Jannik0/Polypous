@@ -7,6 +7,20 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Quantized tensors and the CPU reference kernels in `polypous-quant` (#142, quantization.md §2–§6,
+  ADR-0015). `QTensor` holds a weight of a native format (`QuantFormat`: `Q8_0`, `Q4_K`, `Q5_K`,
+  `Q6_K`) with its GGUF blocks unchanged, in host memory (`HostBlocks::Owned`, or `Shared`: a
+  range of a buffer such as a memory-mapped file, without copying) or on a device
+  (`QTensor::upload`: row chunks of `i32` words, each strictly below the device's largest buffer,
+  in CubeCL's persistent pool on GPUs). Every invariant of §3 is checked when a tensor is built.
+  `dequantize_host` dequantizes every `BlockType` (the four native and the 19 fallback types
+  gguf-py 0.19.0 dequantizes) bit-exactly with gguf-py, including MXFP4's subnormal scales;
+  `dequantize`, `qmatvec`, `qmatmul` and `qget_rows` run the scalar CPU kernels on host storage
+  and in place on `cpu` device storage (`f32` accumulation, one rounding to `f16`/`bf16`). Errors
+  are `polypous_quant::Error` with a `QuantErrorKind`. GPU kernels (#144) and SIMD and threads
+  (#143) are not there yet: an op on a weight stored on a GPU fails with a `Backend` error.
+  `polypous-backend` gains the kernel-access helper of ADR-0015 (a hidden module, not part of the
+  documented API), and the off-by-default `spike` features of both crates are gone.
 - GGUF reader `polypous_formats::gguf` (#141, formats.md §2): `GgufFile::open` (memory-mapped,
   with the copy fallback of the safetensors reader) and `from_bytes` read versions 2 and 3 and
   check every rule of formats.md §2.4 in the order of the file before exposing anything, with

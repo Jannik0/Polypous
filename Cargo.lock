@@ -4570,8 +4570,9 @@ dependencies = [
 name = "polypous-quant"
 version = "0.0.0"
 dependencies = [
- "cubecl",
  "polypous-backend",
+ "polypous-formats",
+ "serde_json",
 ]
 
 [[package]]
