@@ -1,0 +1,123 @@
+//! Tests of the kernel-access helper (ADR-0015 decision 2). The CPU tests run everywhere; the
+//! CubeCL tests are `#[ignore = "gpu"]` and run on every GPU device of the compiled-in backends
+//! (software rasterizers only with `POLYPOUS_TEST_SOFTWARE_VULKAN=1`).
+
+use super::*;
+use crate::tensor::TensorData;
+
+fn word_bytes(count: usize) -> Vec<u8> {
+    (0..count * 4)
+        .map(|i| (i.wrapping_mul(37) ^ 0xa5) as u8)
+        .collect()
+}
+
+#[test]
+fn flex_bytes_are_the_uploaded_words_in_place() {
+    let bytes = word_bytes(9);
+    let tensor = upload_words(bytes.clone(), DeviceId::Cpu).unwrap();
+    assert_eq!(tensor.dtype(), DType::I32);
+    assert_eq!(tensor.shape(), vec![9]);
+    let (seen, first, second) =
+        with_flex_bytes(&tensor, |view| (view.to_vec(), view.as_ptr(), view.len())).unwrap();
+    assert_eq!(seen, bytes);
+    // Zero-copy: a second view sees the same memory.
+    let again = with_flex_bytes(&tensor, |view| (view.as_ptr(), view.len())).unwrap();
+    assert_eq!((first, second), again);
+    // And the words read back through the normal path are the same bytes.
+    assert_eq!(tensor.to_data().unwrap().bytes, bytes);
+}
+
+#[test]
+fn flex_bytes_of_from_data_tensors() {
+    let data = TensorData::new(DType::F32, vec![2, 2], word_bytes(4)).unwrap();
+    let tensor = DynTensor::from_data(&data, DeviceId::Cpu).unwrap();
+    let view = with_flex_bytes(&tensor, <[u8]>::to_vec).unwrap();
+    assert_eq!(view, data.bytes);
+}
+
+#[test]
+fn flex_bytes_refuse_tracked_tensors() {
+    let data = TensorData::new(DType::F32, vec![4], word_bytes(4)).unwrap();
+    let tracked = DynTensor::from_data(&data, DeviceId::Cpu)
+        .unwrap()
+        .require_grad()
+        .unwrap();
+    assert!(matches!(
+        with_flex_bytes(&tracked, |_| ()),
+        Err(TensorError::Backend { .. })
+    ));
+}
+
+#[test]
+fn flex_bytes_refuse_non_contiguous_tensors() {
+    let data = TensorData::new(DType::I32, vec![2, 3], word_bytes(6)).unwrap();
+    let tensor = DynTensor::from_data(&data, DeviceId::Cpu).unwrap();
+    let transposed = tensor.transpose(0, 1).unwrap();
+    assert!(matches!(
+        with_flex_bytes(&transposed, |_| ()),
+        Err(TensorError::Backend { .. })
+    ));
+}
+
+#[test]
+fn upload_words_checks_the_length() {
+    for len in [0, 1, 3, 5] {
+        assert!(matches!(
+            upload_words(vec![0; len], DeviceId::Cpu),
+            Err(TensorError::InvalidData { .. })
+        ));
+    }
+}
+
+#[test]
+fn cpu_has_no_buffer_limit() {
+    assert_eq!(max_buffer_bytes(DeviceId::Cpu).unwrap(), usize::MAX);
+}
+
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+fn gpu_devices() -> Vec<DeviceId> {
+    let options = crate::device::EnumerateOptions {
+        software_rasterizers: std::env::var("POLYPOUS_TEST_SOFTWARE_VULKAN")
+            .is_ok_and(|v| v == "1"),
+    };
+    let listed: Vec<DeviceId> = crate::device::list_devices()
+        .into_iter()
+        .filter(|&id| id != DeviceId::Cpu)
+        .collect();
+    assert!(!listed.is_empty(), "no GPU device found");
+    let (skipped, devices): (Vec<_>, Vec<_>) =
+        listed.into_iter().partition(|&id| options.skips(id));
+    for id in skipped {
+        eprintln!("skipped {id}: software rasterizer (POLYPOUS_TEST_SOFTWARE_VULKAN=1 tests it)");
+    }
+    devices
+}
+
+/// `upload_words` (persistent pool), `cube_parts` and `from_cube_handle` on every GPU: the words
+/// survive the round trip, the parts describe a contiguous buffer, and a tensor rebuilt from the
+/// handle reads back the same bytes.
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+#[test]
+#[ignore = "gpu"]
+fn cube_round_trip() {
+    for device in gpu_devices() {
+        let limit = max_buffer_bytes(device).unwrap();
+        assert!(limit > 4096, "{device}: largest buffer {limit}");
+        let bytes = word_bytes(33);
+        let tensor = upload_words(bytes.clone(), device).unwrap();
+        assert_eq!(tensor.device(), device);
+        assert_eq!(tensor.to_data().unwrap().bytes, bytes, "{device}");
+
+        let parts = cube_parts(&tensor).unwrap();
+        assert_eq!(parts.shape, vec![33]);
+        assert!(parts.is_contiguous());
+        let rebuilt = from_cube_handle(parts.handle, &[3, 11], DType::I32, device).unwrap();
+        assert_eq!(rebuilt.shape(), vec![3, 11]);
+        assert_eq!(rebuilt.to_data().unwrap().bytes, bytes, "{device}");
+
+        // A CubeCL tensor has no flex view, and a flex tensor no CubeCL parts.
+        assert!(with_flex_bytes(&tensor, |_| ()).is_err());
+        let on_cpu = upload_words(bytes.clone(), DeviceId::Cpu).unwrap();
+        assert!(cube_parts(&on_cpu).is_err());
+    }
+}

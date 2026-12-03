@@ -10,20 +10,23 @@ publish.workspace = true
 
 [features]
 # Backend features, forwarded to `polypous-backend` (ADR-0003), so that `polypous-quant`'s own
-# tests can run on a GPU: `cargo test -p polypous-quant --features spike,vulkan`.
+# tests can run on a GPU: `cargo test -p polypous-quant --features vulkan`.
 cuda = ["polypous-backend/cuda"]
 vulkan = ["polypous-backend/vulkan"]
 metal = ["polypous-backend/metal"]
-# SPIKE ONLY (#129, ADR-0015, accepted): the device-storage prototype, the Q8_0 CubeCL kernels and
-# the measurements (src/spike). Off by default; no normal build enables it.
-spike = ["polypous-backend/spike", "dep:cubecl"]
 
 [dependencies]
 polypous-backend.workspace = true
-# The exact CubeCL pin (ADR-0007), the same CubeCL Burn and `polypous-backend` use; already in the
-# tree. Only the kernel language is used here: the runtimes come from `polypous-backend`'s
-# features. Spike only for now.
-cubecl = { workspace = true, optional = true, features = ["std"] }
+
+# The fixture tests read the quant fixtures (safetensors + JSON sidecar, testing-strategy.md §3.12)
+# with the project's own safetensors reader, and the memory-mapped storage test opens a GGUF file
+# with its GGUF reader (one `unsafe` mmap, in `polypous-formats`). Workspace crate, no new external
+# crates; a dev-dependency only, so `polypous-quant` itself still doesn't depend on it
+# (quantization.md §3). `serde_json` parses the sidecars: MIT OR Apache-2.0, already in the lock
+# file (`polypous-backend` depends on it).
+[dev-dependencies]
+polypous-formats.workspace = true
+serde_json = "1.0.154"
 
 [lints]
 workspace = true

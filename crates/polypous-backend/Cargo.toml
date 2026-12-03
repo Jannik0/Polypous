@@ -27,11 +27,6 @@ metal = ["burn/metal", "dep:cubecl", "cubecl/metal"]
 # dev-dependencies (polypous-cli's tests), never in a release build. See placement.md §1,
 # "Testing the prober".
 test-fault-injection = []
-# SPIKE ONLY (#129, ADR-0015, accepted): crate-visible helpers that let `polypous-quant` launch its
-# own CubeCL kernels on `DynTensor` buffers (src/quant_spike.rs) and the attention experiments of
-# question 6. Off by default; no normal build enables it. Adds the optional `cubecl` dependency,
-# which is already in the tree through Burn.
-spike = ["dep:cubecl"]
 
 [dependencies]
 # `autodiff`: Burn's autodiff (`burn-dispatch/autodiff`), always on (ADR-0014, #75): training and

@@ -7,12 +7,12 @@
 //! `docs/architecture.md` §2.
 
 pub mod device;
+// The kernel-access helper of ADR-0015 (decision 2), for `polypous-quant` only: not part of the
+// documented API.
+#[doc(hidden)]
+pub mod kernel_access;
 pub mod ops;
 pub mod probe;
-// Spike of #129 (ADR-0015, accepted): off by default, not part of the API.
-#[cfg(feature = "spike")]
-#[doc(hidden)]
-pub mod quant_spike;
 pub mod tensor;
 
 pub use ops::Scalar;
