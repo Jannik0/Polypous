@@ -1058,7 +1058,7 @@ provably equal to that literal. Optional params are marked `?`.
   indices: §3.1.8. `padding_idx`, `max_norm` and sparse gradients are not supported.
 - **Quantized `weight` (M3, §2.2).** `linear` with a quantized `weight` computes
   `x · dequant(weight)ᵀ + bias`, where `dequant` is the format's exact `f32` dequantization
-  ([quantization.md §2](quantization.md#2-block-layouts-reference)), accumulating in `f32` and
+  ([quantization.md §2](quantization.md#2-block-layouts)), accumulating in `f32` and
   rounding once to `C`; `bias` is never quantized. The runtime picks `qmatvec` or `qmatmul` by the
   number of rows of `x` (the product of all its dims but the last), which changes no result beyond
   quantization.md §6's tolerance. `embedding` with a quantized `weight` gives the rows
