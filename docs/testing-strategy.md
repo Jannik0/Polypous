@@ -27,7 +27,7 @@ numerical result is checked against an established reference implementation.
 | f16/bf16 compute | `rtol = 1e-2` |
 | `transformer.rope` (§3.11) | f32: the elementwise class (`atol = 1e-5`, `rtol = 1e-4`); f16/bf16: sum-relative, `rtol = 1e-2`, `atol = 1e-5` |
 | `transformer.attention` (§3.11): `out` | sum-relative: f32 `rtol = 1e-3`, f16/bf16 `rtol = 1e-2`; `atol = 1e-5` for all (compute is f32) |
-| `transformer.attention`: the `k_cache`/`v_cache` ports | exact |
+| `transformer.attention`: the `k_cache`/`v_cache` ports (fixture outputs `new_k_cache`, `new_v_cache`, §3.11) | exact |
 | `qmatvec`/`qmatmul` ([quantization.md §6](specs/quantization.md#6-correctness)) | sum-relative: f32 `rtol = 1e-3`, `atol = 1e-5`; f16 paths `rtol = 1e-2`, `atol = 1e-3` |
 | f32 `core.matmul`/`nn.linear` at model scale (new cases with `k ≥ 1024`, §3.11) | sum-relative: `rtol = 1e-3`, `atol = 1e-5` |
 | Gradients, f32 (op fixtures, loss gradients; §3.6, §3.7) | `atol = 1e-5`, `rtol = 1e-3` |
@@ -579,7 +579,7 @@ Inference only (no gradient cases, D8).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `output_tolerances` | object | Output name → tolerance object for outputs whose tolerance differs from `tolerance` (`k_cache`, `v_cache`: `{"exact": true, "atol": 0, "rtol": 0}`). May be empty |
+| `output_tolerances` | object | Output name → tolerance object for outputs whose tolerance differs from `tolerance` (`new_k_cache`, `new_v_cache`: `{"exact": true, "atol": 0, "rtol": 0}`). May be empty |
 
 A tolerance object (in `tolerance` or `output_tolerances`) may have a fourth key `scale`, the name of
 an f32 tensor in the case's safetensors file with the output's shape: the per-element `M` of §2's
@@ -590,10 +590,21 @@ are stored as `I64` or `I32` like other index inputs; the cache inputs in their 
 versions 1 and 2 are unchanged; `check_fixtures.py` validates version 3 the same way, plus `scale`
 names, shapes and dtypes, and `output_tolerances` keys naming outputs.
 
+**Output names.** A `transformer.rope` case has the output `out`. A `transformer.attention` case has
+`out`, and with the cache also `new_k_cache` and `new_v_cache`, the op's ports `k_cache` and
+`v_cache` in port order. The cache outputs don't use the port names because the cache inputs already
+do, and §3.2 requires tensor names to be unique across inputs, params and outputs; `new_` follows
+§3.6's `new_running_mean`. No op input or param name starts with `new_` or `scale_`, so names stay
+unique.
+
 **`transformer.rope` cases** (f32 unless named; f16 and bf16 versions of the basic cases):
 - `neox` and `interleaved`, `head_dim` 2, 8 and 64, `theta` 10000 and 500000;
-- `rotary_dim < head_dim` (Phi-3's partial rotary), both styles: the passed-through features are
-  compared exactly (checked by the generator: they equal the input bits);
+- `rotary_dim < head_dim` (Phi-3's partial rotary), both styles. The features that pass through
+  (graph-ir.md §3.4.1: bit-exact) are compared exactly: the harness reads the case's `rotary_dim`
+  attribute, compares `out[..., j]` for every `j ≥ rotary_dim` of the last dim with §3.2's exact
+  rule (any NaN matching any NaN), and compares the features `j < rotary_dim` with the case's
+  `tolerance`. Without the attribute (`rotary_dim = head_dim`) no feature passes through. The
+  generator asserts that the expected pass-through features equal the input bits;
 - `positions` `[1, seq]` (broadcast over the batch) and `[batch, seq]` with different rows,
   non-consecutive and repeated positions, position 0;
 - **large positions**: 4,095, 8,191, 131,071 and `2^31 − 1`. The generator also computes the
@@ -620,7 +631,8 @@ names, shapes and dtypes, and `output_tolerances` keys naming outputs.
   `sliding` with `window` 1, 3 and ≥ `seq` (equal to `causal`);
 - with the cache: `past = 0` (prefill), `past > 0` with `seq = 1` (decode) and `seq > 1` (chunked
   prefill), `past + seq = max_ctx` (the last fitting position), cache positions beyond `past + seq`
-  filled with NaN (they must not matter: graph-ir.md §3.4.2), the cache ports compared exactly;
+  filled with NaN (they must not matter: graph-ir.md §3.4.2), `new_k_cache` and `new_v_cache`
+  compared exactly;
 - **sliding windows at the edge**: `past` and `window` chosen so that the first allowed key of some
   row is exactly `t_i − window + 1`, with the key just before it holding a large value (a window one
   too wide changes the result beyond the tolerance; the generator asserts it), both inside one call

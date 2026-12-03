@@ -1058,7 +1058,7 @@ provably equal to that literal. Optional params are marked `?`.
   indices: §3.1.8. `padding_idx`, `max_norm` and sparse gradients are not supported.
 - **Quantized `weight` (M3, §2.2).** `linear` with a quantized `weight` computes
   `x · dequant(weight)ᵀ + bias`, where `dequant` is the format's exact `f32` dequantization
-  ([quantization.md §2](quantization.md#2-block-layouts-reference)), accumulating in `f32` and
+  ([quantization.md §2](quantization.md#2-block-layouts)), accumulating in `f32` and
   rounding once to `C`; `bias` is never quantized. The runtime picks `qmatvec` or `qmatmul` by the
   number of rows of `x` (the product of all its dims but the last), which changes no result beyond
   quantization.md §6's tolerance. `embedding` with a quantized `weight` gives the rows
@@ -1317,7 +1317,8 @@ sequence index `t`, with `p = positions[b or 0, t]`, `c_i = c_{p,i}`, `s_i = s_{
 | `neox` | `a = x[i]`, `b = x[i + R/2]` | `out[i] = a·c_i − b·s_i`, `out[i + R/2] = b·c_i + a·s_i` |
 | `interleaved` | `a = x[2i]`, `b = x[2i + 1]` | `out[2i] = a·c_i − b·s_i`, `out[2i + 1] = b·c_i + a·s_i` |
 
-`out[j] = x[j]` for `j ≥ R` (copied exactly). The result is rounded once to `x`'s dtype. The two
+`out[j] = x[j]` for `j ≥ R`, bit-exact: those features are copied, never rounded or recomputed
+(a NaN stays a NaN). The rotated features are rounded once to `x`'s dtype. The two
 products and the sum are separate `f32` operations, but a device may contract them into an FMA
 (ADR-0015, M3-1, M3-2); the tolerance covers it. NaN and infinities in `x` follow IEEE 754 through
 the formulas (an infinity times `s_i = 0` is NaN, as in transformers).
