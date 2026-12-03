@@ -585,17 +585,17 @@ A tolerance object (in `tolerance` or `output_tolerances`) may have a fourth key
 an f32 tensor in the case's safetensors file with the output's shape: the per-element `M` of §2's
 sum-relative class. With `scale`, an element passes when `|actual − expected| ≤ rtol · |expected| +
 atol · M`; without it, §3.2's rule. `scale` tensors are named `scale_<output>` and are neither inputs
-nor outputs. The NaN and infinity rules of §3.2 are unchanged.
+nor outputs. The NaN and infinity rules of §3.2 are unchanged. Integer inputs (`positions`, `past`)
+are stored as `I64` or `I32` like other index inputs; the cache inputs in their own dtype. Schema
+versions 1 and 2 are unchanged; `check_fixtures.py` validates version 3 the same way, plus `scale`
+names, shapes and dtypes, and `output_tolerances` keys naming outputs.
 
 **Output names.** A `transformer.rope` case has the output `out`. A `transformer.attention` case has
 `out`, and with the cache also `new_k_cache` and `new_v_cache`, the op's ports `k_cache` and
 `v_cache` in port order. The cache outputs don't use the port names because the cache inputs already
 do, and §3.2 requires tensor names to be unique across inputs, params and outputs; `new_` follows
 §3.6's `new_running_mean`. No op input or param name starts with `new_` or `scale_`, so names stay
-unique. Integer inputs (`positions`, `past`)
-are stored as `I64` or `I32` like other index inputs; the cache inputs in their own dtype. Schema
-versions 1 and 2 are unchanged; `check_fixtures.py` validates version 3 the same way, plus `scale`
-names, shapes and dtypes, and `output_tolerances` keys naming outputs.
+unique.
 
 **`transformer.rope` cases** (f32 unless named; f16 and bf16 versions of the basic cases):
 - `neox` and `interleaved`, `head_dim` 2, 8 and 64, `theta` 10000 and 500000;
