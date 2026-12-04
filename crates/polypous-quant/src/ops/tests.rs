@@ -339,8 +339,9 @@ fn gpu_devices() -> Vec<DeviceId> {
 }
 
 /// On every GPU: uploads in chunks keep the bytes; inputs on another device are
-/// `DeviceMismatch`; an output not strictly below the largest buffer is `OutputTooLarge`; and,
-/// until the GPU kernels (#144) exist, the ops on GPU storage fail with `Backend` after the checks.
+/// `DeviceMismatch`; and an output not strictly below the largest buffer is `OutputTooLarge`
+/// (checked before anything is allocated). The GPU kernels themselves are `crate::gpu::tests`
+/// and the fixtures.
 #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
 #[test]
 #[ignore = "gpu"]
@@ -371,8 +372,9 @@ fn gpu_storage_and_checks() {
             kind(qmatvec(&x_gpu, &w, None)),
             QuantErrorKind::DeviceMismatch
         );
-        assert_eq!(kind(qmatmul(&x_gpu, &up, None)), QuantErrorKind::Backend);
-        assert_eq!(kind(dequantize(&up)), QuantErrorKind::Backend);
+        // The kernels run on GPU storage (#144): the outputs are on the weight's device.
+        assert_eq!(qmatmul(&x_gpu, &up, None).unwrap().device(), device);
+        assert_eq!(dequantize(&up).unwrap().device(), device);
         let limit = kernel_access::max_buffer_bytes(device).unwrap();
         assert_eq!(
             kind(check_output(device, limit / 4, DType::F32)),

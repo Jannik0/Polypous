@@ -65,6 +65,13 @@ pub fn cube_parts(tensor: &DynTensor) -> Result<CubeParts> {
     let primitive = primitive.map_err(|err| TensorError::Backend {
         message: format!("not a CubeCL tensor: {err:?}"),
     })?;
+    // A storage-tiled buffer (laid out for one of cubek's matmuls) orders tiles, not rows: its
+    // strides say nothing about where an element is. `flat_cube_parts` lays it out as rows.
+    if primitive.meta.is_tiled() {
+        return Err(TensorError::Backend {
+            message: "the CubeCL tensor is storage-tiled".to_string(),
+        });
+    }
     Ok(CubeParts {
         client: primitive.client.clone(),
         handle: primitive.handle.clone(),
@@ -72,6 +79,37 @@ pub fn cube_parts(tensor: &DynTensor) -> Result<CubeParts> {
         shape: primitive.meta.shape().iter().copied().collect(),
         strides: primitive.meta.strides().iter().copied().collect(),
     })
+}
+
+/// [`cube_parts`] of `tensor`'s elements in row-major order as one contiguous rank-1 buffer, for a
+/// kernel that reads its input by flat index (the activations and the bias of
+/// `docs/specs/quantization.md` §5.1). Burn's reshape to rank 1 shares the buffer of a
+/// contiguous tensor and copies a strided (sliced, transposed, expanded) or storage-tiled one
+/// into a new contiguous buffer on the same device, in the same stream; nothing goes through the
+/// host. The result's `shape` is `[numel]`, its `strides` `[1]`.
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+pub fn flat_cube_parts(tensor: &DynTensor) -> Result<CubeParts> {
+    use crate::tensor::{Inner, Ranked};
+    let numel = tensor
+        .shape()
+        .iter()
+        .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+        .ok_or_else(|| TensorError::InvalidData {
+            reason: format!("the element count of shape {:?} overflows", tensor.shape()),
+        })?;
+    let flat = with_rank!(tensor.inner_ref(), t => match t {
+        Ranked::Float(t) => Ranked::<1>::Float(t.clone().reshape([numel])),
+        Ranked::Int(t) => Ranked::<1>::Int(t.clone().reshape([numel])),
+        Ranked::Bool(t) => Ranked::<1>::Bool(t.clone().reshape([numel])),
+    });
+    let flat = DynTensor::from_parts(Inner::R1(flat), tensor.dtype(), tensor.device());
+    let parts = cube_parts(&flat)?;
+    if !parts.is_contiguous() {
+        return Err(TensorError::Backend {
+            message: "a rank-1 reshape did not give a contiguous CubeCL buffer".to_string(),
+        });
+    }
+    Ok(parts)
 }
 
 /// Wraps `handle`, a contiguous buffer of `shape` elements of `dtype` on `device`'s CubeCL

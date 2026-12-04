@@ -2,9 +2,9 @@
 //! [`dequantize`], [`dequantize_host`], [`qmatvec`], [`qmatmul`] and [`qget_rows`].
 //!
 //! Every input is checked before a kernel runs: shapes, dtypes, devices, ids and output sizes.
-//! The kernels run on the CPU (`cpu` device storage through the backend's zero-copy view, or
-//! host storage); kernels for device storage on a GPU come with #144, and until then an op on
-//! such a tensor fails with [`QuantErrorKind::Backend`] after the checks.
+//! Then the op runs where the weight is: the CPU kernels (§5.2) for host storage and `cpu`
+//! device storage (read in place through the backend's zero-copy view), the CubeCL kernels
+//! (§5.1, `crate::gpu`) for device storage on a GPU.
 
 use polypous_backend::device::DeviceId;
 use polypous_backend::kernel_access;
@@ -47,7 +47,9 @@ pub(crate) fn dequantize_with(variant: Variant, w: &QTensor) -> Result<DynTensor
     let layout = *w.layout();
     let count = element_count(&layout)?;
     check_output(device, count, DType::F32)?;
-    require_cpu_kernels(w, "dequantize")?;
+    if is_gpu(device) {
+        return gpu_dequantize(w, device);
+    }
     let mut out = zeroed(count, "the dequantized values")?;
     for_each_segment(w, |seg| {
         let start = seg.first_row * layout.row_len;
@@ -163,7 +165,12 @@ pub(crate) fn linear(
     let mut out_shape = batch.to_vec();
     out_shape.push(out_cols);
     check_output(device, out_count, dtype)?;
-    require_cpu_kernels(w, op)?;
+    if out_count == 0 {
+        return to_tensor(&[], &out_shape, dtype, device);
+    }
+    if is_gpu(device) {
+        return gpu_linear(kind, x, w, bias, n, &out_shape, device);
+    }
 
     let xs = read_floats(x, op, "x")?;
     let bias = bias.map(|bias| read_floats(bias, op, "bias")).transpose()?;
@@ -244,7 +251,12 @@ pub(crate) fn qget_rows_with(
         .ok_or_else(|| Error::overflow(format!("{OP}: the output size")))?;
     check_output(device, out_count, dtype)?;
     let rows = read_ids(ids, layout.rows)?;
-    require_cpu_kernels(w, OP)?;
+    if out_count == 0 {
+        return to_tensor(&[], &out_shape, dtype, device);
+    }
+    if is_gpu(device) {
+        return gpu_get_rows(w, &rows, &out_shape, dtype, device);
+    }
 
     let mut out = zeroed(out_count, "the output")?;
     for_each_segment(w, |seg| {
@@ -325,18 +337,85 @@ fn check_output(device: DeviceId, count: usize, dtype: DType) -> Result<()> {
     Ok(())
 }
 
-/// Fails unless the weight's kernels run on the CPU (host storage or `cpu` chunks).
-fn require_cpu_kernels(w: &QTensor, op: &str) -> Result<()> {
-    match w.device() {
-        None | Some(DeviceId::Cpu) => Ok(()),
-        Some(device) => Err(Error::new(
-            QuantErrorKind::Backend,
-            format!(
-                "{op}: there are no {} kernels for {device} yet (GPU kernels: #144)",
-                w.format()
-            ),
-        )),
-    }
+/// Whether the op runs on the GPU kernels: `device` (the weight's) is not the CPU. Host storage
+/// counts as `cpu` (§3).
+fn is_gpu(device: DeviceId) -> bool {
+    device != DeviceId::Cpu
+}
+
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+fn gpu_dequantize(w: &QTensor, device: DeviceId) -> Result<DynTensor> {
+    crate::gpu::dequantize(w, device)
+}
+
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+fn gpu_linear(
+    kind: Linear,
+    x: &DynTensor,
+    w: &QTensor,
+    bias: Option<&DynTensor>,
+    n: usize,
+    out_shape: &[usize],
+    device: DeviceId,
+) -> Result<DynTensor> {
+    crate::gpu::linear(crate::gpu::LinearCall {
+        kind,
+        x,
+        w,
+        bias,
+        n,
+        out_shape,
+        device,
+    })
+}
+
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+fn gpu_get_rows(
+    w: &QTensor,
+    rows: &[usize],
+    out_shape: &[usize],
+    dtype: DType,
+    device: DeviceId,
+) -> Result<DynTensor> {
+    crate::gpu::get_rows(w, rows, out_shape, dtype, device)
+}
+
+/// Without a GPU backend compiled in, no tensor can be on a GPU; reported, never assumed.
+#[cfg(not(any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+fn no_gpu_kernels(device: DeviceId) -> Error {
+    Error::new(
+        QuantErrorKind::Backend,
+        format!("{device}: polypous-quant was built without a GPU backend (cuda, vulkan, metal)"),
+    )
+}
+
+#[cfg(not(any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+fn gpu_dequantize(_: &QTensor, device: DeviceId) -> Result<DynTensor> {
+    Err(no_gpu_kernels(device))
+}
+
+#[cfg(not(any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+fn gpu_linear(
+    _: Linear,
+    _: &DynTensor,
+    _: &QTensor,
+    _: Option<&DynTensor>,
+    _: usize,
+    _: &[usize],
+    device: DeviceId,
+) -> Result<DynTensor> {
+    Err(no_gpu_kernels(device))
+}
+
+#[cfg(not(any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+fn gpu_get_rows(
+    _: &QTensor,
+    _: &[usize],
+    _: &[usize],
+    _: DType,
+    device: DeviceId,
+) -> Result<DynTensor> {
+    Err(no_gpu_kernels(device))
 }
 
 /// Runs `f` on every segment of `w`'s rows, in row order: the host bytes as one segment, or each
