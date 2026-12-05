@@ -7,6 +7,23 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- GPU kernels for the quantized ops in `polypous-quant` (#144, quantization.md §5.1, ADR-0015).
+  `dequantize`, `qmatvec`, `qmatmul` and `qget_rows` now run on a weight stored on a `cuda`,
+  `vulkan` or `metal` device, in CubeCL kernels written once for all three: the blocks are read
+  as `u32` words with shifts, f16 scales are decoded from their bits (so no device needs
+  `shaderFloat16`), and the dequantization keeps ggml's order of operations, which makes the
+  dequantized values bit-exact with the CPU kernels and with gguf-py on every device, FMA
+  contraction included. Accumulation is `f32`, and `f16`/`bf16` activations and outputs are
+  converted with one rounding in the kernels. A weight larger than the device's largest buffer is
+  read in row chunks, one launch per chunk, with every size checked before anything is allocated;
+  an output that doesn't fit is `OutputTooLarge`. The device's largest buffer is CubeCL's
+  `max_page_size` rounded down to the memory alignment, the most CubeCL actually allocates: the
+  Iris Xe reports an unaligned limit, and a request just below it failed inside CubeCL (M3-7). The
+  backend's kernel-access helper gains `flat_cube_parts` for reading an input's elements in
+  row-major order.
+- The `cuda`, `vulkan` and `metal` features of `polypous-runtime`, `polypous` and `polypous-cli`
+  now also enable `polypous-quant`'s, so a GPU build has the quantized kernels for the devices it
+  can use (and CI runs their GPU tests on lavapipe).
 - Quantized tensors and the CPU reference kernels in `polypous-quant` (#142, quantization.md §2–§6,
   ADR-0015). `QTensor` holds a weight of a native format (`QuantFormat`: `Q8_0`, `Q4_K`, `Q5_K`,
   `Q6_K`) with its GGUF blocks unchanged, in host memory (`HostBlocks::Owned`, or `Shared`: a
@@ -17,8 +34,7 @@ All notable changes to Polypous are documented here. The format follows
   gguf-py 0.19.0 dequantizes) bit-exactly with gguf-py, including MXFP4's subnormal scales;
   `dequantize`, `qmatvec`, `qmatmul` and `qget_rows` run the scalar CPU kernels on host storage
   and in place on `cpu` device storage (`f32` accumulation, one rounding to `f16`/`bf16`). Errors
-  are `polypous_quant::Error` with a `QuantErrorKind`. GPU kernels (#144) and SIMD and threads
-  (#143) are not there yet: an op on a weight stored on a GPU fails with a `Backend` error.
+  are `polypous_quant::Error` with a `QuantErrorKind`. SIMD and threads (#143) are not there yet.
   `polypous-backend` gains the kernel-access helper of ADR-0015 (a hidden module, not part of the
   documented API), and the off-by-default `spike` features of both crates are gone.
 - GGUF reader `polypous_formats::gguf` (#141, formats.md §2): `GgufFile::open` (memory-mapped,

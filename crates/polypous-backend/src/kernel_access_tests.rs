@@ -121,3 +121,70 @@ fn cube_round_trip() {
         assert!(cube_parts(&on_cpu).is_err());
     }
 }
+
+/// `flat_cube_parts` on every GPU: a contiguous tensor's own buffer (shared, nothing copied), and
+/// a strided one laid out row-major in a new buffer on the same device, both as one rank-1
+/// binding the quant kernels read by flat index.
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+#[test]
+#[ignore = "gpu"]
+fn flat_parts_of_contiguous_and_strided_tensors() {
+    for device in gpu_devices() {
+        let values: Vec<f32> = (0..24).map(|i| i as f32).collect();
+        let data = TensorData::new(
+            DType::F32,
+            vec![4, 6],
+            values.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        )
+        .unwrap();
+        let tensor = DynTensor::from_data(&data, device).unwrap();
+        let flat = flat_cube_parts(&tensor).unwrap();
+        assert_eq!(flat.shape, vec![24], "{device}");
+        assert_eq!(flat.strides, vec![1], "{device}");
+        assert!(flat.is_contiguous(), "{device}");
+        // The same buffer: a contiguous reshape shares it.
+        assert_eq!(
+            flat.handle.size(),
+            cube_parts(&tensor).unwrap().handle.size(),
+            "{device}"
+        );
+
+        // Strided: a transpose is copied into a contiguous buffer, in row-major order.
+        let transposed = tensor.clone().transpose(0, 1).unwrap();
+        let flat = flat_cube_parts(&transposed).unwrap();
+        assert_eq!(flat.shape, vec![24], "{device}");
+        let read = from_cube_handle(flat.handle, &[6, 4], DType::F32, device).unwrap();
+        assert_eq!(
+            read.to_data().unwrap().bytes,
+            transposed.to_data().unwrap().bytes,
+            "{device}: the flat buffer is the transposed tensor row-major"
+        );
+    }
+}
+
+/// The largest buffer is `max_page_size` rounded down to the memory alignment (M3-7): the Iris
+/// Xe's unaligned `maxStorageBufferRange` gives the limit CubeCL's default pool actually
+/// accepts, an aligned page size is unchanged, and a page below one alignment unit is none.
+#[test]
+fn largest_buffer_rounds_down_to_the_alignment() {
+    // Iris Xe (Vulkan, Intel 32.0.101.7092): maxStorageBufferRange 1,073,741,820, alignment 64.
+    assert_eq!(largest_buffer(1_073_741_820, 64), Some(1_073_741_760));
+    // lavapipe: 128 MiB, aligned (alignment 32).
+    assert_eq!(largest_buffer(128 << 20, 32), Some(128 << 20));
+    // cuda:0 on the reference machine: 1535.88 MiB with alignment 512.
+    let cuda = 1_610_481_664u64;
+    assert_eq!(largest_buffer(cuda, 512), Some((cuda / 512 * 512) as usize));
+    assert_eq!(largest_buffer(63, 64), None);
+    assert_eq!(largest_buffer(0, 64), None);
+    assert_eq!(largest_buffer(100, 0), Some(100));
+    // CubeCL rounds a request up to the alignment and accepts it iff that fits the rounded
+    // limit: every request strictly below the rounded limit does.
+    let limit = largest_buffer(1_073_741_820, 64).unwrap() as u64;
+    for request in [limit - 64, limit - 1, limit - 4] {
+        assert!(request.next_multiple_of(64) <= limit, "{request}");
+    }
+    // The raw limit let these through, and CubeCL refused them.
+    for request in [limit + 1, 1_073_741_819, 1_073_741_820] {
+        assert!(request.next_multiple_of(64) > limit, "{request}");
+    }
+}

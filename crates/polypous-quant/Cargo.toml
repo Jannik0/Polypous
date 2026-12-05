@@ -9,14 +9,20 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# Backend features, forwarded to `polypous-backend` (ADR-0003), so that `polypous-quant`'s own
-# tests can run on a GPU: `cargo test -p polypous-quant --features vulkan`.
-cuda = ["polypous-backend/cuda"]
-vulkan = ["polypous-backend/vulkan"]
-metal = ["polypous-backend/metal"]
+# Backend features, forwarded to `polypous-backend` (ADR-0003). Each one also compiles the CubeCL
+# kernels (src/gpu, quantization.md §5.1) that run on that backend's devices, so `polypous-quant`'s
+# own GPU tests run with `cargo test -p polypous-quant --features vulkan`.
+cuda = ["polypous-backend/cuda", "dep:cubecl"]
+vulkan = ["polypous-backend/vulkan", "dep:cubecl"]
+metal = ["polypous-backend/metal", "dep:cubecl"]
 
 [dependencies]
 polypous-backend.workspace = true
+# The CubeCL kernel language for the GPU kernels (ADR-0005, ADR-0015; ADR-0007 allows CubeCL in
+# this crate). The exact pin Burn and `polypous-backend` use, already in the tree (MIT OR
+# Apache-2.0), so no new crate: only the language and launch API are used here, the runtimes
+# come from `polypous-backend`'s features.
+cubecl = { workspace = true, optional = true, features = ["std"] }
 
 # The fixture tests read the quant fixtures (safetensors + JSON sidecar, testing-strategy.md §3.12)
 # with the project's own safetensors reader, and the memory-mapped storage test opens a GGUF file
