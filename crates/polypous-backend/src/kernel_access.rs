@@ -65,6 +65,13 @@ pub fn cube_parts(tensor: &DynTensor) -> Result<CubeParts> {
     let primitive = primitive.map_err(|err| TensorError::Backend {
         message: format!("not a CubeCL tensor: {err:?}"),
     })?;
+    // A storage-tiled buffer (laid out for one of cubek's matmuls) orders tiles, not rows: its
+    // strides say nothing about where an element is. `flat_cube_parts` lays it out as rows.
+    if primitive.meta.is_tiled() {
+        return Err(TensorError::Backend {
+            message: "the CubeCL tensor is storage-tiled".to_string(),
+        });
+    }
     Ok(CubeParts {
         client: primitive.client.clone(),
         handle: primitive.handle.clone(),
@@ -72,6 +79,37 @@ pub fn cube_parts(tensor: &DynTensor) -> Result<CubeParts> {
         shape: primitive.meta.shape().iter().copied().collect(),
         strides: primitive.meta.strides().iter().copied().collect(),
     })
+}
+
+/// [`cube_parts`] of `tensor`'s elements in row-major order as one contiguous rank-1 buffer, for a
+/// kernel that reads its input by flat index (the activations and the bias of
+/// `docs/specs/quantization.md` §5.1). Burn's reshape to rank 1 shares the buffer of a
+/// contiguous tensor and copies a strided (sliced, transposed, expanded) or storage-tiled one
+/// into a new contiguous buffer on the same device, in the same stream; nothing goes through the
+/// host. The result's `shape` is `[numel]`, its `strides` `[1]`.
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+pub fn flat_cube_parts(tensor: &DynTensor) -> Result<CubeParts> {
+    use crate::tensor::{Inner, Ranked};
+    let numel = tensor
+        .shape()
+        .iter()
+        .try_fold(1usize, |acc, &dim| acc.checked_mul(dim))
+        .ok_or_else(|| TensorError::InvalidData {
+            reason: format!("the element count of shape {:?} overflows", tensor.shape()),
+        })?;
+    let flat = with_rank!(tensor.inner_ref(), t => match t {
+        Ranked::Float(t) => Ranked::<1>::Float(t.clone().reshape([numel])),
+        Ranked::Int(t) => Ranked::<1>::Int(t.clone().reshape([numel])),
+        Ranked::Bool(t) => Ranked::<1>::Bool(t.clone().reshape([numel])),
+    });
+    let flat = DynTensor::from_parts(Inner::R1(flat), tensor.dtype(), tensor.device());
+    let parts = cube_parts(&flat)?;
+    if !parts.is_contiguous() {
+        return Err(TensorError::Backend {
+            message: "a rank-1 reshape did not give a contiguous CubeCL buffer".to_string(),
+        });
+    }
+    Ok(parts)
 }
 
 /// Wraps `handle`, a contiguous buffer of `shape` elements of `dtype` on `device`'s CubeCL
@@ -176,9 +214,22 @@ pub fn with_flex_bytes<R>(tensor: &DynTensor, f: impl FnOnce(&[u8]) -> R) -> Res
     }
 }
 
-/// The largest buffer, in bytes, that `device` reports: CubeCL's `max_page_size` for a CubeCL
-/// device, `usize::MAX` for `cpu` (no buffer limit). A buffer must be **strictly smaller** than
-/// this (ADR-0015 decision 4; `docs/specs/quantization.md` §3, the chunk rule).
+/// The largest buffer, in bytes, that `device`'s CubeCL memory pools accept: CubeCL's
+/// `max_page_size` **rounded down to the device's memory alignment** ([`largest_buffer`]) for a
+/// CubeCL device, `usize::MAX` for `cpu` (no buffer limit). A buffer must be **strictly smaller**
+/// than this (ADR-0015 decision 4; `docs/specs/quantization.md` §3, the chunk rule). Every size
+/// check of `polypous-quant` and its chunk rule take the limit from here.
+///
+/// Why not `max_page_size` itself (M3-7): CubeCL 0.11.3 rounds every request *up* to the memory
+/// alignment before it reserves it (`cubecl-server` `allocator.rs:101-102`, and `:60` for CUDA's
+/// pitched layout), while its default pool rounds the page limit *down* to the alignment
+/// (`dynamic/arena.rs:88-91`) and refuses a rounded request above that (`:107-113`,
+/// `BufferTooBig`). Where `max_page_size` isn't a multiple of the alignment — the Iris Xe reports
+/// `maxStorageBufferRange` = 1,073,741,820 with an alignment of 64 — a request between the
+/// rounded-down limit and `max_page_size` passed a check against the raw value and then failed
+/// inside CubeCL, only at the next read (`cubecl-runtime` `client.rs:803-816` discards the
+/// allocation error until a sync). CubeCL's persistent pool has no cap of its own, so the
+/// default pool's limit is the strictest.
 pub fn max_buffer_bytes(device: DeviceId) -> Result<usize> {
     if device == DeviceId::Cpu {
         // Resolve anyway, so a CPU backend that isn't compiled in is reported.
@@ -188,13 +239,13 @@ pub fn max_buffer_bytes(device: DeviceId) -> Result<usize> {
     #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
     {
         let client = cube_client(device)?;
-        let page = client.properties().memory.max_page_size;
-        if page == 0 {
-            return Err(TensorError::Backend {
-                message: format!("{device} reports no largest buffer size"),
-            });
-        }
-        Ok(usize::try_from(page).unwrap_or(usize::MAX))
+        let memory = &client.properties().memory;
+        largest_buffer(memory.max_page_size, memory.alignment).ok_or_else(|| TensorError::Backend {
+            message: format!(
+                "{device} reports no usable largest buffer (max_page_size {}, alignment {})",
+                memory.max_page_size, memory.alignment
+            ),
+        })
     }
     #[cfg(not(any(feature = "cuda", feature = "vulkan", feature = "metal")))]
     {
@@ -204,6 +255,16 @@ pub fn max_buffer_bytes(device: DeviceId) -> Result<usize> {
             reason: "no CubeCL backend is compiled in".to_string(),
         })
     }
+}
+
+/// The largest buffer CubeCL's pools accept on a device reporting `max_page_size` and memory
+/// `alignment`: `max_page_size` rounded down to a multiple of `alignment` (an alignment of 0 is
+/// taken as 1), saturated to `usize`. `None` if that is 0 (no buffer fits). See
+/// [`max_buffer_bytes`] for why (M3-7).
+pub fn largest_buffer(max_page_size: u64, alignment: u64) -> Option<usize> {
+    let alignment = alignment.max(1);
+    let aligned = max_page_size / alignment * alignment;
+    (aligned > 0).then(|| usize::try_from(aligned).unwrap_or(usize::MAX))
 }
 
 /// Uploads `bytes` (a multiple of 4, at least 4) to `device` as a rank-1 `i32` `DynTensor` of

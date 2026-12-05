@@ -127,6 +127,46 @@ fn chunk_rule_matches_its_definition() {
     assert_eq!(rows_per_chunk(10, 0), 0);
 }
 
+/// The chunk rule with the limit the backend now reports (M3-7): on the Iris Xe,
+/// `max_page_size` 1,073,741,820 with an alignment of 64 gives `L` = 1,073,741,760. Every planned
+/// chunk of every native format stays strictly below that `L` (so below `max_page_size` too),
+/// CubeCL's default pool accepts its word buffer once rounded up to the alignment (the request it
+/// refused before this fix was exactly that rounding past the rounded-down page limit), and one
+/// row more would not be strictly below `L` (the rule's `R` is still the largest).
+#[test]
+fn chunk_rule_holds_with_the_aligned_limit() {
+    const PAGE: u64 = 1_073_741_820;
+    const ALIGN: u64 = 64;
+    let limit = polypous_backend::kernel_access::largest_buffer(PAGE, ALIGN).unwrap();
+    assert_eq!(limit, 1_073_741_760);
+    for format in QuantFormat::ALL {
+        for blocks in [1usize, 3, 16, 56, 501] {
+            let row_len = blocks * format.block_size();
+            let row_bytes = blocks * format.block_bytes();
+            let per_chunk = rows_per_chunk(row_bytes, limit);
+            // Enough rows for a few chunks, without allocating anything.
+            let rows = per_chunk * 3 + 7;
+            let l = layout(format, rows, row_len);
+            let plan = plan_chunks(&l, limit).unwrap();
+            assert_eq!(plan.len(), 4, "{format} {row_bytes}");
+            for chunk in &plan {
+                assert!(chunk.word_bytes < limit, "{format} {row_bytes}");
+                assert!((chunk.word_bytes as u64) < PAGE);
+                assert!(
+                    (chunk.word_bytes as u64).next_multiple_of(ALIGN) <= limit as u64,
+                    "{format} {row_bytes}: CubeCL would refuse {} bytes",
+                    chunk.word_bytes
+                );
+            }
+            let one_more = 4 * ((per_chunk + 1) * row_bytes).div_ceil(4);
+            assert!(
+                one_more >= limit,
+                "{format} {row_bytes}: R is not the largest"
+            );
+        }
+    }
+}
+
 fn layout(format: QuantFormat, rows: usize, row_len: usize) -> Layout {
     Layout::new(format.block_type(), &[rows, row_len]).unwrap()
 }
