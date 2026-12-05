@@ -13,9 +13,12 @@ publish.workspace = true
 [features]
 default = ["cpu"]
 cpu = ["polypous-backend/cpu"]
-cuda = ["polypous-backend/cuda"]
-vulkan = ["polypous-backend/vulkan"]
-metal = ["polypous-backend/metal"]
+# The backend features also reach `polypous-quant`, so its CubeCL kernels (quantization.md §5.1)
+# are compiled in wherever the runtime can use that backend's devices, and its GPU tests run in
+# the lavapipe CI job (owner decision, PR 164).
+cuda = ["polypous-backend/cuda", "polypous-quant/cuda"]
+vulkan = ["polypous-backend/vulkan", "polypous-quant/vulkan"]
+metal = ["polypous-backend/metal", "polypous-quant/metal"]
 
 [dependencies]
 polypous-ir.workspace = true

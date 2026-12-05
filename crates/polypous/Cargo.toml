@@ -14,9 +14,9 @@ publish.workspace = true
 [features]
 default = ["cpu"]
 cpu = ["polypous-backend/cpu", "polypous-runtime/cpu"]
-cuda = ["polypous-backend/cuda", "polypous-runtime/cuda"]
-vulkan = ["polypous-backend/vulkan", "polypous-runtime/vulkan"]
-metal = ["polypous-backend/metal", "polypous-runtime/metal"]
+cuda = ["polypous-backend/cuda", "polypous-runtime/cuda", "polypous-quant/cuda"]
+vulkan = ["polypous-backend/vulkan", "polypous-runtime/vulkan", "polypous-quant/vulkan"]
+metal = ["polypous-backend/metal", "polypous-runtime/metal", "polypous-quant/metal"]
 # TEST ONLY: prober fault injection (polypous-backend's `test-fault-injection`). Enabled only by
 # polypous-cli's dev-dependency, never in a release build.
 test-fault-injection = ["polypous-backend/test-fault-injection"]
