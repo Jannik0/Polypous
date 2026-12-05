@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-01)
 - **Date:** 2026-12-01
+- **Updated:** 2026-12-05, factual correction: the cause of M3-7 (#144). The decision is unchanged.
 - **Deciders:** project owner (+ authoring agent)
 - **Supersedes / Superseded by:** — (the follow-up ADR that [ADR-0005](0005-native-quantized-kernels.md)'s
   consequences and [quantization.md §3](../specs/quantization.md#3-representation) ask for)
@@ -49,9 +50,15 @@ What Burn 0.22.1 offers:
 - **Every GPU contracts `a·b − c` into an FMA:** CUDA and both Vulkan drivers (NVIDIA and Intel).
   The `Q4_K` expression on real-format inputs still gives **0 mismatches** everywhere.
 - Largest buffer accepted: `cuda:0` 1024 MiB (`max_page_size` 1536 MiB; 2047 MiB fails), Vulkan
-  RTX 3060 4096 MiB (`max_page_size` 5994 MiB), Iris Xe 512 MiB: there **a buffer of exactly its
-  `max_page_size` (1024 MiB) fails**, cause unknown (register M3-7). Failures are reported only at
-  the next read, as on lavapipe.
+  RTX 3060 4096 MiB (`max_page_size` 5994 MiB), Iris Xe 512 MiB: there **a buffer of 1024 MiB
+  fails**. Failures are reported only at the next read, as on lavapipe.
+- The cause of the Iris Xe failure (register M3-7, found in #144) is in CubeCL, not in the driver.
+  The Iris Xe's `max_page_size` is 1,073,741,820 bytes (its `maxStorageBufferRange`, 4 bytes below
+  1 GiB), which is not a multiple of the 64-byte memory alignment. CubeCL rounds each request up to
+  the alignment, but its default (dynamic) pool rounds the page size down (to 1,073,741,760 bytes),
+  so it refuses 1 GiB as too large, and would refuse a request of exactly `max_page_size` too.
+  Requests 1 or 2 MiB smaller, two 512 MiB buffers at once and an exact-fit 1 GiB buffer in the
+  persistent pool all work.
 - Weights of Llama-3-8B `Q4_K_M` (4685.3 MiB): **4685.3 MiB reserved in CubeCL's persistent pool,
   against 4948.0 MiB in the default pool** (−263 MiB), on every GPU.
 
@@ -79,11 +86,13 @@ What Burn 0.22.1 offers:
    from their bits** with integer ops by default (exact, no `shaderFloat16` needed); reading them
    through an f16 binding of the same buffer is an optional fast path where the device supports
    f16.
-4. **Large tensors are split into row chunks, each strictly below the device's largest buffer**
-   (CubeCL's `max_page_size`, which is `min(maxStorageBufferRange, maxBufferSize)` on wgpu devices
-   without 64-bit indexing). A buffer of exactly `max_page_size` failed on the Iris Xe (M3-7), so
-   the limit itself is not used. Checked before allocating: CubeCL reports a too-large allocation
-   only at the next read.
+4. **Large tensors are split into row chunks, each strictly below the device's largest buffer.**
+   The largest buffer is CubeCL's `max_page_size` rounded down to the device's memory alignment,
+   `floor(max_page_size / alignment) · alignment` (`max_page_size` is
+   `min(maxStorageBufferRange, maxBufferSize)` on wgpu devices without 64-bit indexing). CubeCL
+   rounds requests up to the alignment and its default pool refuses any request above the
+   rounded-down page size, so an unaligned `max_page_size` is itself too large (M3-7: the Iris Xe).
+   Checked before allocating: CubeCL reports a too-large allocation only at the next read.
 5. **Weights are uploaded in CubeCL's persistent pool** (`Client::memory_persistent_allocation`),
    exact-fit: 4685.3 MiB reserved for Llama-3-8B `Q4_K_M`, against 4948.0 MiB in the default pool,
    on every GPU of the reference machine.
