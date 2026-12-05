@@ -9,6 +9,12 @@
 //! chunks (a small injected buffer limit), and the two `nn.linear` kernels run on every matmul
 //! case of either kind.
 //!
+//! With a GPU backend compiled in, the `*_on_gpus` tests (`#[ignore = "gpu"]`) run every native
+//! case on every GPU of the enabled backends as well, in one chunk and in three, through the
+//! CubeCL kernels of §5.1 (dequantize and `qget_rows` bit-exact, the matmuls within §6). A case
+//! whose compute dtype a device doesn't support is reported as skipped (lavapipe has no
+//! `bf16`), never as passed.
+//!
 //! Every file under `fixtures/small/quant/` must belong to a handled case: an unknown directory,
 //! an unpaired file, or a sidecar of an unknown kernel, type or dtype fails the test (no silent
 //! skip, testing-strategy.md §3.3). Run with `--nocapture` to see the per-format counts and the
@@ -18,6 +24,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use polypous_backend::device::DeviceId;
+use polypous_backend::kernel_access;
 use polypous_backend::{DType, DynTensor, TensorData};
 use polypous_formats::safetensors::SafetensorsFile;
 use serde_json::Value;
@@ -271,18 +278,36 @@ fn upload(dtype: &str, shape: &[usize], bytes: &[u8]) -> DynTensor {
     DynTensor::from_data(&data, DeviceId::Cpu).expect("upload")
 }
 
-/// The storages every native case runs on: host bytes, `cpu` chunks (one), `cpu` chunks (at
-/// least two, with a limit of about a third of the bytes, and at least one row).
-fn storages(w: &QTensor) -> Vec<(&'static str, QTensor)> {
-    let one = w.upload(DeviceId::Cpu).expect("upload");
-    let limit = (w.storage_bytes() / 3).max(w.row_bytes() + 4);
-    let several = w
-        .upload_with_limit(DeviceId::Cpu, limit)
-        .expect("chunked upload");
-    vec![("host", w.clone()), ("cpu", one), ("cpu-chunked", several)]
+/// The storages a native case runs on, on `device`: on `cpu` the host bytes as well, and on
+/// every device one chunk and several (a limit of about a third of the bytes, at least one row).
+fn storages(w: &QTensor, device: DeviceId) -> Vec<(String, QTensor)> {
+    let one = w.upload(device).expect("upload");
+    let limit = (w.storage_bytes() / 3)
+        .max(w.row_bytes() + 4)
+        .min(kernel_access::max_buffer_bytes(device).expect("the largest buffer"));
+    let several = w.upload_with_limit(device, limit).expect("chunked upload");
+    let mut out = Vec::new();
+    if device == DeviceId::Cpu {
+        out.push(("host".to_string(), w.clone()));
+    }
+    out.push((device.to_string(), one));
+    out.push((format!("{device}-chunked"), several));
+    out
 }
 
-fn variants() -> Vec<Variant> {
+/// A tensor of the fixture's bytes on `device`.
+fn upload_to(dtype: &str, shape: &[usize], bytes: &[u8], device: DeviceId) -> DynTensor {
+    upload(dtype, shape, bytes)
+        .to_device(device)
+        .expect("to device")
+}
+
+/// The kernel variants a case runs with on `device`: every CPU variant this CPU supports on
+/// `cpu`, and one pass on a GPU, where the variant is not used (§5.1's kernels run instead).
+fn variants(device: DeviceId) -> Vec<Variant> {
+    if device != DeviceId::Cpu {
+        return vec![Variant::best()];
+    }
     Variant::ALL
         .iter()
         .copied()
@@ -296,8 +321,24 @@ fn variants() -> Vec<Variant> {
         .collect()
 }
 
+/// Whether `device` supports `dtype`; a case of a dtype it doesn't is reported as skipped
+/// (lavapipe has no `bf16`), never as passed.
+fn supports(device: DeviceId, dtype: DType) -> bool {
+    let supported = DynTensor::device_supports(device, dtype).unwrap_or(false);
+    if !supported {
+        eprintln!("SKIPPED {dtype} on {device}: the device does not support the dtype");
+    }
+    supported
+}
+
 #[test]
 fn dequantize_fixtures_are_bit_exact() {
+    dequantize_fixtures(DeviceId::Cpu);
+}
+
+/// Every `dequantize` fixture on `device`: `dequantize_host` (the host reference, every type)
+/// and, for the native types, the kernels on every storage of `device`.
+fn dequantize_fixtures(device: DeviceId) {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut failures = Vec::new();
     for case in load_cases("dequantize") {
@@ -319,8 +360,8 @@ fn dequantize_fixtures_are_bit_exact() {
         *counts.entry(ty.name().to_string()).or_default() += 1;
         if ty.native().is_some() {
             let w = case.weight();
-            for variant in variants() {
-                for (storage, w) in storages(&w) {
+            for variant in variants(device) {
+                for (storage, w) in storages(&w, device) {
                     let out = ops::dequantize_with(variant, &w).expect("dequantize");
                     assert_eq!(out.shape(), case.shape());
                     assert_eq!(out.dtype(), DType::F32);
@@ -335,7 +376,7 @@ fn dequantize_fixtures_are_bit_exact() {
             }
         }
     }
-    eprintln!("dequantize fixture cases per type: {counts:?}");
+    eprintln!("dequantize fixture cases per type on {device}: {counts:?}");
     assert_eq!(
         counts.len(),
         BlockType::ALL.len(),
@@ -347,7 +388,13 @@ fn dequantize_fixtures_are_bit_exact() {
 /// The largest `|a − e| / (rtol · |e| + atol · M)` per format and dtype, for the report.
 type Ratios = BTreeMap<String, (usize, f64)>;
 
-fn check_linear(case: &Case, kind: Linear, ratios: &mut Ratios, failures: &mut Vec<String>) {
+fn check_linear(
+    case: &Case,
+    kind: Linear,
+    device: DeviceId,
+    ratios: &mut Ratios,
+    failures: &mut Vec<String>,
+) {
     let (exact, atol, rtol) = case.tolerance();
     assert!(!exact, "{}: the matmul class is not exact", case.name);
     assert_eq!(
@@ -362,18 +409,21 @@ fn check_linear(case: &Case, kind: Linear, ratios: &mut Ratios, failures: &mut V
         "{}",
         case.name
     );
-    let x = upload(&x_dtype, &x_shape, x_bytes);
+    if !supports(device, case.compute_dtype()) {
+        return;
+    }
+    let x = upload_to(&x_dtype, &x_shape, x_bytes, device);
     let bias = case
         .tensor("bias")
-        .map(|(dtype, shape, bytes)| upload(&dtype, &shape, bytes));
+        .map(|(dtype, shape, bytes)| upload_to(&dtype, &shape, bytes, device));
     let (e_dtype, e_shape, e_bytes) = case.required("expected");
     let expected = floats(&e_dtype, e_bytes);
     let (s_dtype, _, s_bytes) = case.required("scale");
     let scale = floats(&s_dtype, s_bytes);
     let key = format!("{} {}", case.str("ggml_type"), case.str("compute_dtype"));
     let w = case.weight();
-    for variant in variants() {
-        for (storage, w) in storages(&w) {
+    for variant in variants(device) {
+        for (storage, w) in storages(&w, device) {
             let out = ops::linear(variant, kind, &x, &w, bias.as_ref())
                 .unwrap_or_else(|e| panic!("{}: {e}", case.name));
             assert_eq!(out.shape(), e_shape, "{}", case.name);
@@ -416,46 +466,53 @@ fn check_linear(case: &Case, kind: Linear, ratios: &mut Ratios, failures: &mut V
     }
 }
 
-fn run_linear_fixtures(kernel: &str) {
+fn run_linear_fixtures(kernel: &str, device: DeviceId) {
     let mut ratios = Ratios::new();
     let mut failures = Vec::new();
     let cases = load_cases(kernel);
     for case in &cases {
         // Both kernels on every case: they compute the same values (§4), so a case of either
         // kind checks both.
-        check_linear(case, Linear::MatVec, &mut ratios, &mut failures);
-        check_linear(case, Linear::MatMul, &mut ratios, &mut failures);
+        check_linear(case, Linear::MatVec, device, &mut ratios, &mut failures);
+        check_linear(case, Linear::MatMul, device, &mut ratios, &mut failures);
     }
-    eprintln!("{kernel}: {} fixture cases", cases.len());
+    eprintln!("{kernel} on {device}: {} fixture cases", cases.len());
     for (key, (runs, ratio)) in &ratios {
-        eprintln!("{kernel} {key}: {runs} runs, largest error / tolerance {ratio:.3e}");
+        eprintln!("{kernel} {device} {key}: {runs} runs, largest error / tolerance {ratio:.3e}");
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
 fn qmatvec_fixtures_within_tolerance() {
-    run_linear_fixtures("qmatvec");
+    run_linear_fixtures("qmatvec", DeviceId::Cpu);
 }
 
 #[test]
 fn qmatmul_fixtures_within_tolerance() {
-    run_linear_fixtures("qmatmul");
+    run_linear_fixtures("qmatmul", DeviceId::Cpu);
 }
 
 #[test]
 fn qget_rows_fixtures_are_exact() {
+    qget_rows_fixtures(DeviceId::Cpu);
+}
+
+fn qget_rows_fixtures(device: DeviceId) {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut failures = Vec::new();
     for case in load_cases("qget_rows") {
         assert!(case.tolerance().0, "{}: qget_rows is exact", case.name);
+        if !supports(device, case.compute_dtype()) {
+            continue;
+        }
         let (ids_dtype, ids_shape, ids_bytes) = case.required("ids");
-        let ids = upload(&ids_dtype, &ids_shape, ids_bytes);
+        let ids = upload_to(&ids_dtype, &ids_shape, ids_bytes, device);
         let (e_dtype, e_shape, e_bytes) = case.required("expected");
         let expected = floats(&e_dtype, e_bytes);
         let w = case.weight();
-        for variant in variants() {
-            for (storage, w) in storages(&w) {
+        for variant in variants(device) {
+            for (storage, w) in storages(&w, device) {
                 let out = ops::qget_rows_with(variant, &w, &ids, case.compute_dtype())
                     .unwrap_or_else(|e| panic!("{}: {e}", case.name));
                 assert_eq!(out.shape(), e_shape, "{}", case.name);
@@ -477,6 +534,21 @@ fn qget_rows_fixtures_are_exact() {
             ))
             .or_default() += 1;
     }
-    eprintln!("qget_rows fixture cases: {counts:?}");
+    eprintln!("qget_rows fixture cases on {device}: {counts:?}");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Every native fixture case on every GPU of the enabled backends, through the CubeCL kernels
+/// (§5.1): `dequantize` and `qget_rows` bit-exact, the matmuls within §6's tolerance. Run with
+/// `--nocapture` for the per-format counts and the largest error divided by the tolerance.
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+#[test]
+#[ignore = "gpu"]
+fn fixtures_on_gpus() {
+    for device in crate::gpu::tests::gpu_devices() {
+        dequantize_fixtures(device);
+        run_linear_fixtures("qmatvec", device);
+        run_linear_fixtures("qmatmul", device);
+        qget_rows_fixtures(device);
+    }
 }
