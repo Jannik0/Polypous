@@ -267,10 +267,12 @@ error kinds below):
   b[4w+3] << 24`, stored as the `i32` with that bit pattern. Kernels read byte `k` of the chunk as
   `(word[k >> 2] >> (8 · (k & 3))) & 0xff` (§5). Blocks are not aligned to words: a `Q8_0` block is
   34 bytes, and a row starts at byte `(r − first_row) · row_bytes` of its chunk.
-- **Chunks.** With `L` the device's largest buffer in bytes (CubeCL's `max_page_size`, reported by
-  the backend; `usize::MAX` for `cpu`, which has no buffer limit), every chunk's word buffer must be
-  **strictly smaller than `L`** (ADR-0015 decision 4; a buffer of exactly `L` failed on the Iris Xe,
-  M3-7). The rows per chunk are
+- **Chunks.** With `L` the device's largest buffer in bytes: CubeCL's `max_page_size` rounded down to
+  the device's memory alignment, `floor(max_page_size / alignment) · alignment` (the largest
+  allocation CubeCL's pools accept), reported by the backend; `usize::MAX` for `cpu`, which has no
+  buffer limit. An unaligned `max_page_size` itself is refused by CubeCL's dynamic pool, which
+  rounds requests up to the alignment (M3-7; the Iris Xe reports 1,073,741,820 bytes). Every chunk's
+  word buffer must be **strictly smaller than `L`** (ADR-0015 decision 4). The rows per chunk are
   `R = floor(4 · floor((L − 1) / 4) / row_bytes)`, the largest `R` with
   `4 · ceil(R · row_bytes / 4) < L`. If `R = 0` (one row doesn't fit) the tensor can't be stored:
   `RowTooLarge`, naming the row size and `L` (the runtime's `WeightTooLarge`). Otherwise the rows are
