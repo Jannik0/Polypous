@@ -376,7 +376,7 @@ fn dequantize_fixtures(device: DeviceId) {
             }
         }
     }
-    eprintln!("dequantize fixture cases per type: {counts:?}");
+    eprintln!("dequantize fixture cases per type on {device}: {counts:?}");
     assert_eq!(
         counts.len(),
         BlockType::ALL.len(),

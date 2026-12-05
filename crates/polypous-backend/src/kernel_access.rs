@@ -214,9 +214,22 @@ pub fn with_flex_bytes<R>(tensor: &DynTensor, f: impl FnOnce(&[u8]) -> R) -> Res
     }
 }
 
-/// The largest buffer, in bytes, that `device` reports: CubeCL's `max_page_size` for a CubeCL
-/// device, `usize::MAX` for `cpu` (no buffer limit). A buffer must be **strictly smaller** than
-/// this (ADR-0015 decision 4; `docs/specs/quantization.md` §3, the chunk rule).
+/// The largest buffer, in bytes, that `device`'s CubeCL memory pools accept: CubeCL's
+/// `max_page_size` **rounded down to the device's memory alignment** ([`largest_buffer`]) for a
+/// CubeCL device, `usize::MAX` for `cpu` (no buffer limit). A buffer must be **strictly smaller**
+/// than this (ADR-0015 decision 4; `docs/specs/quantization.md` §3, the chunk rule). Every size
+/// check of `polypous-quant` and its chunk rule take the limit from here.
+///
+/// Why not `max_page_size` itself (M3-7): CubeCL 0.11.3 rounds every request *up* to the memory
+/// alignment before it reserves it (`cubecl-server` `allocator.rs:101-102`, and `:60` for CUDA's
+/// pitched layout), while its default pool rounds the page limit *down* to the alignment
+/// (`dynamic/arena.rs:88-91`) and refuses a rounded request above that (`:107-113`,
+/// `BufferTooBig`). Where `max_page_size` isn't a multiple of the alignment — the Iris Xe reports
+/// `maxStorageBufferRange` = 1,073,741,820 with an alignment of 64 — a request between the
+/// rounded-down limit and `max_page_size` passed a check against the raw value and then failed
+/// inside CubeCL, only at the next read (`cubecl-runtime` `client.rs:803-816` discards the
+/// allocation error until a sync). CubeCL's persistent pool has no cap of its own, so the
+/// default pool's limit is the strictest.
 pub fn max_buffer_bytes(device: DeviceId) -> Result<usize> {
     if device == DeviceId::Cpu {
         // Resolve anyway, so a CPU backend that isn't compiled in is reported.
@@ -226,13 +239,13 @@ pub fn max_buffer_bytes(device: DeviceId) -> Result<usize> {
     #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
     {
         let client = cube_client(device)?;
-        let page = client.properties().memory.max_page_size;
-        if page == 0 {
-            return Err(TensorError::Backend {
-                message: format!("{device} reports no largest buffer size"),
-            });
-        }
-        Ok(usize::try_from(page).unwrap_or(usize::MAX))
+        let memory = &client.properties().memory;
+        largest_buffer(memory.max_page_size, memory.alignment).ok_or_else(|| TensorError::Backend {
+            message: format!(
+                "{device} reports no usable largest buffer (max_page_size {}, alignment {})",
+                memory.max_page_size, memory.alignment
+            ),
+        })
     }
     #[cfg(not(any(feature = "cuda", feature = "vulkan", feature = "metal")))]
     {
@@ -242,6 +255,16 @@ pub fn max_buffer_bytes(device: DeviceId) -> Result<usize> {
             reason: "no CubeCL backend is compiled in".to_string(),
         })
     }
+}
+
+/// The largest buffer CubeCL's pools accept on a device reporting `max_page_size` and memory
+/// `alignment`: `max_page_size` rounded down to a multiple of `alignment` (an alignment of 0 is
+/// taken as 1), saturated to `usize`. `None` if that is 0 (no buffer fits). See
+/// [`max_buffer_bytes`] for why (M3-7).
+pub fn largest_buffer(max_page_size: u64, alignment: u64) -> Option<usize> {
+    let alignment = alignment.max(1);
+    let aligned = max_page_size / alignment * alignment;
+    (aligned > 0).then(|| usize::try_from(aligned).unwrap_or(usize::MAX))
 }
 
 /// Uploads `bytes` (a multiple of 4, at least 4) to `device` as a rank-1 `i32` `DynTensor` of

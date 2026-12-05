@@ -487,58 +487,57 @@ fn real_limit_cap_bytes() -> usize {
         .saturating_mul(1 << 20)
 }
 
-/// The M3-7 diagnostic: why a buffer of exactly CubeCL's `max_page_size` fails on the Iris Xe
-/// (`vulkan:integrated_gpu:0`), while 512 MiB works. Prints one `M3-7` line per probe and
-/// asserts nothing: it is a report the owner runs on the reference machine.
+/// The M3-7 diagnostic: why a dynamic buffer of exactly CubeCL's `max_page_size` failed on the
+/// Iris Xe (`vulkan:integrated_gpu:0`). Prints one `M3-7` line per probe, with the outcome the
+/// reading below expects (`expected_ok=`), and the full error of every failed probe on the lines
+/// after it. It asserts nothing: it is a report the owner runs on the reference machine (it also
+/// runs on lavapipe in CI, where every probe is expected to succeed but `dynamic A+1`).
 ///
-/// Each probe allocates a `u32` buffer, binds it in a kernel that writes and reads its first and
-/// last word, and reads the result back, so a deferred allocation failure shows up. The sizes
-/// separate what CubeCL asks the driver for from what the test asks CubeCL for:
+/// Each probe allocates a buffer, binds its whole `u32` words in a kernel that writes and reads its
+/// first and last word, and reads the result back, so a deferred allocation failure shows up.
 ///
-/// - **Dynamic pool** (`client.empty`, the default and what `QTensor::upload` used before
-///   ADR-0015 decision 5): the pool sizes a new page as the request plus 1 MiB of slack, rounded
-///   up to a megabyte, and **clamps it to `max_page_size`**
-///   (`cubecl-server-0.11.3/src/memory_management/dynamic/arena.rs:104-121`). So every request
-///   from `L − 1 MiB` to `L` allocates a page of exactly `L`, and a request of `L − 2 MiB`
-///   allocates `L − 1 MiB`.
-/// - **Persistent pool** (`memory_persistent_allocation`, what weights use): exact fit, the
-///   request plus alignment padding only
-///   (`cubecl-server-0.11.3/src/memory_management/memory_pool/persistent_pool.rs:142-157`), so a
-///   request of `L` asks the driver for `L`.
-/// - **Two halves:** two `L / 2` buffers alive at once, `L` bytes in total in two allocations.
+/// **The cause** (confirmed on the Iris Xe, PR 170), with `L` = CubeCL's `max_page_size` and `A`
+/// = `L` rounded down to the memory alignment (`kernel_access::largest_buffer`):
+/// - CubeCL rounds every request **up** to the alignment before reserving it
+///   (`cubecl-server-0.11.3/src/allocator.rs:101-102`; `:60` in CUDA's pitched layout).
+/// - The default (adaptive) pool rounds the page limit **down** to the alignment
+///   (`cubecl-server-0.11.3/src/memory_management/dynamic/arena.rs:88-91`) and refuses a rounded
+///   request above it with `BufferTooBig` (`:107-113`, `:249`).
+/// - The error is attached to the buffer and reported only at the next read
+///   (`cubecl-runtime-0.11.3/src/client.rs:803-816`, `cubecl-wgpu-0.11.3/src/compute/server.rs:378-384`).
+/// - The persistent pool has no cap: it rounds the request up and allocates it
+///   (`.../memory_pool/persistent_pool.rs:146-153`); whether that works is the driver's call.
 ///
-/// Expected outcomes:
-/// - **Intel's driver refuses one allocation of that size** (the candidate the code supports):
-///   every probe whose allocation is `L` fails (`dynamic L`, `dynamic L − 1 MiB`,
-///   `persistent L`), while `persistent L − 1 MiB`, `dynamic L − 2 MiB` and `L / 2` succeed, and
-///   the two halves succeed as well (so it is a per-allocation limit, not the memory in total).
-/// - **CubeCL asks for more than the page size:** `persistent L` (exact fit) succeeds while
-///   `dynamic L` fails.
-/// - If `persistent L − 1 MiB` fails too, the boundary is below `L`: the largest probe that
-///   works says where, and the limit is neither of the two.
+/// So a dynamic request is expected to succeed iff it rounds up to at most `A`: on a device whose
+/// `L` is aligned (lavapipe, `cuda:0`) `A = L` and only `dynamic A+1` fails; on the Iris Xe (`L` =
+/// 1,073,741,820, alignment 64, `A` = 1,073,741,760) `dynamic L`, `dynamic L-1B` and `dynamic A+1`
+/// fail and every other probe succeeds, `persistent L` included. A result that differs from
+/// `expected_ok` says this reading is incomplete.
 ///
-/// Skipped, with a message, where `max_page_size` is above the cap of
-/// [`real_limit_cap_bytes`] (the Vulkan RTX 3060 reports about 6 GiB);
-/// `POLYPOUS_TEST_QUANT_LIMIT_MIB` raises it.
+/// Skipped, with a message, where `max_page_size` is above the cap of [`real_limit_cap_bytes`]
+/// (the Vulkan RTX 3060 reports about 6 GiB); `POLYPOUS_TEST_QUANT_LIMIT_MIB` raises it.
 #[test]
 #[ignore = "gpu"]
 fn m3_7_buffer_limit_diagnostic() {
-    const MIB: usize = 1 << 20;
+    const MIB: u64 = 1 << 20;
     for device in gpu_devices() {
-        let limit = kernel_access::max_buffer_bytes(device).expect("the largest buffer");
         let probe = DynTensor::zeros(&[1], DType::I32, device).expect("probe tensor");
         let parts = kernel_access::cube_parts(&probe).expect("client");
         let client = parts.client.clone();
         let props = client.properties();
+        let page = props.memory.max_page_size;
+        let alignment = props.memory.alignment.max(1);
+        let aligned = kernel_access::largest_buffer(page, alignment).unwrap_or(0) as u64;
         eprintln!(
-            "M3-7 {device} max_page_size_mib={:.2} alignment={} max_memory_mib={:?} name=\"{}\"",
-            limit as f64 / MIB as f64,
-            props.memory.alignment,
-            props.memory.max_memory().map(|m| m / MIB as u64),
+            "M3-7 {device} max_page_size={page} ({:.2} MiB) alignment={alignment} \
+             aligned_limit={aligned} max_buffer_bytes={:?} max_memory_mib={:?} name=\"{}\"",
+            page as f64 / MIB as f64,
+            kernel_access::max_buffer_bytes(device).ok(),
+            props.memory.max_memory().map(|m| m / MIB),
             props.identity.name.trim(),
         );
-        let cap = real_limit_cap_bytes();
-        if limit > cap {
+        let cap = real_limit_cap_bytes() as u64;
+        if page > cap || aligned == 0 {
             eprintln!(
                 "M3-7 {device} skipped=true reason=\"max_page_size above the {} MiB cap \
                  (POLYPOUS_TEST_QUANT_LIMIT_MIB raises it)\"",
@@ -546,60 +545,87 @@ fn m3_7_buffer_limit_diagnostic() {
             );
             continue;
         }
-        // (label, requested bytes, the page CubeCL allocates, persistent)
-        let halves = limit / 2 / 4 * 4;
-        let probes: Vec<(String, usize, bool)> = vec![
-            ("dynamic L".to_string(), limit, false),
-            (
-                "dynamic L-1MiB".to_string(),
-                limit.saturating_sub(MIB),
-                false,
-            ),
-            (
-                "dynamic L-2MiB".to_string(),
-                limit.saturating_sub(2 * MIB),
-                false,
-            ),
-            ("dynamic L/2".to_string(), halves, false),
-            ("persistent L".to_string(), limit, true),
-            (
-                "persistent L-1MiB".to_string(),
-                limit.saturating_sub(MIB),
-                true,
-            ),
-            ("persistent L/2".to_string(), halves, true),
+        let halves = page / 2 / 4 * 4;
+        // A dynamic request succeeds iff CubeCL's rounding up keeps it within `A`.
+        let dynamic_ok = |bytes: u64| bytes.next_multiple_of(alignment) <= aligned;
+        // (label, requested bytes, persistent, expected outcome)
+        let probes: Vec<(&str, u64, bool, bool)> = vec![
+            ("dynamic L", page, false, dynamic_ok(page)),
+            ("dynamic L-1B", page - 1, false, dynamic_ok(page - 1)),
+            ("dynamic A", aligned, false, true),
+            ("dynamic A+1", aligned + 1, false, false),
+            ("dynamic L-1MiB", page.saturating_sub(MIB), false, true),
+            ("dynamic L-2MiB", page.saturating_sub(2 * MIB), false, true),
+            ("dynamic L/2", halves, false, true),
+            ("persistent L", page, true, true),
+            ("persistent L-1MiB", page.saturating_sub(MIB), true, true),
+            ("persistent L/2", halves, true, true),
         ];
-        for (label, bytes, persistent) in probes {
-            let bytes = bytes / 4 * 4;
-            let outcome = touch_buffer(&client, bytes, persistent);
+        for (label, bytes, persistent, expected) in probes {
+            let (ok, report) = touch_buffer(&client, bytes as usize, persistent);
             eprintln!(
-                "M3-7 {device} probe=\"{label}\" request_mib={:.2} persistent={persistent} {outcome}",
-                bytes as f64 / MIB as f64
+                "M3-7 {device} probe=\"{label}\" request_bytes={bytes} ({:.2} MiB) \
+                 persistent={persistent} expected_ok={expected} as_expected={} {}",
+                bytes as f64 / MIB as f64,
+                ok == expected,
+                report.summary
             );
+            print_error_chain(device, &report.error);
             let _ = client.memory_cleanup();
         }
         // Two halves alive at once: `L` bytes in two allocations.
-        let first = client.empty(halves);
-        let second = client.empty(halves);
-        let both = touch_handle(&client, &first, halves).and_then(|a| {
-            touch_handle(&client, &second, halves).map(|b| format!("first=[{a}] second=[{b}]"))
+        let first = client.empty(halves as usize);
+        let second = client.empty(halves as usize);
+        let both = touch_handle(&client, &first, halves as usize).and_then(|a| {
+            touch_handle(&client, &second, halves as usize)
+                .map(|b| format!("first=[{a}] second=[{b}]"))
         });
-        eprintln!(
-            "M3-7 {device} probe=\"two L/2 at once\" request_mib={:.2} each {}",
-            halves as f64 / MIB as f64,
-            match both {
-                Ok(text) => format!("ok=true {text}"),
-                Err(err) => format!("ok=false error=\"{}\"", first_line(&err)),
+        match both {
+            Ok(text) => eprintln!(
+                "M3-7 {device} probe=\"two L/2 at once\" request_bytes={halves} each \
+                 expected_ok=true ok=true {text}"
+            ),
+            Err(err) => {
+                eprintln!(
+                    "M3-7 {device} probe=\"two L/2 at once\" request_bytes={halves} each \
+                     expected_ok=true ok=false"
+                );
+                print_error_chain(device, &err);
             }
-        );
+        }
         drop((first, second));
         let _ = client.memory_cleanup();
     }
 }
 
+/// One probe's outcome: a one-line summary and, for a failure, the whole error text.
+struct ProbeReport {
+    summary: String,
+    error: String,
+}
+
+/// Prints `error` (every line of its chain) under a probe's line, at most 60 lines.
+fn print_error_chain(device: DeviceId, error: &str) {
+    const MAX_LINES: usize = 60;
+    let lines: Vec<&str> = error.lines().filter(|l| !l.trim().is_empty()).collect();
+    for line in lines.iter().take(MAX_LINES) {
+        eprintln!("M3-7 {device}   | {line}");
+    }
+    if lines.len() > MAX_LINES {
+        eprintln!(
+            "M3-7 {device}   | … {} more lines (a backtrace; RUST_BACKTRACE=0 drops it)",
+            lines.len() - MAX_LINES
+        );
+    }
+}
+
 /// Allocates `bytes` on `client` (in the persistent pool if `persistent`) and touches the
-/// buffer's ends in a kernel; one `key=value` report.
-fn touch_buffer(client: &cubecl::client::Client, bytes: usize, persistent: bool) -> String {
+/// buffer's ends in a kernel. Returns whether that worked, and the report.
+fn touch_buffer(
+    client: &cubecl::client::Client,
+    bytes: usize,
+    persistent: bool,
+) -> (bool, ProbeReport) {
     let allocate = || {
         if persistent {
             client.memory_persistent_allocation((), |()| client.empty(bytes))
@@ -607,19 +633,34 @@ fn touch_buffer(client: &cubecl::client::Client, bytes: usize, persistent: bool)
             client.empty(bytes)
         }
     };
+    let failed = |kind: &str, error: String| {
+        (
+            false,
+            ProbeReport {
+                summary: format!("ok=false {kind}=\"{}\"", first_line(&error)),
+                error,
+            },
+        )
+    };
     // A failing allocation may panic inside CubeCL instead of returning, so catch it: this is a
     // diagnostic and must report every probe.
     let handle = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(allocate)) {
         Ok(handle) => handle,
-        Err(panic) => return format!("ok=false panicked=\"{}\"", first_line(&panic_text(panic))),
+        Err(panic) => return failed("panicked", panic_text(panic)),
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         touch_handle(client, &handle, bytes)
     }));
     match result {
-        Ok(Ok(text)) => format!("ok=true {text}"),
-        Ok(Err(err)) => format!("ok=false error=\"{}\"", first_line(&err)),
-        Err(panic) => format!("ok=false panicked=\"{}\"", first_line(&panic_text(panic))),
+        Ok(Ok(text)) => (
+            true,
+            ProbeReport {
+                summary: format!("ok=true {text}"),
+                error: String::new(),
+            },
+        ),
+        Ok(Err(err)) => failed("error", err),
+        Err(panic) => failed("panicked", panic_text(panic)),
     }
 }
 
@@ -641,7 +682,7 @@ fn touch_handle(
         buffer(handle, words, 4, "the probed buffer").map_err(|err| err.to_string())?,
         buffer(&out, 3, 4, "the probe's output").map_err(|err| err.to_string())?,
     );
-    let read = client.read_one(out).map_err(|err| format!("{err:?}"))?;
+    let read = client.read_one(out).map_err(|err| format!("{err}"))?;
     let word = |i: usize| {
         u32::from_le_bytes([
             read[4 * i],

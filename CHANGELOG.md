@@ -16,8 +16,11 @@ All notable changes to Polypous are documented here. The format follows
   contraction included. Accumulation is `f32`, and `f16`/`bf16` activations and outputs are
   converted with one rounding in the kernels. A weight larger than the device's largest buffer is
   read in row chunks, one launch per chunk, with every size checked before anything is allocated;
-  an output that doesn't fit is `OutputTooLarge`. The backend's kernel-access helper gains
-  `flat_cube_parts` for reading an input's elements in row-major order.
+  an output that doesn't fit is `OutputTooLarge`. The device's largest buffer is CubeCL's
+  `max_page_size` rounded down to the memory alignment, the most CubeCL actually allocates: the
+  Iris Xe reports an unaligned limit, and a request just below it failed inside CubeCL (M3-7). The
+  backend's kernel-access helper gains `flat_cube_parts` for reading an input's elements in
+  row-major order.
 - The `cuda`, `vulkan` and `metal` features of `polypous-runtime`, `polypous` and `polypous-cli`
   now also enable `polypous-quant`'s, so a GPU build has the quantized kernels for the devices it
   can use (and CI runs their GPU tests on lavapipe).
