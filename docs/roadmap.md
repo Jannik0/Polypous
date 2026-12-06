@@ -104,6 +104,9 @@ Scope: [Placement spec](specs/placement.md).
 - Mixed GPU + CPU execution with activation transfer at boundaries.
 - Disk streaming: mmap, background prefetch, bounded staging buffers.
 - Fallback on backend init failure and on out-of-memory (re-plan with smaller budget).
+- `bf16` weights of `nn.linear`/`nn.embedding` kept as `bf16` on devices without `bf16` compute
+  (Vulkan), read by `polypous-quant`'s kernels ([#176](https://github.com/Jannik0/Polypous/issues/176);
+  owner decision on #173).
 
 **Exit:** all v1 LLM scenarios from the [project brief](project-brief.md#6-v1-target) pass:
 7B Q4_K_M interactive on T1 and on a CPU-only run; a 30B+ Q4 model runs on T1 using all three tiers
