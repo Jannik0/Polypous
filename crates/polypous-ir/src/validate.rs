@@ -734,7 +734,9 @@ impl<'g> Validator<'g> {
                 crate::json::Value::Array(a) => Some(a.len()),
                 _ => None,
             });
-        ops::ports_of(&op.op, split_sizes)
+        ops::ports_of(&op.op, split_sizes, |name| {
+            op.inputs.iter().any(|(n, _)| n == name)
+        })
     }
 
     fn check_op_node(&mut self, node: &'g Node, op: &'g OpNode, p: &str) {

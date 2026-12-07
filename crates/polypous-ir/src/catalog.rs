@@ -1,4 +1,4 @@
-//! The M1 op catalog, `docs/specs/graph-ir.md` §3.2 and §3.3.
+//! The op catalog, `docs/specs/graph-ir.md` §3.2 and §3.3 (M1) and §3.4 (the `transformer` opset, M3).
 //!
 //! One [`OpDef`] per table row, in table order. Each entry is written so that it can be checked
 //! against its row at a glance: inputs with their dtype class (§3.1.1) and rank range, params,
@@ -13,7 +13,7 @@
 use crate::dtype::Dtype;
 
 /// The opsets this version supports, with their supported version.
-pub const SUPPORTED_OPSETS: &[(&str, u64)] = &[("core", 1), ("nn", 1)];
+pub const SUPPORTED_OPSETS: &[(&str, u64)] = &[("core", 1), ("nn", 1), ("transformer", 1)];
 
 /// A dtype class (§3.1.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -90,6 +90,10 @@ pub struct InputDef {
     pub min_rank: usize,
     /// Largest allowed rank (`rank_mismatch` above).
     pub max_rank: usize,
+    /// An optional input (`?` in the spec; only `transformer.attention`'s cache inputs). The
+    /// optional inputs of an op form one group: they are given all together or not at all, and a
+    /// partial group is `missing_input` naming the absent ones (§3.4.2).
+    pub optional: bool,
 }
 
 /// An op param (`nn` ops only). Params are graph params of dtype `float`, seen in the compute dtype.
@@ -140,6 +144,8 @@ pub enum FloatRange {
     Probability,
     /// `0 ≤ v ≤ 1` (`nn.batch_norm` `momentum`).
     UnitInterval,
+    /// `> 0` and finite (the `transformer` attributes, §3.4: every `float` attribute is finite).
+    FinitePositive,
 }
 
 impl FloatRange {
@@ -150,6 +156,7 @@ impl FloatRange {
             FloatRange::Positive => v > 0.0,
             FloatRange::Probability => (0.0..1.0).contains(&v),
             FloatRange::UnitInterval => (0.0..=1.0).contains(&v),
+            FloatRange::FinitePositive => v > 0.0 && v.is_finite(),
         }
     }
 
@@ -159,6 +166,7 @@ impl FloatRange {
             FloatRange::Positive => "> 0",
             FloatRange::Probability => "0 <= p < 1",
             FloatRange::UnitInterval => "0 <= v <= 1",
+            FloatRange::FinitePositive => "finite and > 0",
         }
     }
 }
@@ -348,6 +356,9 @@ pub struct OutputDef {
     pub name: &'static str,
     /// Dtype rule.
     pub dtype: OutDtype,
+    /// The port exists only when this optional input is given (`transformer.attention`'s
+    /// `k_cache`/`v_cache` ports, §3.4.2); `None` for ports that always exist.
+    pub with_input: Option<&'static str>,
 }
 
 /// The output ports of an op.
@@ -370,6 +381,9 @@ pub enum Differentiable {
     Only(&'static [&'static str]),
     /// `core.cast`: only from a float dtype to a float dtype.
     FloatToFloat,
+    /// No gradient, and a graph that contains the op can't be trained (§3.1.11, "Inference-only
+    /// ops"; the `transformer` ops of §3.4).
+    InferenceOnly,
 }
 
 impl Differentiable {
@@ -383,6 +397,7 @@ impl Differentiable {
                 format!("yes ({})", list.join(", "))
             }
             Differentiable::FloatToFloat => "float → float only".into(),
+            Differentiable::InferenceOnly => "no (inference only)".into(),
         }
     }
 }
@@ -466,6 +481,10 @@ pub enum ShapeRule {
     GroupNorm,
     /// `nn.rms_norm`.
     RmsNorm,
+    /// `transformer.rope` (§3.4.1).
+    Rope,
+    /// `transformer.attention` (§3.4.2).
+    Attention,
 }
 
 /// One op of the catalog.
@@ -507,6 +526,11 @@ impl OpDef {
     pub fn attr(&self, name: &str) -> Option<&'static AttrDef> {
         self.attrs.iter().find(|a| a.name == name)
     }
+
+    /// Whether the op has no gradient and can't be trained (§3.1.11, "Inference-only ops").
+    pub fn is_inference_only(&self) -> bool {
+        self.differentiable == Differentiable::InferenceOnly
+    }
 }
 
 /// Looks an op up by its full name.
@@ -523,6 +547,7 @@ const fn input(name: &'static str, dtype: InDtype) -> InputDef {
         variadic: false,
         min_rank: 1,
         max_rank: 6,
+        optional: false,
     }
 }
 
@@ -533,6 +558,23 @@ const fn ranked(name: &'static str, dtype: InDtype, min_rank: usize, max_rank: u
         variadic: false,
         min_rank,
         max_rank,
+        optional: false,
+    }
+}
+
+const fn opt_ranked(
+    name: &'static str,
+    dtype: InDtype,
+    min_rank: usize,
+    max_rank: usize,
+) -> InputDef {
+    InputDef {
+        name,
+        dtype,
+        variadic: false,
+        min_rank,
+        max_rank,
+        optional: true,
     }
 }
 
@@ -577,7 +619,11 @@ const fn def(name: &'static str, ty: AttrType, default: &'static str) -> AttrDef
 }
 
 const fn port(dtype: OutDtype) -> OutputDef {
-    OutputDef { name: "out", dtype }
+    OutputDef {
+        name: "out",
+        dtype,
+        with_input: None,
+    }
 }
 
 const OUT_T_A: Outputs = Outputs::Fixed(&[port(OutDtype::Same("a"))]);
@@ -745,7 +791,10 @@ const fn activation(name: &'static str, attrs: &'static [AttrDef]) -> OpDef {
     nn(name, X_C, &[], attrs, ShapeRule::Unary)
 }
 
-/// Every M1 op, in the order of the spec tables (§3.2, then §3.3).
+/// `transformer` `float` attributes: finite and `> 0` (§3.4).
+const FINITE_POSITIVE: AttrType = T::Float(FloatRange::FinitePositive);
+
+/// Every op, in the order of the spec tables (§3.2, §3.3, then §3.4).
 pub const OPS: &[OpDef] = &[
     // §3.2 Elementwise
     binary("core.add", AB_N),
@@ -839,6 +888,7 @@ pub const OPS: &[OpDef] = &[
             variadic: true,
             min_rank: 1,
             max_rank: 6,
+            optional: false,
         }],
         params: &[],
         attrs: &[AXIS],
@@ -988,10 +1038,12 @@ pub const OPS: &[OpDef] = &[
             OutputDef {
                 name: "values",
                 dtype: OutDtype::Same("x"),
+                with_input: None,
             },
             OutputDef {
                 name: "indices",
                 dtype: OutDtype::Attr,
+                with_input: None,
             },
         ]),
         shape: ShapeRule::TopK,
@@ -1138,6 +1190,67 @@ pub const OPS: &[OpDef] = &[
         ],
     ),
     activation("nn.mish", &[]),
+    // §3.4 `transformer` (M3). Ranges that depend on other attributes or on the inputs (`rotary_dim`
+    // even and at most `head_dim`, the `scaling` attributes, `high_freq_factor >
+    // low_freq_factor`, `window` only with `sliding`) are checked by shape inference.
+    OpDef {
+        name: "transformer.rope",
+        inputs: &[ranked("x", Cl(F), 4, 4), ranked("positions", Cl(I), 2, 2)],
+        params: &[opt_param("freq_factors", "[rotary_dim / 2]")],
+        attrs: &[
+            req("style", T::Enum(&["neox", "interleaved"])),
+            req("theta", FINITE_POSITIVE),
+            opt("rotary_dim", T::Int { min: Some(2) }),
+            def(
+                "scaling",
+                T::Enum(&["none", "linear", "llama3"]),
+                "\"none\"",
+            ),
+            opt("factor", FINITE_POSITIVE),
+            opt("low_freq_factor", FINITE_POSITIVE),
+            opt("high_freq_factor", FINITE_POSITIVE),
+            opt("original_max_position", T::Int { min: Some(1) }),
+        ],
+        outputs: OUT_T_X,
+        shape: ShapeRule::Rope,
+        differentiable: Differentiable::InferenceOnly,
+    },
+    OpDef {
+        name: "transformer.attention",
+        inputs: &[
+            ranked("q", Cl(F), 4, 4),
+            ranked("k", Same("q"), 4, 4),
+            ranked("v", Same("q"), 4, 4),
+            // The cache inputs may have any float dtype, independently of `q` and of each other
+            // (§3.1.2, "KV cache exception").
+            opt_ranked("k_cache", Cl(F), 4, 4),
+            opt_ranked("v_cache", Cl(F), 4, 4),
+            // Any rank: a shape other than [1] is `shape_mismatch` on `past` (§3.4.2).
+            opt_ranked("past", Cl(I), 1, 6),
+        ],
+        params: &[],
+        attrs: &[
+            req("mask", T::Enum(&["none", "causal", "sliding"])),
+            opt("window", T::Int { min: Some(1) }),
+            opt("scale", FINITE_POSITIVE),
+            opt("softcap", FINITE_POSITIVE),
+        ],
+        outputs: Outputs::Fixed(&[
+            port(OutDtype::Same("q")),
+            OutputDef {
+                name: "k_cache",
+                dtype: OutDtype::Same("k_cache"),
+                with_input: Some("k_cache"),
+            },
+            OutputDef {
+                name: "v_cache",
+                dtype: OutDtype::Same("v_cache"),
+                with_input: Some("v_cache"),
+            },
+        ]),
+        shape: ShapeRule::Attention,
+        differentiable: Differentiable::InferenceOnly,
+    },
 ];
 
 #[cfg(test)]
@@ -1146,7 +1259,7 @@ mod tests {
 
     #[test]
     fn names_are_unique_and_in_supported_opsets() {
-        assert_eq!(OPS.len(), 78);
+        assert_eq!(OPS.len(), 80);
         let unique: std::collections::HashSet<_> = OPS.iter().map(|o| o.name).collect();
         assert_eq!(unique.len(), OPS.len());
         for op in OPS {

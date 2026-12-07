@@ -321,8 +321,11 @@ fn unsupported_opset() {
     doc["opsets"]["nn"] = json!(2);
     assert_only(&doc, ErrorCode::UnsupportedOpset, "/opsets/nn");
     let mut doc = base();
-    doc["opsets"]["transformer"] = json!(1);
+    doc["opsets"]["transformer"] = json!(2);
     assert_only(&doc, ErrorCode::UnsupportedOpset, "/opsets/transformer");
+    let mut doc = base();
+    doc["opsets"]["audio"] = json!(1);
+    assert_only(&doc, ErrorCode::UnsupportedOpset, "/opsets/audio");
 }
 
 #[test]
@@ -609,8 +612,8 @@ fn unknown_op() {
     assert_only(&doc, ErrorCode::UnknownOp, "/nodes/0/op");
     let mut doc = base();
     doc["opsets"]["transformer"] = json!(1);
-    doc["nodes"][0]["op"] = json!("transformer.rope");
-    assert_only(&doc, ErrorCode::UnsupportedOpset, "/opsets/transformer");
+    doc["nodes"][0]["op"] = json!("transformer.moe");
+    assert_only(&doc, ErrorCode::UnknownOp, "/nodes/0/op");
 }
 
 #[test]

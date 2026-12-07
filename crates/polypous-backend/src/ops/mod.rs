@@ -30,6 +30,7 @@
 //! | `pool.rs` | `nn.max_pool2d avg_pool2d adaptive_avg_pool2d` |
 //! | `norm.rs` | `nn.batch_norm` (both modes) `layer_norm group_norm rms_norm` |
 //! | `activation.rs` | `nn.relu leaky_relu gelu gelu_tanh silu sigmoid softplus mish` |
+//! | `transformer.rs` | `transformer.rope attention` (§3.4, M3): composed of the ops above, see its documentation |
 //!
 //! Reference tests live in `tests/reference_*.rs`, one test binary per op family, and share the
 //! fixture harness in `tests/reference/common.rs` (testing-strategy.md §6). A new family adds
@@ -66,6 +67,8 @@
 //! | `nn.batch_norm`, `layer_norm`, `group_norm`, `rms_norm` | The same names: [`batch_norm`](DynTensor::batch_norm), [`layer_norm`](DynTensor::layer_norm), [`group_norm`](DynTensor::group_norm), [`rms_norm`](DynTensor::rms_norm) |
 //! | `nn.batch_norm`, `nn.dropout` in training mode (graph-ir.md §3.1.10) | [`batch_norm_training`](DynTensor::batch_norm_training), returning `(out, new_running_mean, new_running_var)`; [`dropout_training`](DynTensor::dropout_training), with the caller's `bool` keep mask |
 //! | `nn.relu`, `leaky_relu`, `gelu`, `gelu_tanh`, `silu`, `sigmoid`, `softplus`, `mish` | The same names |
+//! | `transformer.rope` | [`DynTensor::rope`], called on `x` with `positions`, the optional `freq_factors` param and [`RopeOptions`]; [`DynTensor::read_freq_factors`] checks a `freq_factors` tensor (also at weight load) |
+//! | `transformer.attention` | [`DynTensor::attention`], called on `q` with `k`, `v`, an optional [`KvCache`] (the caches and `past`, read with [`DynTensor::read_past`]) and [`AttentionOptions`]; returns an [`AttentionOutput`] |
 //!
 //! # Arguments of the shape, indexing and creation ops
 //!
@@ -349,6 +352,12 @@ mod reduce;
 mod shape;
 mod softmax;
 mod topk;
+mod transformer;
+
+pub use transformer::{
+    AttentionMask, AttentionOptions, AttentionOutput, KvCache, MAX_POSITION, RopeOptions,
+    RopeScaling, RopeStyle,
+};
 
 use crate::device::DeviceId;
 use burn::tensor::Shape;

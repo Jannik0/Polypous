@@ -1,11 +1,11 @@
-//! The op catalog against the spec tables (`docs/specs/graph-ir.md` §3.2, §3.3) and against the op
-//! fixtures (`fixtures/small/ops`, testing-strategy.md §3.2).
+//! The op catalog against the spec tables (`docs/specs/graph-ir.md` §3.2, §3.3, §3.4) and against
+//! the op fixtures (`fixtures/small/ops`, testing-strategy.md §3.2, §3.11).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
 
 use std::path::{Path, PathBuf};
 
-use polypous_ir::catalog::{self, InDtype, OpDef, Outputs, Presence};
+use polypous_ir::catalog::{self, InDtype, OpDef, OutDtype, Outputs, Presence};
 use polypous_ir::{ComputeDtype, Dtype, NodeInfo, ValidateOptions};
 use serde_json::{Value, json};
 
@@ -28,14 +28,15 @@ impl Row {
     }
 }
 
-/// The rows of every table in §3.2 and §3.3 whose first cell is a backticked op name.
+/// The rows of every table in §3.2, §3.3 and §3.4 whose first cell is a backticked op name.
 fn spec_rows() -> Vec<Row> {
     let text = std::fs::read_to_string(repo_root().join("docs/specs/graph-ir.md")).unwrap();
     let start = text.find("\n### 3.2 ").expect("§3.2");
-    let end = text.find("\n### 3.4 ").expect("§3.4");
+    let end = text.find("\n### 3.5 ").expect("§3.5");
     let mut rows = Vec::new();
     let mut headers: Vec<String> = Vec::new();
-    for line in text[start..end].lines() {
+    let lines: Vec<&str> = text[start..end].lines().collect();
+    for (i, line) in lines.iter().enumerate() {
         if !line.starts_with('|') {
             continue;
         }
@@ -45,11 +46,13 @@ fn spec_rows() -> Vec<Row> {
             .split(" | ")
             .map(|c| c.trim().to_owned())
             .collect();
-        if cells[0] == "Op" {
-            headers = cells;
+        // A header row (followed by the `|---|` row) starts a table; only op tables count
+        // (§3.4 has other tables whose first cells are backticked, such as `scaling`'s).
+        if lines.get(i + 1).is_some_and(|next| next.starts_with("|-")) {
+            headers = if cells[0] == "Op" { cells } else { Vec::new() };
             continue;
         }
-        if !cells[0].starts_with('`') {
+        if headers.is_empty() || !cells[0].starts_with('`') {
             continue;
         }
         assert_eq!(cells.len(), headers.len(), "{line}");
@@ -83,8 +86,9 @@ fn spec_inputs(cell: &str) -> Vec<(String, String)> {
     out
 }
 
-/// `(name, optional)` of the Params column: `` `weight` `[out, in]`, `bias?` `[out]` ``.
-fn spec_params(cell: &str) -> Vec<(String, bool)> {
+/// `(name, optional, shape)` of the Params column: `` `weight` `[out, in]`, `bias?` `[out]` ``, or
+/// with the dtype written out (§3.4): `` `freq_factors?`: `float`, `[rotary_dim / 2]` ``.
+fn spec_params(cell: &str) -> Vec<(String, bool, String)> {
     if cell == "—" {
         return Vec::new();
     }
@@ -92,10 +96,21 @@ fn spec_params(cell: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut i = 1;
     while i + 2 < parts.len() {
+        let name = parts[i];
+        let param = |shape: &str| {
+            (
+                name.trim_end_matches('?').to_owned(),
+                name.ends_with('?'),
+                shape.to_owned(),
+            )
+        };
         if parts[i + 1] == " " {
-            let name = parts[i];
-            out.push((name.trim_end_matches('?').to_owned(), name.ends_with('?')));
+            out.push(param(parts[i + 2]));
             i += 4;
+        } else if parts[i + 1] == ": " && parts[i + 2] == "float" && i + 4 < parts.len() {
+            assert_eq!(parts[i + 3], ", ", "{cell}");
+            out.push(param(parts[i + 4]));
+            i += 6;
         } else {
             i += 2;
         }
@@ -129,7 +144,10 @@ fn spec_attrs(cell: &str) -> Vec<(String, String, String)> {
 fn catalog_inputs(op: &OpDef) -> Vec<(String, String)> {
     op.inputs
         .iter()
-        .map(|i| (i.name.to_owned(), i.dtype.letter().to_owned()))
+        .map(|i| {
+            let optional = if i.optional { "?" } else { "" };
+            (format!("{}{optional}", i.name), i.dtype.letter().to_owned())
+        })
         .collect()
 }
 
@@ -149,11 +167,36 @@ fn catalog_attrs(op: &OpDef) -> Vec<(String, String, String)> {
 
 fn catalog_outputs(op: &OpDef) -> String {
     match op.outputs {
-        Outputs::Fixed(outs) => outs
-            .iter()
-            .map(|o| format!("`{}`: `{}`", o.name, o.dtype.spec()))
-            .collect::<Vec<_>>()
-            .join(", "),
+        Outputs::Fixed(outs) => {
+            let always: Vec<String> = outs
+                .iter()
+                .filter(|o| o.with_input.is_none())
+                .map(|o| format!("`{}`: `{}`", o.name, o.dtype.spec()))
+                .collect();
+            // Ports that exist only with an optional input (`transformer.attention`'s cache
+            // ports, §3.4.2) have the dtype of that input.
+            let conditional: Vec<String> = outs
+                .iter()
+                .filter(|o| o.with_input.is_some())
+                .map(|o| {
+                    assert_eq!(
+                        o.dtype,
+                        OutDtype::Same(o.with_input.unwrap()),
+                        "{}",
+                        op.name
+                    );
+                    format!("`{}`", o.name)
+                })
+                .collect();
+            let mut cell = always.join(", ");
+            if !conditional.is_empty() {
+                cell.push_str(&format!(
+                    "; with the cache: {}, each the dtype of its input",
+                    conditional.join(", ")
+                ));
+            }
+            cell
+        }
         Outputs::Split => "`0`…`n-1`: `T`".to_owned(),
     }
 }
@@ -175,10 +218,10 @@ fn catalog_matches_spec_tables() {
             "{}: inputs",
             row.op
         );
-        let params: Vec<(String, bool)> = op
+        let params: Vec<(String, bool, String)> = op
             .params
             .iter()
-            .map(|p| (p.name.to_owned(), p.optional))
+            .map(|p| (p.name.to_owned(), p.optional, p.shape.to_owned()))
             .collect();
         assert_eq!(
             params,
@@ -186,13 +229,6 @@ fn catalog_matches_spec_tables() {
             "{}: params",
             row.op
         );
-        let shapes: Vec<&str> = op.params.iter().map(|p| p.shape).collect();
-        let spec_shapes: Vec<&str> = spans(row.cell("Params"))
-            .into_iter()
-            .skip(1)
-            .step_by(2)
-            .collect();
-        assert_eq!(shapes, spec_shapes, "{}: param shapes", row.op);
         assert_eq!(
             catalog_attrs(op),
             spec_attrs(row.cell("Attributes")),
@@ -226,7 +262,14 @@ fn spec_row_parsers() {
     );
     assert_eq!(
         spec_params("`weight` `[out, in]`, `bias?` `[out]`"),
-        vec![("weight".into(), false), ("bias".into(), true)]
+        vec![
+            ("weight".into(), false, "[out, in]".into()),
+            ("bias".into(), true, "[out]".into())
+        ]
+    );
+    assert_eq!(
+        spec_params("`freq_factors?`: `float`, `[rotary_dim / 2]` (only with `scaling: \"none\"`)"),
+        vec![("freq_factors".into(), true, "[rotary_dim / 2]".into())]
     );
     assert_eq!(
         spec_attrs("`dim: int[]?` (non-empty), `keepdim: bool = false`"),
@@ -257,6 +300,8 @@ fn graph_for(sidecar: &Value) -> (Value, ValidateOptions) {
     let mut node_params = serde_json::Map::new();
     let mut variadic = Vec::new();
     let mut compute = None;
+    let mut state = Vec::new();
+    let mut state_updates = serde_json::Map::new();
     for t in sidecar["inputs"].as_array().unwrap() {
         let name = t["name"].as_str().unwrap();
         let dtype = dtype_of(t["dtype"].as_str().unwrap());
@@ -264,6 +309,14 @@ fn graph_for(sidecar: &Value) -> (Value, ValidateOptions) {
             params.push(json!({ "name": name, "dtype": "float", "shape": t["shape"] }));
             node_params.insert(name.into(), json!(name));
             compute.get_or_insert(dtype);
+            continue;
+        }
+        if KV_CACHE_INPUTS.contains(&name) && op_name == "transformer.attention" {
+            // A KV cache entry (graph-ir.md §3.4.2): state of the root, updated by the port of
+            // the same name, with no other use. Its port is checked through the analysis.
+            state.push(json!({ "name": name, "dtype": t["dtype"], "shape": t["shape"] }));
+            state_updates.insert(name.into(), json!(format!("n:{name}")));
+            node_inputs.insert(name.into(), json!(name));
             continue;
         }
         inputs.push(json!({ "name": name, "dtype": t["dtype"], "shape": t["shape"] }));
@@ -296,7 +349,9 @@ fn graph_for(sidecar: &Value) -> (Value, ValidateOptions) {
         );
         params.push(json!({ "name": name, "dtype": "float", "shape": t["shape"] }));
         node_params.insert(name.into(), json!(name));
-        compute.get_or_insert(dtype_of(t["dtype"].as_str().unwrap()));
+        if !F32_PARAMS.contains(&name) {
+            compute.get_or_insert(dtype_of(t["dtype"].as_str().unwrap()));
+        }
     }
     if let Some(v) = op.inputs.iter().find(|i| i.variadic) {
         node_inputs.insert(v.name.into(), json!(variadic));
@@ -306,6 +361,8 @@ fn graph_for(sidecar: &Value) -> (Value, ValidateOptions) {
         .unwrap()
         .iter()
         .enumerate()
+        // The cache ports update state instead (above).
+        .filter(|(_, o)| !o["name"].as_str().unwrap().starts_with("new_"))
         .map(|(k, o)| {
             let port = match op.outputs {
                 Outputs::Fixed(outs) => outs[k].name.to_owned(),
@@ -317,9 +374,10 @@ fn graph_for(sidecar: &Value) -> (Value, ValidateOptions) {
     let opset = op.opset();
     let graph = json!({
         "format": "polypous.graph", "format_version": 1, "opsets": { opset: 1 },
-        "inputs": inputs, "outputs": outputs, "params": params,
+        "inputs": inputs, "outputs": outputs, "params": params, "state": state,
         "nodes": [ { "id": "n", "op": op_name, "inputs": node_inputs, "params": node_params,
-                     "attrs": sidecar["attributes"] } ]
+                     "attrs": sidecar["attributes"] } ],
+        "state_updates": state_updates
     });
     let compute_dtype = match compute {
         Some(Dtype::F16) => ComputeDtype::F16,
@@ -329,9 +387,17 @@ fn graph_for(sidecar: &Value) -> (Value, ValidateOptions) {
     (graph, ValidateOptions { compute_dtype })
 }
 
+/// `transformer.attention`'s cache inputs, which a one-node graph holds as state (§3.4.2).
+const KV_CACHE_INPUTS: [&str; 2] = ["k_cache", "v_cache"];
+
+/// Params an op reads as `f32` values, stored as `F32` whatever the compute dtype
+/// (testing-strategy.md §3.2's params rule; graph-ir.md §3.4.1).
+const F32_PARAMS: [&str; 1] = ["freq_factors"];
+
 /// The `params` key of a sidecar (testing-strategy.md §3.2): present exactly for ops with params,
 /// listing the params that are present in catalog order, every required one included, each in the
-/// dtype of the case's float input (the compute dtype).
+/// compute dtype (the dtype of the case's first float input, or of its first param if it has no
+/// float input, as `nn.embedding`), except the params of [`F32_PARAMS`], which are `f32`.
 fn check_params_key(case: &str, sidecar: &Value) {
     let op = catalog::lookup(sidecar["op"].as_str().unwrap()).unwrap();
     let Some(listed) = sidecar.get("params") else {
@@ -365,11 +431,33 @@ fn check_params_key(case: &str, sidecar: &Value) {
             p.name
         );
     }
+    let float_input = sidecar["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["dtype"].as_str())
+        .find(|d| matches!(*d, "f32" | "f16" | "bf16"));
+    let mut compute = float_input;
     for p in listed.as_array().unwrap() {
+        let dtype = p["dtype"].as_str();
         assert!(
-            matches!(p["dtype"].as_str(), Some("f32" | "f16" | "bf16")),
+            matches!(dtype, Some("f32" | "f16" | "bf16")),
             "{case}: param {p} is not a float tensor"
         );
+        if F32_PARAMS.contains(&p["name"].as_str().unwrap()) {
+            assert_eq!(
+                dtype,
+                Some("f32"),
+                "{case}: param {p} must be stored as F32"
+            );
+        } else {
+            let want = *compute.get_or_insert(dtype.unwrap());
+            assert_eq!(
+                dtype,
+                Some(want),
+                "{case}: param {p} is not in the compute dtype"
+            );
+        }
     }
 }
 
@@ -379,16 +467,6 @@ fn catalog_matches_fixtures() {
     let mut sidecars: Vec<PathBuf> = Vec::new();
     for op_dir in std::fs::read_dir(&dir).unwrap() {
         let op_dir = op_dir.unwrap().path();
-        // The `transformer` opset (graph-ir.md §3.4) enters the catalog with its implementation
-        // task, #145, which removes this skip; its fixtures (testing-strategy.md §3.11) are
-        // committed first.
-        if op_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("transformer."))
-        {
-            continue;
-        }
         for f in std::fs::read_dir(&op_dir).unwrap() {
             let f = f.unwrap().path();
             if f.extension().is_some_and(|e| e == "json") {
@@ -414,6 +492,7 @@ fn catalog_matches_fixtures() {
         let NodeInfo::Op(info) = &analysis.nodes[0] else {
             panic!("{case}: not an op node");
         };
+        // Every port, the cache ports included (they update state, so they are no graph outputs).
         let expected = sidecar["outputs"].as_array().unwrap();
         assert_eq!(info.outputs.len(), expected.len(), "{case}: output count");
         for ((port, got), want) in info.outputs.iter().zip(expected) {

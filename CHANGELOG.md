@@ -7,6 +7,19 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The `transformer` opset (#145, graph-ir.md §3.4): `transformer.rope` and
+  `transformer.attention` in the `polypous-ir` catalog, with validation and shape inference, and
+  as `DynTensor::rope` and `DynTensor::attention` in `polypous-backend`, composed of existing ops.
+  `rope` computes its cos/sin table on the host in `f64` and rounds it once to `f32` (correct at
+  every position up to 2^31 − 1), supports the `neox` and `interleaved` styles, partial rotary
+  with bit-exact pass-through, `none`/`linear`/`llama3` scaling and GGUF's `freq_factors`.
+  `attention` handles grouped query heads without copying keys and values, the `causal`, `none`
+  and `sliding` masks, `scale`, `softcap`, `v_dim ≠ head_dim`, and a KV cache of any float dtype
+  written in place at `[past, past + seq)`. Both compute in `f32` in every dtype and are inference
+  only: tracked inputs are refused (`TensorError::InferenceOnly`). Positions, `freq_factors`
+  values and `past` are checked before anything runs (`TensorError::InvalidValue`). Validation
+  gains the error code `invalid_kv_cache`, and the cache inputs are the catalog's first optional
+  inputs (given together or not at all). The runtime maps the ops with sessions (#146).
 - GPU kernels for the quantized ops in `polypous-quant` (#144, quantization.md §5.1, ADR-0015).
   `dequantize`, `qmatvec`, `qmatmul` and `qget_rows` now run on a weight stored on a `cuda`,
   `vulkan` or `metal` device, in CubeCL kernels written once for all three: the blocks are read

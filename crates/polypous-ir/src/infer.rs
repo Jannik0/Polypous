@@ -18,7 +18,7 @@ use crate::analysis::{
     SymbolInfo, ValueInfo, shape_string,
 };
 use crate::catalog::{
-    self, AttrDef, AttrType, InDtype, OpDef, OutDtype, Outputs, Presence, ShapeRule,
+    self, AttrDef, AttrType, InDtype, InputDef, OpDef, OutDtype, Outputs, Presence, ShapeRule,
 };
 use crate::diag::{Diagnostic, ErrorCode, Item, ValidationReport};
 use crate::dim::{DimError, DimExpr};
@@ -32,6 +32,9 @@ use crate::validate::ValidateOptions;
 
 use limits::{MAX_CONCAT_SPLIT, MAX_CONSTANT_ELEMENTS};
 
+#[path = "infer_transformer.rs"]
+mod transformer;
+
 /// Runs checks 4 (signatures), 6, 7 and 8 on a graph whose limits hold. Returns the diagnostics and,
 /// if every node was inferred, the analysis.
 pub(crate) fn run(
@@ -39,6 +42,11 @@ pub(crate) fn run(
     options: &ValidateOptions,
 ) -> (ValidationReport, Option<Analysis>) {
     let mut inf = Inferrer::new(graph, options);
+    let mut kv = Vec::new();
+    transformer::check_kv_caches(graph, &mut kv);
+    for d in kv {
+        inf.push(d);
+    }
     let mut scope = Scope::default();
     let mut inputs = Vec::new();
     for input in &graph.inputs {
@@ -782,6 +790,11 @@ impl<'g> Inferrer<'g> {
             id,
             p,
             def,
+            present: def
+                .inputs
+                .iter()
+                .map(|d| op.inputs.iter().any(|(n, _)| n == d.name))
+                .collect(),
             compute: self.compute,
             attrs: Attrs::default(),
             defaulted: Vec::new(),
@@ -811,6 +824,8 @@ impl<'g> Inferrer<'g> {
                         }
                     }
                 }
+                // An absent optional input (the whole group is absent, or check 4 reported it).
+                None if d.optional => {}
                 _ => known = false,
             }
             inputs.push(vals);
@@ -861,7 +876,11 @@ impl<'g> Inferrer<'g> {
         let mut outputs = Vec::with_capacity(shapes.len());
         match def.outputs {
             Outputs::Fixed(defs) => {
-                for (o, shape) in defs.iter().zip(shapes) {
+                let present = defs.iter().filter(|o| {
+                    o.with_input
+                        .is_none_or(|i| op.inputs.iter().any(|(n, _)| n == i))
+                });
+                for (o, shape) in present.zip(shapes) {
                     let input_dtype = |name: &str| {
                         def.inputs
                             .iter()
@@ -916,6 +935,8 @@ struct Cx<'a> {
     id: &'a str,
     p: &'a str,
     def: &'static OpDef,
+    /// Whether each input of `def.inputs` is given (optional inputs may be absent).
+    present: Vec<bool>,
     compute: Dtype,
     attrs: Attrs,
     /// Attributes that took their default.
@@ -1056,13 +1077,29 @@ impl Cx<'_> {
                 },
             }
         }
+        let given = |d: &InputDef| op.inputs.iter().any(|(n, _)| n == d.name);
+        // The optional inputs form one group (§3.4.2: the cache inputs come together).
+        let optional: Vec<&InputDef> = def.inputs.iter().filter(|d| d.optional).collect();
+        let some_optional = optional.iter().any(|d| given(d));
         for d in def.inputs {
-            if !op.inputs.iter().any(|(n, _)| n == d.name) {
+            if !given(d) && !(d.optional && !some_optional) {
+                let msg = if d.optional {
+                    let names: Vec<String> =
+                        optional.iter().map(|d| format!("`{}`", d.name)).collect();
+                    format!(
+                        "`{}` takes {} together: some are given, `{}` is not",
+                        def.name,
+                        names.join(", "),
+                        d.name
+                    )
+                } else {
+                    format!("`{}` needs input `{}`", def.name, d.name)
+                };
                 self.diag(
                     ErrorCode::MissingInput,
                     self.p.to_owned(),
                     Some(Item::Input(d.name.to_owned())),
-                    format!("`{}` needs input `{}`", def.name, d.name),
+                    msg,
                 );
                 ok = false;
             }
@@ -1445,6 +1482,10 @@ impl Cx<'_> {
                 vec![self.layer_norm(x.ok_or(Fail)?, params)?]
             }
             ShapeRule::GroupNorm => vec![self.group_norm(x.ok_or(Fail)?, params)?],
+            ShapeRule::Rope => {
+                vec![self.rope(x.ok_or(Fail)?, first(1).ok_or(Fail)?, params)?]
+            }
+            ShapeRule::Attention => self.attention(inputs)?,
         };
         self.attrs.sort_by_catalog(self.def);
         let names = self.output_names(shapes.len());
@@ -1456,7 +1497,11 @@ impl Cx<'_> {
 
     fn output_names(&self, n: usize) -> Vec<String> {
         match self.def.outputs {
-            Outputs::Fixed(defs) => defs.iter().map(|o| o.name.to_owned()).collect(),
+            Outputs::Fixed(defs) => defs
+                .iter()
+                .filter(|o| o.with_input.is_none_or(|i| self.given(i)))
+                .map(|o| o.name.to_owned())
+                .collect(),
             Outputs::Split => (0..n).map(|j| j.to_string()).collect(),
         }
     }

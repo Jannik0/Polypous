@@ -888,7 +888,13 @@ mod tests {
 
     #[test]
     fn every_catalog_op_is_mapped_and_nothing_else() {
-        let catalog: Vec<&str> = polypous_ir::catalog::OPS.iter().map(|o| o.name).collect();
+        // The inference-only `transformer` ops (graph-ir.md §3.4) are in the catalog and the
+        // backend since #145; the runtime maps them with sessions and the KV cache (#146).
+        let catalog: Vec<&str> = polypous_ir::catalog::OPS
+            .iter()
+            .filter(|o| !o.is_inference_only())
+            .map(|o| o.name)
+            .collect();
         for op in &catalog {
             assert!(is_mapped(op), "catalog op `{op}` has no backend mapping");
         }

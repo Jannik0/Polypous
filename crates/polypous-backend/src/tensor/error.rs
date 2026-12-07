@@ -109,6 +109,33 @@ pub enum TensorError {
         size: usize,
     },
 
+    /// An input's values are outside what the op accepts, checked on the host before the op
+    /// runs; the op has not run and has written nothing (graph-ir.md §3.4: a `transformer.rope`
+    /// position outside `[0, 2^31 − 1]` or a `freq_factors` value that isn't finite and `> 0`; a
+    /// `transformer.attention` `past` that is negative or with `past + seq > max_ctx`). The
+    /// runtime reports it as `InvalidInput` naming the node (graph-ir.md §4.4).
+    #[error("invalid value in `{op}`: {reason}")]
+    InvalidValue {
+        /// The operation.
+        op: &'static str,
+        /// Which input, which element and why.
+        reason: String,
+    },
+
+    /// An input of an inference-only op is tracked by autodiff (graph-ir.md §3.1.11,
+    /// "Inference-only ops": the `transformer` ops have no gradient, and a gradient that silently
+    /// stopped there would train wrong). The op has not run. The runtime refuses such calls
+    /// before any node runs, as `UnsupportedOperation`.
+    #[error(
+        "`{op}` is inference only: input `{input}` is tracked by autodiff, and the op has no gradient"
+    )]
+    InferenceOnly {
+        /// The operation.
+        op: &'static str,
+        /// The tracked input or param.
+        input: &'static str,
+    },
+
     /// The backend failed while running or reading back a tensor.
     #[error("backend error: {message}")]
     Backend {

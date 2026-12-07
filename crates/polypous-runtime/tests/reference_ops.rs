@@ -222,7 +222,13 @@ macro_rules! op_tests {
         #[test]
         fn every_catalog_op_is_tested() {
             let tested = [$($op),*];
-            let catalog: Vec<&str> = catalog::OPS.iter().map(|o| o.name).collect();
+            // The inference-only `transformer` ops (graph-ir.md §3.4) run through the runtime
+            // with #146 (sessions and the KV cache); the backend harness runs their fixtures.
+            let catalog: Vec<&str> = catalog::OPS
+                .iter()
+                .filter(|o| !o.is_inference_only())
+                .map(|o| o.name)
+                .collect();
             assert_eq!(tested.to_vec(), catalog);
             for op in catalog {
                 assert!(common::fixture_dir(op).is_dir(), "no fixtures for {op}");

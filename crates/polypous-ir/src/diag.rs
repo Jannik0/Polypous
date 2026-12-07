@@ -117,6 +117,8 @@ error_codes! {
     TooManyElements => "too_many_elements",
     /// A fan-based `init` on a param without (consistent) fans (§2.4.1).
     InvalidInit => "invalid_init",
+    /// A `transformer.attention` cache input isn't a KV cache entry of the node's scope (§3.4.2).
+    InvalidKvCache => "invalid_kv_cache",
 }
 
 impl fmt::Display for ErrorCode {
@@ -237,7 +239,7 @@ mod tests {
 
     #[test]
     fn codes_are_unique_and_round_trip() {
-        assert_eq!(ErrorCode::ALL.len(), 40);
+        assert_eq!(ErrorCode::ALL.len(), 41);
         let mut seen = std::collections::HashSet::new();
         for &c in ErrorCode::ALL {
             assert!(seen.insert(c.as_str()));
