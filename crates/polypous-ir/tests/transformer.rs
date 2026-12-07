@@ -443,9 +443,15 @@ fn attention_cache_shapes() {
         assert_error(&doc, "shape_mismatch", &format!("/nodes/0/inputs/{input}"));
     }
     // past: I, [1].
-    let mut doc = attention(causal(), true);
-    doc["inputs"][3]["shape"] = json!([2]);
-    assert_error(&doc, "shape_mismatch", "/nodes/0/inputs/past");
+    for shape in [json!([2]), json!([1, 1]), json!(["seq"])] {
+        let mut doc = attention(causal(), true);
+        doc["inputs"][3]["shape"] = shape;
+        let diags = assert_error(&doc, "shape_mismatch", "/nodes/0/inputs/past");
+        assert!(
+            diags.iter().all(|d| d.code.as_str() != "rank_mismatch"),
+            "{diags:?}"
+        );
+    }
     let mut doc = attention(causal(), true);
     doc["inputs"][3]["dtype"] = json!("f32");
     assert_error(&doc, "unsupported_dtype", "/nodes/0/inputs/past");

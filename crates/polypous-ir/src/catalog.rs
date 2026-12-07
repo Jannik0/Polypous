@@ -1225,7 +1225,8 @@ pub const OPS: &[OpDef] = &[
             // (§3.1.2, "KV cache exception").
             opt_ranked("k_cache", Cl(F), 4, 4),
             opt_ranked("v_cache", Cl(F), 4, 4),
-            opt_ranked("past", Cl(I), 1, 1),
+            // Any rank: a shape other than [1] is `shape_mismatch` on `past` (§3.4.2).
+            opt_ranked("past", Cl(I), 1, 6),
         ],
         params: &[],
         attrs: &[
