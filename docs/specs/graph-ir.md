@@ -1211,11 +1211,13 @@ Rotary position embedding (Su et al., 2021) of the first `rotary_dim` features o
 rest pass through.
 
 **Inputs and attributes.**
-- `x` has rank 4. `head_dim` (its last dim) must be a literal, and `rotary_dim` (default
-  `head_dim`) an even literal with `2 ≤ rotary_dim ≤ head_dim`, else `invalid_attr` (or
-  `shape_mismatch` if `head_dim` is odd and `rotary_dim` is left out).
-- `positions` has rank 2. Its last dim must be provably equal to `x`'s `seq` (dim 2), its first the
-  literal `1` or provably equal to `batch` (broadcast over the batch, §3.1.3). Positions are
+- `x` has rank 4. `head_dim` (its last dim) must be a literal: a symbol or expression there is
+  `shape_mismatch` on `x`. `rotary_dim` (default `head_dim`) must be an even integer with
+  `2 ≤ rotary_dim ≤ head_dim`: a given `rotary_dim` outside that is `invalid_attr`; an odd
+  `head_dim` with `rotary_dim` left out is `shape_mismatch` on `x`.
+- `positions` has rank 2. Its last dim must be provably equal to `x`'s `seq` (dim 2), else
+  `shape_mismatch` on `positions`. Its first dim must be the literal `1` or provably equal to
+  `batch` (broadcast over the batch, §3.1.3), else `broadcast_mismatch` on `positions`. Positions are
   **values, not dims**, so one plan serves every position, and the output shape doesn't depend on
   them. A graph builds them from a `past` input with existing ops (§3.4.3), or takes them as a graph
   input.
@@ -1358,15 +1360,19 @@ def rope_reference(x, positions, style, theta, rotary_dim=None, scaling="none", 
 Scaled dot-product attention with grouped query heads, an optional KV cache and the masks of the
 M3 model families.
 
-**Shapes.** All inputs have rank 4 (`rank_mismatch` otherwise). Dims that must agree are provably
-equal (§2.3.3), else `shape_mismatch`:
+**Shapes.** All inputs but `past` have rank 4 (`rank_mismatch` otherwise). Dims that must agree are
+provably equal (§2.3.3), and dims that must be literals are literals; either failure is
+`shape_mismatch` naming the input and the dim:
 - `batch` (dim 0) of every input but `past`.
 - `n_heads` (dim 1 of `q`) and `n_kv_heads` (dim 1 of `k`, `v` and the caches) are literals, and
   `n_kv_heads` divides `n_heads` (`shape_mismatch` naming both). `n_kv_heads = n_heads` is
   multi-head attention, `1 < n_kv_heads < n_heads` grouped-query attention, `n_kv_heads = 1`
   multi-query attention. There are no `n_heads`/`n_kv_heads` attributes: the shapes carry them,
   and an attribute could only repeat them or contradict them.
-- `head_dim` (dim 3 of `q`, `k`, `k_cache`) and `v_dim` (dim 3 of `v`, `v_cache`) are literals.
+- `head_dim` (dim 3 of `q`, `k`, `k_cache`) and `v_dim` (dim 3 of `v`, `v_cache`) are literals. A
+  symbol or expression in `n_heads` (dim 1 of `q`), `n_kv_heads` (dim 1 of `k`), `head_dim` (dim 3
+  of `q`) or `v_dim` (dim 3 of `v`) is `shape_mismatch` on that input; the other inputs' copies of
+  these dims must be provably equal to them.
 - **Without the cache**, `k` and `v` have the same `kv_seq` (dim 2). With `mask` `causal` or
   `sliding`, `kv_seq` must be provably equal to `seq`; with `none` it may differ, which is
   cross-attention (keys and values from another input, for example an encoder's output).
@@ -1374,7 +1380,8 @@ equal (§2.3.3), else `shape_mismatch`:
   `missing_input` naming the absent ones), and `k`, `v` are the new tokens' keys and values:
   `kv_seq` is provably equal to `seq`. `max_ctx` (dim 2 of the caches) is any dim, provably equal
   between the two caches. The caches are KV cache state entries (below).
-- `past` is `I` with shape `[1]` (literal).
+- `past` is `I` with shape `[1]` (literal). Any other shape, another rank included, is
+  `shape_mismatch` on `past`.
 
 **Attributes.** `mask` is required: a forgotten causal mask would give a valid graph with wrong
 results. `window` is required with `sliding` (`missing_attr`) and not allowed otherwise
@@ -1599,7 +1606,7 @@ Codes are stable `snake_case` strings. New codes may be added; existing ones kee
 | `dtype_mismatch` | Inputs or params that must have the same dtype don't (§3.1.2) |
 | `rank_mismatch` | An input or param has a rank the op doesn't allow |
 | `rank_too_large` | A declared or inferred rank exceeds 6 |
-| `shape_mismatch` | Dims that must be equal are not provably equal (§2.3.3), or a literal bound is out of range |
+| `shape_mismatch` | Dims that must be equal are not provably equal (§2.3.3), a literal bound is out of range, or a dim that an op requires to be a literal isn't one (`transformer.rope`'s `head_dim`, `transformer.attention`'s head counts and head dims, §3.4); also `transformer.attention`'s `past` not of shape `[1]` |
 | `broadcast_mismatch` | Two dims can't be broadcast (§3.1.3) |
 | `invalid_dim_expr` | A dim expression doesn't parse, uses an undeclared symbol, divides by a non-literal or non-positive value, or exceeds the expression limits (§2.3.5) |
 | `dim_overflow` | `i64` overflow while normalizing a dim expression |
