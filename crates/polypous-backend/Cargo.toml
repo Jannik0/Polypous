@@ -45,7 +45,7 @@ cudarc = { version = "0.19.10", default-features = false, features = ["std", "dr
 serde = { version = "1.0.229", features = ["derive"] }
 # The prober protocol's JSON lines, the probe cache and the crash journal (ADR-0013, #14).
 # MIT OR Apache-2.0; already in the lock file (it was a dev-dependency here).
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 # Logging of the probe (cache hits, prober starts and crashes). MIT; already in the lock file
 # through Burn.
 tracing = "0.1.44"

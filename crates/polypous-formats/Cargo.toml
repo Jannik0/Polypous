@@ -17,7 +17,7 @@ memmap2 = "0.9.12"
 # MIT OR Apache-2.0; already in the lock file.
 serde = "1.0.229"
 # MIT OR Apache-2.0; already in the lock file.
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 # Logs the mmap copy fallback (CLAUDE.md conventions). MIT; already in the lock file.
 tracing = "0.1.44"
 # Error enums (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
