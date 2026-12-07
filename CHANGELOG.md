@@ -510,6 +510,11 @@ All notable changes to Polypous are documented here. The format follows
 - On Windows the CPU device shows its marketing name from the registry (`ProcessorNameString`)
   instead of `PROCESSOR_IDENTIFIER` (new Windows-only dependency `windows-registry`, MIT OR Apache-2.0).
 
+### Security
+- `serde_json` is now required at 1.0.157 or later (was 1.0.154), for the advisories
+  RUSTSEC-2026-0649 (a `RawValue` read from a `Map` skips JSON validation) and RUSTSEC-2026-0650
+  (parsing a `Value` from untrusted input can overflow the stack). Same license (MIT OR Apache-2.0).
+
 ### Fixed
 - `polyp devices` no longer prints "not isolated" for a skipped software rasterizer (#121): it was
   never probed, so isolation says nothing about it. The text is now `unavailable: software

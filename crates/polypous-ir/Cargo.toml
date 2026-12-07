@@ -16,7 +16,7 @@ serde = "1.0.229"
 # `unbounded_depth` lets the parser accept the spec's 128 nesting levels (serde_json's own limit
 # stops at 127); our pre-scan enforces the 128-level limit before parsing. The feature adds no
 # dependency. MIT OR Apache-2.0; already in the lock file.
-serde_json = { version = "1.0.154", features = ["unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["unbounded_depth"] }
 # Error enums (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
 thiserror = "2.0.21"
 
