@@ -34,7 +34,7 @@ tracing = "0.1.44"
 # fixture harness (`tests/reference/common.rs` of polypous-backend, through `#[path]`), which
 # parses sidecars with serde_json. MIT OR Apache-2.0; already in the lock file.
 [dev-dependencies]
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 
 [lints]
 workspace = true
