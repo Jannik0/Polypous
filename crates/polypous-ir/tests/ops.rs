@@ -114,7 +114,7 @@ impl Case {
             .map(|(p, g, _)| (p.clone(), json!(g)))
             .collect();
         json!({
-            "format": "polypous.graph", "format_version": 1, "opsets": { "core": 1, "nn": 1 },
+            "format": "polypous.graph", "format_version": 1, "opsets": { "core": 1, "nn": 1, "transformer": 1 },
             "dims": dims, "inputs": inputs, "params": params,
             "outputs": [ { "name": "y", "value": format!("n:{}", self.port) } ],
             "nodes": [ { "id": "n", "op": self.op, "inputs": node_inputs, "params": node_params,
@@ -1488,6 +1488,33 @@ fn broadcasting_symbols() {
     // A symbol never broadcasts against a different symbol or a literal other than 1.
     add(json!(["batch", 4]), json!(["seq", 4])).err("broadcast_mismatch");
     add(json!(["batch"]), json!([4])).err("broadcast_mismatch");
+}
+
+// ---- transformer (§3.4; the error cases are in `tests/transformer.rs`) ----
+
+#[test]
+fn transformer_ops() {
+    let rope = case("transformer.rope")
+        .x("f16", json!(["batch", 8, "seq", 64]))
+        .input("positions", "i32", json!([1, "seq"]))
+        .attrs(json!({ "style": "neox", "theta": 10000.0 }));
+    assert_eq!(rope.ok(), "f16 [batch, 8, seq, 64]");
+    // `rotary_dim` is filled in with `head_dim`.
+    assert_eq!(rope.info().attrs.int("rotary_dim"), Some(64));
+    let attention = case("transformer.attention")
+        .input("q", "bf16", json!(["batch", 8, "seq", 64]))
+        .input("k", "bf16", json!(["batch", 2, "seq", 64]))
+        .input("v", "bf16", json!(["batch", 2, "seq", 32]))
+        .attrs(json!({ "mask": "causal" }));
+    assert_eq!(attention.ok(), "bf16 [batch, 8, seq, 32]");
+    // The cache ports exist only with the cache inputs.
+    let diags = attention.port("k_cache").diagnostics();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_str() == "unknown_reference" && d.pointer == "/outputs/0/value"),
+        "{diags:?}"
+    );
 }
 
 #[test]

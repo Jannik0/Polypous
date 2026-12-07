@@ -19,6 +19,15 @@
 //!   sidecars (testing-strategy.md §3.11) may give an output its own tolerance
 //!   (`output_tolerances`) and a `scale` tensor, the per-element `M` of the sum-relative class:
 //!   an element passes when `|actual − expected| ≤ rtol · |expected| + atol · M`.
+//! - compares `transformer.rope`'s pass-through features exactly (testing-strategy.md §3.11): with
+//!   the case's `rotary_dim` attribute `R`, the elements `out[..., j]` with `j ≥ R` by §3.2's
+//!   exact rule (any NaN matching any NaN) and the others with the case's tolerance
+//!   ([`OutputCheck::exact_from`]).
+//! - prints, per op × device × dtype, the worst element's error as a fraction of what its
+//!   tolerance allows (`WORST …`; exact comparisons count as 0).
+//! - reruns every case with float inputs tracked by autodiff and requires the same outputs; for
+//!   the inference-only `transformer` ops (graph-ir.md §3.1.11) it requires the op to refuse the
+//!   tracked inputs with `TensorError::InferenceOnly` instead.
 //!
 //! **Params** (graph-ir.md §2.4): a sidecar of an op with params has a `params` list after
 //! `inputs` (testing-strategy.md §3.2): the params that are present, in catalog order. The harness
@@ -58,6 +67,9 @@ pub struct Tolerance {
 pub struct OutputCheck {
     pub tolerance: Tolerance,
     pub scale: Option<TensorData>,
+    /// Elements at this index or above along the last dim are compared exactly
+    /// (`transformer.rope`'s pass-through features, testing-strategy.md §3.11).
+    pub exact_from: Option<usize>,
 }
 
 /// One fixture case: sidecar fields and the tensors from its safetensors file.
@@ -95,6 +107,16 @@ impl Case {
     /// `a`/`b`, not of `cond`), with the target for ops with a `dtype` attribute (`f32->i64`),
     /// and the params' dtype where it differs from the input's (`nn.embedding`: `i64+f16`).
     pub fn label(&self) -> String {
+        if self.op.starts_with("transformer.") {
+            // x or q; for attention with the cache also the cache dtype (positions and past are
+            // index inputs).
+            let first = self.inputs.first().map_or("none", |data| data.dtype.name());
+            return match self.input_names.iter().position(|n| n == "k_cache") {
+                Some(k) => format!("{first}+{}cache", self.inputs[k].dtype.name()),
+                None if !self.params.is_empty() => format!("{first}+freq_factors"),
+                None => first.to_string(),
+            };
+        }
         let mut input = self
             .inputs
             .last()
@@ -347,6 +369,7 @@ fn output_checks(json: &Value, file: &SafetensorsFile, sidecar: &Path) -> Vec<Ou
             OutputCheck {
                 tolerance: parse_tolerance(tol),
                 scale,
+                exact_from: None,
             }
         })
         .collect()
@@ -361,19 +384,32 @@ pub fn case_from(op: &str, sidecar: &Path, json: &Value, file: &SafetensorsFile)
     } else {
         Vec::new()
     };
-    let (input_names, inputs) = load_list(json, file, sidecar, "inputs").into_iter().unzip();
+    let (input_names, inputs): (Vec<String>, Vec<TensorData>) =
+        load_list(json, file, sidecar, "inputs").into_iter().unzip();
+    let attributes = sidecar_field(json, sidecar, "attributes")
+        .as_object()
+        .expect("attributes object")
+        .clone();
+    let mut checks = output_checks(json, file, sidecar);
+    if op == "transformer.rope" {
+        // Features ≥ rotary_dim pass through bit for bit (graph-ir.md §3.4.1); without the
+        // attribute none do.
+        let rotary = attributes
+            .get("rotary_dim")
+            .map(|r| r.as_u64().expect("rotary_dim is an integer") as usize);
+        for check in &mut checks {
+            check.exact_from = rotary;
+        }
+    }
     Case {
         op: op.to_string(),
         name: case_stem(sidecar).to_string(),
-        attributes: sidecar_field(json, sidecar, "attributes")
-            .as_object()
-            .expect("attributes object")
-            .clone(),
+        attributes,
         inputs,
         params,
         outputs: load_list(json, file, sidecar, "outputs"),
         tolerance: parse_tolerance(sidecar_field(json, sidecar, "tolerance")),
-        checks: output_checks(json, file, sidecar),
+        checks,
         input_names,
         mode: json
             .get("mode")
@@ -462,6 +498,12 @@ pub struct Tally {
     pub tracked: usize,
     /// Cases whose tracked rerun gave different outputs (a failure).
     pub tracked_differ: usize,
+    /// Cases of an inference-only op whose tracked rerun was refused with
+    /// `TensorError::InferenceOnly`, as it must be.
+    pub tracked_refused: usize,
+    /// The largest error of any element as a fraction of its allowed error, over the passed
+    /// cases, with the case and output it came from.
+    pub worst: Option<(f64, String)>,
 }
 
 /// Runs every case of `op` on `devices` and fails the test if any case fails.
@@ -480,10 +522,18 @@ fn run_with(op: &str, devices: &[DeviceId], run: &Runner) {
             match tracked {
                 Tracked::NotRun => {}
                 Tracked::Identical => entry.tracked += 1,
+                Tracked::Refused => entry.tracked_refused += 1,
                 Tracked::Differ => entry.tracked_differ += 1,
             }
             match outcome {
-                Outcome::Passed => entry.passed += 1,
+                Outcome::Passed(fractions) => {
+                    entry.passed += 1;
+                    for (output, fraction) in fractions {
+                        if entry.worst.as_ref().is_none_or(|(w, _)| fraction > *w) {
+                            entry.worst = Some((fraction, format!("{}/{output}", case.name)));
+                        }
+                    }
+                }
                 Outcome::Skipped(reason) => {
                     eprintln!("SKIP {op}/{} on {device}: {reason}", case.name);
                     entry.skipped += 1;
@@ -503,11 +553,26 @@ fn run_with(op: &str, devices: &[DeviceId], run: &Runner) {
             "SUMMARY {op} {device} {label}: {} passed, {} skipped, {} failed",
             t.passed, t.skipped, t.failed
         );
-        let _ = writeln!(
-            summary,
-            "TRACKED {op} {device} {label}: {} identical with tracked inputs, {} differ",
-            t.tracked, t.tracked_differ
-        );
+        if t.tracked_refused > 0 {
+            let _ = writeln!(
+                summary,
+                "TRACKED {op} {device} {label}: {} refused tracked inputs (inference only), {} \
+                 computed with them",
+                t.tracked_refused, t.tracked_differ
+            );
+        } else {
+            let _ = writeln!(
+                summary,
+                "TRACKED {op} {device} {label}: {} identical with tracked inputs, {} differ",
+                t.tracked, t.tracked_differ
+            );
+        }
+        if let Some((fraction, at)) = &t.worst {
+            let _ = writeln!(
+                summary,
+                "WORST {op} {device} {label}: {fraction:.3} of the tolerance ({at})"
+            );
+        }
     }
     eprint!("{summary}");
     assert!(
@@ -519,7 +584,8 @@ fn run_with(op: &str, devices: &[DeviceId], run: &Runner) {
 }
 
 enum Outcome {
-    Passed,
+    /// Passed, with each output's worst error as a fraction of its tolerance.
+    Passed(Vec<(String, f64)>),
     Skipped(String),
     Failed(String),
 }
@@ -529,7 +595,14 @@ enum Tracked {
     /// No rerun: no float input or param, or the untracked run gave no outputs to compare.
     NotRun,
     Identical,
+    /// An inference-only op refused the tracked inputs, as it must.
+    Refused,
     Differ,
+}
+
+/// The inference-only ops (graph-ir.md §3.1.11): the `transformer` opset.
+fn inference_only(op: &str) -> bool {
+    op.starts_with("transformer.")
 }
 
 /// Runs a case and, where it has a float input or param, reruns it with those inputs tracked.
@@ -563,6 +636,7 @@ fn run_case(case: &Case, device: DeviceId, run: &Runner) -> (Outcome, Tracked) {
     }
     let mut problems = String::new();
     let mut read = Vec::with_capacity(outputs.len());
+    let mut fractions = Vec::with_capacity(outputs.len());
     for ((actual, (name, expected)), check) in
         outputs.into_iter().zip(&case.outputs).zip(&case.checks)
     {
@@ -572,10 +646,11 @@ fn run_case(case: &Case, device: DeviceId, run: &Runner) -> (Outcome, Tracked) {
         }
         match actual.into_data() {
             Ok(actual) => {
-                let result =
-                    compare_scaled(expected, &actual, check.tolerance, check.scale.as_ref());
-                if let Err(message) = result {
-                    let _ = write!(problems, "\n  {name}: {message}");
+                match compare_check(expected, &actual, check) {
+                    Ok(fraction) => fractions.push((name.clone(), fraction)),
+                    Err(message) => {
+                        let _ = write!(problems, "\n  {name}: {message}");
+                    }
                 }
                 read.push(actual);
             }
@@ -589,7 +664,15 @@ fn run_case(case: &Case, device: DeviceId, run: &Runner) -> (Outcome, Tracked) {
         .iter()
         .chain(case.params.iter().map(|(_, data)| data))
         .any(|data| data.dtype.is_float());
-    let tracked = if has_float && read.len() == case.outputs.len() {
+    let tracked = if has_float && inference_only(&case.op) {
+        match tracked_refused(case, device, run) {
+            Ok(()) => Tracked::Refused,
+            Err(message) => {
+                let _ = write!(problems, "\n  tracked inputs: {message}");
+                Tracked::Differ
+            }
+        }
+    } else if has_float && read.len() == case.outputs.len() {
         match tracked_rerun(case, device, run, &read) {
             Ok(()) => Tracked::Identical,
             Err(message) => {
@@ -604,7 +687,7 @@ fn run_case(case: &Case, device: DeviceId, run: &Runner) -> (Outcome, Tracked) {
         Tracked::NotRun
     };
     if problems.is_empty() {
-        (Outcome::Passed, tracked)
+        (Outcome::Passed(fractions), tracked)
     } else {
         (Outcome::Failed(problems), tracked)
     }
@@ -643,6 +726,26 @@ fn upload_and_run(
     }
 }
 
+/// Runs a case of an inference-only op with its float inputs and params tracked, and requires
+/// the op to refuse them with `TensorError::InferenceOnly` (graph-ir.md §3.1.11).
+fn tracked_refused(case: &Case, device: DeviceId, run: &Runner) -> Result<(), String> {
+    let mut inputs = Vec::new();
+    let params = case.params.iter().map(|(_, data)| data);
+    for data in case.inputs.iter().chain(params) {
+        let t = DynTensor::from_data(data, device).map_err(|e| format!("upload: {e}"))?;
+        inputs.push(if t.dtype().is_float() {
+            t.require_grad().map_err(|e| format!("require_grad: {e}"))?
+        } else {
+            t
+        });
+    }
+    match run(case, inputs, device) {
+        Err(TensorError::InferenceOnly { .. }) => Ok(()),
+        Err(other) => Err(format!("expected InferenceOnly, got {other}")),
+        Ok(_) => Err("the inference-only op ran on tracked inputs".into()),
+    }
+}
+
 /// Runs the case again with every float input and param marked as a leaf
 /// ([`DynTensor::require_grad`]) and requires the outputs to equal `untracked` by
 /// [`same_values`]: tracking must not change a value (#75).
@@ -657,7 +760,7 @@ fn tracked_rerun(
         Err(Outcome::Skipped(reason) | Outcome::Failed(reason)) => {
             return Err(format!(" {reason}"));
         }
-        Err(Outcome::Passed) => return Err(" no outputs".into()),
+        Err(Outcome::Passed(_)) => return Err(" no outputs".into()),
     };
     if outputs.len() != untracked.len() {
         return Err(format!(
@@ -716,6 +819,24 @@ pub fn compare_scaled(
     tol: Tolerance,
     scale: Option<&TensorData>,
 ) -> Result<(), String> {
+    let check = OutputCheck {
+        tolerance: tol,
+        scale: scale.cloned(),
+        exact_from: None,
+    };
+    compare_check(expected, actual, &check).map(|_| ())
+}
+
+/// [`compare_scaled`] with an [`OutputCheck`], including its exact pass-through features
+/// (`exact_from`). `Ok` holds the largest error of a finite element as a fraction of its allowed
+/// error (0 for exact comparisons and exact elements).
+pub fn compare_check(
+    expected: &TensorData,
+    actual: &TensorData,
+    check: &OutputCheck,
+) -> Result<f64, String> {
+    let tol = check.tolerance;
+    let scale = check.scale.as_ref();
     if actual.dtype != expected.dtype {
         return Err(format!(
             "dtype {}, expected {}",
@@ -741,7 +862,7 @@ pub fn compare_scaled(
             .map(|(i, _)| i)
             .collect();
         return match bad.first() {
-            None => Ok(()),
+            None => Ok(0.0),
             Some(&i) => Err(format!(
                 "{} of {} elements differ; first at {:?}: expected {}, got {}",
                 bad.len(),
@@ -764,6 +885,10 @@ pub fn compare_scaled(
         None => vec![1.0; e.len()],
     };
     let (eb, ab) = (float_bits(expected), float_bits(actual));
+    let last = shape.last().map_or(1, |&d| d as usize).max(1);
+    let exact_tail = |i: usize| check.exact_from.is_some_and(|r| i % last >= r);
+    let mut worst_fraction = 0.0f64;
+    let mut exact_bad = 0usize;
     let mut bad = 0usize;
     let mut max_abs = 0.0f64;
     let mut max_rel = 0.0f64;
@@ -774,8 +899,11 @@ pub fn compare_scaled(
         let (x, y) = (e[i], a[i]);
         let ok;
         let mut score = f64::INFINITY;
-        if tol.exact {
+        if tol.exact || exact_tail(i) {
             ok = eb[i] == ab[i] || (x.is_nan() && y.is_nan());
+            if !ok && !tol.exact {
+                exact_bad += 1;
+            }
             if !ok && x.is_finite() && y.is_finite() {
                 score = (y - x).abs();
             }
@@ -788,6 +916,9 @@ pub fn compare_scaled(
             let allowed = tol.atol * m[i] + tol.rtol * x.abs();
             ok = err <= allowed;
             score = if allowed > 0.0 { err / allowed } else { err };
+            if ok && allowed > 0.0 {
+                worst_fraction = worst_fraction.max(err / allowed);
+            }
         }
         if x.is_finite() && y.is_finite() {
             max_abs = max_abs.max((y - x).abs());
@@ -803,9 +934,10 @@ pub fn compare_scaled(
         }
     }
     match worst {
-        None => Ok(()),
+        None => Ok(worst_fraction),
         Some((i, _)) => Err(format!(
-            "{bad} of {} elements outside the tolerance {tol:?}; max abs error {max_abs:e}, max rel \
+            "{bad} of {} elements outside the tolerance {tol:?} ({exact_bad} of them pass-through \
+             features compared exactly); max abs error {max_abs:e}, max rel \
              error {max_rel:e} (finite elements); worst at {:?}: expected {:e}, got {:e}",
             e.len(),
             unravel(i, shape),
@@ -1004,4 +1136,30 @@ fn compare_follows_the_tolerance_rules() {
     let message = compare(&e, &f32s(&[1.5, f32::NAN, f32::INFINITY, 0.0]), tol).unwrap_err();
     assert!(message.contains("worst at [0]"), "{message}");
     assert_eq!(unravel(7, &[2, 2, 3]), vec![1, 0, 1]);
+}
+
+#[test]
+fn pass_through_features_compare_exactly() {
+    // Shape [1, 4]: features 2 and 3 pass through (rotary_dim 2).
+    let f32s = |values: &[f32]| {
+        let bytes = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        TensorData::new(DType::F32, vec![1, values.len() as u64], bytes).unwrap()
+    };
+    let check = OutputCheck {
+        tolerance: Tolerance {
+            exact: false,
+            atol: 1e-5,
+            rtol: 1e-4,
+        },
+        scale: None,
+        exact_from: Some(2),
+    };
+    let e = f32s(&[1.0, 2.0, 3.0, f32::NAN]);
+    // Rotated features within the tolerance, pass-through features bit for bit (any NaN).
+    let fraction = compare_check(&e, &f32s(&[1.00005, 2.0, 3.0, -f32::NAN]), &check).unwrap();
+    assert!(fraction > 0.4 && fraction < 0.6, "{fraction}");
+    // One ulp off in a pass-through feature fails, though it is within the tolerance.
+    let next = f32::from_bits(3.0f32.to_bits() + 1);
+    let message = compare_check(&e, &f32s(&[1.0, 2.0, next, f32::NAN]), &check).unwrap_err();
+    assert!(message.contains("1 of them pass-through"), "{message}");
 }
