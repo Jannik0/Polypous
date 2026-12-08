@@ -1079,9 +1079,12 @@ each full row (F32 `[n_prompt + 31]`). Sidecar keys: `schema_version`, `model` (
 (the run), `description`, `source` (repository and each file's SHA-256), `dtype`, `kv_cache`,
 `n_predict`, `prompts` (`name`, `text`, `ids`, `token_ids`, `logits`, `lse`, `tokens`), `tensors`,
 `reference`, `notes`, `generator`, `versions`. A consumer compares like a PyTorch case above (rows at
-the stored ids, and the log-sum-exp of its full rows with the same tolerance); the tolerance is the
-f32-cache one above until the `f32_kvf32` run shows how far f32 is from f64 for this model. The f64
-runs need about 11 GB of RAM. On a tiny model (`test_gen_llama32_ref.py`) the script reproduces the
+the stored ids, and the log-sum-exp of its full rows with the same tolerance) with the tolerances
+above: the f32-cache one for `f64_kvf32`, the f16-cache one for `f64_kvf16`. Measured for the f32
+cache (the runs of #139 on the Debian reference machine, reproduced with `--check`): transformers in
+f32 misses the f64 reference by at most 5.3e-5 on logits up to 28, 0.086 of the tolerance, with all
+3 × 32 greedy tokens identical. The f64 runs need about 11 GB of RAM (about 8 minutes for all three
+runs on the reference machine's CPU). On a tiny model (`test_gen_llama32_ref.py`) the script reproduces the
 tiny model's PyTorch case bit for bit.
 
 ## 4. Backends in tests

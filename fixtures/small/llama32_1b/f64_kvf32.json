@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "model": "llama32_1b",
+  "case": "f64_kvf32",
+  "description": "meta-llama/Llama-3.2-1B (HF weights) in transformers, float64 compute, f32 KV cache: greedy tokens and logits at every prompt position and greedy step, at a fixed set of token ids",
+  "source": {
+    "repository": "meta-llama/Llama-3.2-1B",
+    "files": {
+      "config.json": "bfb5d39c327ee5c3a65e3574596ff30b052a445cfc59a25bdf3b4c0c5a44f4d2",
+      "model.safetensors": "68a2e4be76fa709455a60272fba8e512c02d81c46e6c671cc9449e374fd6809a",
+      "tokenizer.json": "79e3e522635f3171300913bb421464a87de6222182a0570b9b2ccba2a964b2b4",
+      "tokenizer_config.json": "8004530facf809ac432114de2a4dcc65fcb632da5ec16d666091aeb6a2ee444a"
+    }
+  },
+  "dtype": "f64",
+  "kv_cache": "f32",
+  "n_predict": 32,
+  "prompts": [
+    {
+      "name": "short",
+      "text": "Alice was beginning to get very tired",
+      "ids": [
+        128000,
+        62786,
+        574,
+        7314,
+        311,
+        636,
+        1633,
+        19781
+      ],
+      "token_ids": "ids_short",
+      "logits": "logits_short",
+      "lse": "lse_short",
+      "tokens": "tokens_short"
+    },
+    {
+      "name": "medium",
+      "text": "At 3 o'clock the Queen shouted: \u201cOff with her head!\u201d",
+      "ids": [
+        128000,
+        1688,
+        220,
+        18,
+        297,
+        63510,
+        279,
+        16657,
+        44543,
+        25,
+        1054,
+        4699,
+        449,
+        1077,
+        2010,
+        18319
+      ],
+      "token_ids": "ids_medium",
+      "logits": "logits_medium",
+      "lse": "lse_medium",
+      "tokens": "tokens_medium"
+    },
+    {
+      "name": "long",
+      "text": "'I could tell you my adventures--beginning from this morning,' said Alice a little timidly.",
+      "ids": [
+        128000,
+        42069,
+        1436,
+        3371,
+        499,
+        856,
+        32078,
+        313,
+        7413,
+        1251,
+        505,
+        420,
+        6693,
+        2965,
+        1071,
+        30505,
+        264,
+        2697,
+        99149,
+        398,
+        13
+      ],
+      "token_ids": "ids_long",
+      "logits": "logits_long",
+      "lse": "lse_long",
+      "tokens": "tokens_long"
+    }
+  ],
+  "tensors": [
+    {
+      "name": "ids_short",
+      "dtype": "i64",
+      "shape": [
+        225
+      ]
+    },
+    {
+      "name": "logits_short",
+      "dtype": "f32",
+      "shape": [
+        39,
+        225
+      ]
+    },
+    {
+      "name": "lse_short",
+      "dtype": "f32",
+      "shape": [
+        39
+      ]
+    },
+    {
+      "name": "tokens_short",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "ids_medium",
+      "dtype": "i64",
+      "shape": [
+        232
+      ]
+    },
+    {
+      "name": "logits_medium",
+      "dtype": "f32",
+      "shape": [
+        47,
+        232
+      ]
+    },
+    {
+      "name": "lse_medium",
+      "dtype": "f32",
+      "shape": [
+        47
+      ]
+    },
+    {
+      "name": "tokens_medium",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "ids_long",
+      "dtype": "i64",
+      "shape": [
+        233
+      ]
+    },
+    {
+      "name": "logits_long",
+      "dtype": "f32",
+      "shape": [
+        52,
+        233
+      ]
+    },
+    {
+      "name": "lse_long",
+      "dtype": "f32",
+      "shape": [
+        52
+      ]
+    },
+    {
+      "name": "tokens_long",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    }
+  ],
+  "reference": "transformers LlamaForCausalLM.from_pretrained in float64, eager attention, RoPE angles in f64 (graph-ir.md 3.4.1, llama3 scaling from config.json), no KV cache (every step recomputes the sequence)",
+  "notes": "logits_<prompt>[i, j] is the logit of token ids_<prompt>[j] at row i (rows as in gen_llm_tiny.py: prompt positions, then the greedy steps); lse_<prompt>[i] is the log-sum-exp of the full row i. ids_<prompt> is the same in every run of a prompt: the f64 reference's top-8 of every row, the prompt and its greedy tokens. Greedy: argmax, ties to the lowest id; end-of-text is not special",
+  "generator": "tools/reference/gen_llama32_ref.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}
