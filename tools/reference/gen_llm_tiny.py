@@ -58,6 +58,16 @@ sys.path.insert(0, HERE)
 
 import fixturelib  # noqa: E402
 
+# CPU-independent PyTorch numerics (docs/testing-strategy.md §3.3, §3.13). The f64 references round
+# to f16 inside the computation (the f16 KV cache) and to f32 (the stored logits; the f32 runs of
+# gen_llama32_ref.py), and the last bits of an f64 matmul depend on the kernels PyTorch and MKL pick
+# for the CPU (AVX-512 or AVX2 blocking): a flip in such a rounding is carried through the model.
+# So the program pins ATen's generic kernels, MKL's conditional numerical reproducibility path and
+# the thread counts (fixturelib.TORCH_CPU_ENV) before torch is imported. Only when run as a program:
+# an import (the unit tests) must not change other generators' numerics.
+THREADS_TORCH = fixturelib.TORCH_THREADS
+ENV_CONFLICTS = fixturelib.pin_torch_cpu_environment() if __name__ == "__main__" else []
+
 try:
     import numpy as np
     import safetensors
@@ -293,6 +303,26 @@ def pinned_versions() -> dict[str, str]:
     return pins
 
 
+def reproducibility_problems() -> list[str]:
+    """Why this process can't compute CPU-independent references: conflicting environment
+    variables, torch imported before this module, or another ATen kernel set or thread count."""
+    problems = list(ENV_CONFLICTS)
+    for k, v in fixturelib.TORCH_CPU_ENV.items():
+        if os.environ.get(k) != v:
+            problems.append(f"{k} is {os.environ.get(k)!r}, the references need {v!r}")
+    capability = torch.backends.cpu.get_cpu_capability()
+    if capability != "DEFAULT":
+        problems.append(f"ATen uses its {capability} kernels, the references need DEFAULT (ATEN_CPU_CAPABILITY=default)")
+    if torch.get_num_threads() != THREADS_TORCH:
+        problems.append(f"torch runs {torch.get_num_threads()} threads, the references need {THREADS_TORCH}")
+    return problems
+
+
+def torch_config() -> dict[str, Any]:
+    """What tiny.json records of the PyTorch configuration (the same on every machine)."""
+    return {"env": dict(fixturelib.TORCH_CPU_ENV), "threads": THREADS_TORCH, "aten_cpu_capability": "DEFAULT"}
+
+
 def version_problems() -> list[str]:
     have = installed_versions()
     pins = pinned_versions()
@@ -470,11 +500,12 @@ def build_llama_cpp(llama: str) -> dict[str, Any]:
         *[os.path.join(build, lib) for lib in LIBS], "-fopenmp", "-lpthread", "-ldl",
     ]
     run(compile_cmd)
-    compiler = run([cxx, "--version"]).stdout.splitlines()[0]
+    # The compiler is printed, not recorded: its version string differs between machines and
+    # changes no output (the reference machine's gcc 14 and the cloud's gcc 13 give the same bytes).
+    print(f"llama.cpp {commit[:7]} built with {run([cxx, '--version']).stdout.splitlines()[0]}", file=sys.stderr)
     return {
         "commit": commit,
         "cmake_flags": list(CMAKE_FLAGS),
-        "compiler": compiler,
         "logits_program": "tools/reference/llamacpp_logits.cpp, compiled with "
                           "`c++ -O2 -std=c++17` against the static libraries "
                           + ", ".join(LIBS) + " (`-fopenmp -lpthread -ldl`)",
@@ -907,6 +938,7 @@ def suite_sidecar(tok_files: dict[str, bytes], prompt_ids: dict[str, list[int]],
         "torch_tolerances": TORCH_TOLERANCES,
         "llamacpp_rules": LLAMACPP_RULES,
         "llama_cpp": build,
+        "torch_config": torch_config(),
         "generator": GENERATOR,
         "versions": versions,
     }
@@ -926,7 +958,7 @@ class Output:
 def generate(cache: str, llama: str | None, torch_only: bool, measure: bool) -> Output:
     versions = installed_versions()
     torch.manual_seed(0)
-    torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
+    torch.set_num_threads(THREADS_TORCH)
     text = training_text(cache)
     tok_files = train_tokenizer(text)
     prompt_ids = encode_prompts(tok_files)
@@ -1263,6 +1295,12 @@ def main(argv: list[str] | None = None) -> int:
     if mismatch and not args.allow_version_mismatch:
         for line in mismatch:
             print(f"error: {line}", file=sys.stderr)
+        return 2
+    config = reproducibility_problems()
+    if config:
+        for line in config:
+            print(f"error: {line}", file=sys.stderr)
+        print("error: unset the conflicting variables; the generator sets the CPU-independent configuration itself", file=sys.stderr)
         return 2
     if args.torch_only and not args.check:
         print("error: --torch-only only goes with --check", file=sys.stderr)

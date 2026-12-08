@@ -10,6 +10,7 @@ fixtures/cache/llm-tiny/ (`python tools/reference/fetch_fixtures.py 'llm-tiny-ll
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -29,7 +30,16 @@ MODEL_DIR = os.path.join(tiny.DEFAULT_CACHE, tiny.CACHE_DIR, "llama_gqa")
 class TinyModelTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.files = ref.generate(MODEL_DIR, tiny.installed_versions())
+        # As a program in a fresh process: the CPU-independent configuration must be in place
+        # before torch is imported, and this test process has imported torch long ago.
+        env = {k: v for k, v in os.environ.items() if k not in fixturelib.TORCH_CPU_ENV}
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([sys.executable, os.path.join(HERE, "gen_llama32_ref.py"), "--model", MODEL_DIR, "--out", tmp],
+                           check=True, capture_output=True, env=env)
+            cls.files = {}
+            for name in os.listdir(tmp):
+                with open(os.path.join(tmp, name), "rb") as fh:
+                    cls.files[name] = fh.read()
 
     def test_output_validates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

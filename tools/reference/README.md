@@ -223,8 +223,14 @@ python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check
 - **Determinism.** Every hosted file (HF and GGUF) and every committed reference is reproducible byte
   for byte: seeded weights (one PCG64 stream per tensor), deterministic BPE training, llama.cpp's
   converter and quantizer, and llama.cpp results that don't depend on the thread count (checked
-  with 1, 3 and 4 threads). `--check` regenerates everything and compares the references byte for
+  with 1, 3 and 4 threads), and the PyTorch configuration below. `--check` regenerates everything and compares the references byte for
   byte and the model files with the manifest's SHA-256.
+- **CPU-independent PyTorch numerics.** Run as programs, `gen_llm_tiny.py` and `gen_llama32_ref.py`
+  set `ATEN_CPU_CAPABILITY=default`, `MKL_CBWR=COMPATIBLE` and 4 threads before importing PyTorch
+  (`fixturelib.TORCH_CPU_ENV`), because their f64 results feed f16 and f32 roundings inside the
+  computation; they refuse to run if the environment sets other values. Without it the references
+  differed between AVX-512 and AVX2 machines. Importing them (the unit tests) changes nothing, so
+  the other generators keep their numerics; tests that compare their bytes run them as programs.
 - **Release.** The model files live on the release `fixtures-llm-tiny-v1`: after a regeneration,
   upload every file of `fixtures/cache/llm-tiny/<model>/` under the last part of its manifest `url`:
   the GGUF files under their own names (`llama_gqa-q4_k_m.gguf`), the HF files with the model as a

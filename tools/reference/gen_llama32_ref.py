@@ -41,6 +41,10 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 
 import fixturelib  # noqa: E402
+
+# The CPU-independent configuration of gen_llm_tiny.py, before torch is imported (as a program only).
+ENV_CONFLICTS = fixturelib.pin_torch_cpu_environment() if __name__ == "__main__" else []
+
 import gen_llm_tiny as tiny  # noqa: E402
 
 GENERATOR = "tools/reference/gen_llama32_ref.py"
@@ -92,7 +96,7 @@ def prompts(model_dir: str) -> list[dict[str, Any]]:
 
 def generate(model_dir: str, versions: dict[str, str]) -> dict[str, bytes]:
     np, torch = tiny.np, tiny.torch
-    torch.set_num_threads(max(1, os.cpu_count() or 1))
+    torch.set_num_threads(tiny.THREADS_TORCH)  # the CPU-independent configuration of gen_llm_tiny
     hashes = file_hashes(model_dir)
     plist = prompts(model_dir)
     runs: dict[str, dict[str, tiny.TorchRun]] = {}
@@ -163,6 +167,11 @@ def main(argv: list[str] | None = None) -> int:
     mismatch = tiny.version_problems()
     if mismatch and not args.allow_version_mismatch:
         for line in mismatch:
+            print(f"error: {line}", file=sys.stderr)
+        return 2
+    config = ENV_CONFLICTS + tiny.reproducibility_problems()
+    if config:
+        for line in config:
             print(f"error: {line}", file=sys.stderr)
         return 2
     files = generate(args.model, tiny.installed_versions())

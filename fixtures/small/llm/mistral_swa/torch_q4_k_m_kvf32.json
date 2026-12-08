@@ -15,7 +15,7 @@
       "n_prompt": 14,
       "logits": "logits_short",
       "tokens": "tokens_short",
-      "min_gap": 0.048573,
+      "min_gap": 0.048574,
       "distinct_tokens": 24
     },
     {
@@ -31,7 +31,7 @@
       "n_prompt": 40,
       "logits": "logits_long",
       "tokens": "tokens_long",
-      "min_gap": 0.119236,
+      "min_gap": 0.119233,
       "distinct_tokens": 28
     }
   ],

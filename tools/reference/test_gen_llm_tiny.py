@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import unittest
 
@@ -73,6 +74,36 @@ class ConstantsTest(unittest.TestCase):
         compile(source, "<convert_bootstrap>", "exec")
         self.assertIn(repr(g.GGUF_PRE), source)
         self.assertIn("get_vocab_base_pre", source)
+
+
+class TorchEnvironmentTest(unittest.TestCase):
+    def test_pin_sets_and_reports_conflicts(self) -> None:
+        import fixturelib
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"MKL_CBWR": "AUTO"}, clear=True):
+            conflicts = fixturelib.pin_torch_cpu_environment()
+            self.assertEqual(len(conflicts), 1)
+            self.assertIn("MKL_CBWR='AUTO'", conflicts[0])
+            self.assertEqual(os.environ["ATEN_CPU_CAPABILITY"], "default")
+            self.assertEqual(os.environ["MKL_CBWR"], "AUTO")  # never overridden silently
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(fixturelib.pin_torch_cpu_environment(), [])
+            self.assertEqual({k: os.environ[k] for k in fixturelib.TORCH_CPU_ENV}, fixturelib.TORCH_CPU_ENV)
+
+    def test_import_leaves_the_environment_alone(self) -> None:
+        # Only the program pins the configuration: an import (unit tests, gen_llama32_ref's own
+        # import) must not change the numerics of other generators in the same process.
+        code = ("import os, sys; sys.path.insert(0, sys.argv[1]); import gen_llm_tiny; "
+                "print(any(k in os.environ for k in ('ATEN_CPU_CAPABILITY', 'MKL_CBWR')))")
+        env = {k: v for k, v in os.environ.items() if k not in ("ATEN_CPU_CAPABILITY", "MKL_CBWR")}
+        out = subprocess.run([sys.executable, "-c", code, HERE], capture_output=True, text=True, env=env, check=True)
+        self.assertEqual(out.stdout.strip().splitlines()[-1], "False")
+
+    def test_suite_records_no_machine_dependent_build_fields(self) -> None:
+        build = suite()["llama_cpp"]
+        self.assertEqual(sorted(build), ["cmake_flags", "commit", "logits_program"])
+        self.assertEqual(suite()["torch_config"]["env"], g.fixturelib.TORCH_CPU_ENV)
 
 
 class CommittedTest(unittest.TestCase):

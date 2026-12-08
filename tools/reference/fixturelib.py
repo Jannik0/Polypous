@@ -1193,7 +1193,7 @@ LLM_SUITE = "tiny.json"
 LLM_MODEL = "model.json"
 LLM_SUITE_KEYS = (
     "schema_version", "description", "models", "formats", "tokenizer", "prompts", "n_predict",
-    "torch_tolerances", "llamacpp_rules", "llama_cpp", "generator", "versions",
+    "torch_tolerances", "llamacpp_rules", "llama_cpp", "torch_config", "generator", "versions",
 )
 LLM_MODEL_KEYS = (
     "schema_version", "model", "description", "architecture", "config", "init", "files", "gguf", "release",
@@ -1440,3 +1440,26 @@ def _llama32_case(path: str, run: str) -> list[str]:
     if used != set(header):
         problems.append(f"{path}: tensors not named by any prompt: {sorted(set(header) - used)}")
     return problems
+
+
+# CPU-independent PyTorch numerics for generators whose f64 results feed intermediate roundings
+# (docs/testing-strategy.md §3.3, §3.13): ATen's generic kernels on every CPU, MKL's conditional
+# numerical reproducibility path, and fixed thread counts. Set by the program before torch is
+# imported, never by a module import (other generators' fixtures were made without it).
+TORCH_THREADS = 4
+TORCH_CPU_ENV = {
+    "ATEN_CPU_CAPABILITY": "default",
+    "MKL_CBWR": "COMPATIBLE",
+    "OMP_NUM_THREADS": str(TORCH_THREADS),
+    "MKL_NUM_THREADS": str(TORCH_THREADS),
+}
+
+
+def pin_torch_cpu_environment() -> list[str]:
+    """Sets TORCH_CPU_ENV in os.environ where unset; returns the variables set to other values
+    (the caller refuses to run). Call before torch is imported."""
+    conflicts = [f"{k}={os.environ[k]!r} is set, the references need {k}={v!r}"
+                 for k, v in TORCH_CPU_ENV.items() if k in os.environ and os.environ[k] != v]
+    for k, v in TORCH_CPU_ENV.items():
+        os.environ.setdefault(k, v)
+    return conflicts
