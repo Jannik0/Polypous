@@ -3,6 +3,7 @@
 
     python tools/reference/fetch_fixtures.py                # every entry
     python tools/reference/fetch_fixtures.py NAME [NAME…]   # selected entries
+    python tools/reference/fetch_fixtures.py 'llm-tiny-*'    # entries whose name matches a pattern
     python tools/reference/fetch_fixtures.py --list         # show the entries
 
 Each entry is downloaded to a temporary file next to its target, never past the size the manifest
@@ -16,6 +17,7 @@ Manifest schema: docs/testing-strategy.md §3. Standard library only.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -95,6 +97,21 @@ def load_manifest(path: str) -> list[dict[str, Any]]:
     return entries
 
 
+def select(entries: list[dict[str, Any]], names: list[str]) -> list[dict[str, Any]]:
+    """The entries named by `names`, in manifest order, each once: an exact name, or a shell-style
+    pattern (`*`, `?`, `[...]`, case-sensitive) that must match at least one name. No names: all."""
+    if not names:
+        return list(entries)
+    known = {e["name"] for e in entries}
+    wanted: set[str] = set()
+    for n in names:
+        matches = {e["name"] for e in entries if fnmatch.fnmatchcase(e["name"], n)} if any(c in n for c in "*?[") else ({n} & known)
+        if not matches:
+            raise FetchError(f"not in the manifest: {n}")
+        wanted |= matches
+    return [e for e in entries if e["name"] in wanted]
+
+
 def sha256_of(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -157,7 +174,7 @@ def fetch_entry(entry: dict[str, Any], cache_dir: str, max_bytes: int) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("names", nargs="*", help="entries to fetch (default: all)")
+    parser.add_argument("names", nargs="*", help="entries to fetch, exact names or patterns such as 'llm-tiny-*' (default: all)")
     parser.add_argument("--manifest", default=DEFAULT_MANIFEST)
     parser.add_argument("--cache-dir", default=DEFAULT_CACHE)
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, help="refuse larger entries")
@@ -165,15 +182,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         entries = load_manifest(args.manifest)
-        by_name = {e["name"]: e for e in entries}
         if args.list:
-            for e in entries:
+            for e in select(entries, args.names):
                 print(f"{e['name']}\t{e['size']}\t{e['license']}\t{e['path']}")
             return 0
-        unknown = [n for n in args.names if n not in by_name]
-        if unknown:
-            raise FetchError(f"not in the manifest: {', '.join(unknown)}")
-        selected = [by_name[n] for n in args.names] if args.names else entries
+        selected = select(entries, args.names)
         if not selected:
             print("the manifest has no entries")
             return 0

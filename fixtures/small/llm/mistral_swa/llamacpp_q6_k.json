@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "model": "mistral_swa",
+  "case": "llamacpp_q6_k",
+  "description": "llama.cpp reference of mistral_swa (q6_k): first-step logits, 32 greedy tokens and the top-1/top-2 logit gap at every step per prompt",
+  "format": "q6_k",
+  "file": "llm-tiny/mistral_swa/mistral_swa-q6_k.gguf",
+  "file_sha256": "ba2385dd2f0d7a227bef510cf9d46f91a4653dcfbb1898fe0d76e77b6d9d00d7",
+  "kv_cache": "f16",
+  "compute_dtype": "f32",
+  "prompts": [
+    {
+      "name": "short",
+      "n_prompt": 14,
+      "logits": "logits_short",
+      "tokens": "tokens_short",
+      "gaps": "gaps_short",
+      "robust_tokens": 0,
+      "top_k_margin": 0.05563,
+      "compare_top_k": false
+    },
+    {
+      "name": "medium",
+      "n_prompt": 31,
+      "logits": "logits_medium",
+      "tokens": "tokens_medium",
+      "gaps": "gaps_medium",
+      "robust_tokens": 0,
+      "top_k_margin": 1.472986,
+      "compare_top_k": false
+    },
+    {
+      "name": "long",
+      "n_prompt": 40,
+      "logits": "logits_long",
+      "tokens": "tokens_long",
+      "gaps": "gaps_long",
+      "robust_tokens": 0,
+      "top_k_margin": 0.054051,
+      "compare_top_k": false
+    }
+  ],
+  "tensors": [
+    {
+      "name": "logits_short",
+      "dtype": "f32",
+      "shape": [
+        512
+      ]
+    },
+    {
+      "name": "tokens_short",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "gaps_short",
+      "dtype": "f32",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_medium",
+      "dtype": "f32",
+      "shape": [
+        512
+      ]
+    },
+    {
+      "name": "tokens_medium",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "gaps_medium",
+      "dtype": "f32",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_long",
+      "dtype": "f32",
+      "shape": [
+        512
+      ]
+    },
+    {
+      "name": "tokens_long",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "gaps_long",
+      "dtype": "f32",
+      "shape": [
+        32
+      ]
+    }
+  ],
+  "rule": {
+    "gap_threshold": 4.0,
+    "cosine_min": 0.995,
+    "top_k": 5
+  },
+  "reference": "llama.cpp 75bfc7d CPU (tools/reference/llamacpp_logits.cpp): llama_get_logits_ith after llama_process, 4 threads, f16 KV cache, no flash attention",
+  "notes": "gaps_<prompt>[k] is the top-1/top-2 gap of the logits that pick token k; logits_<prompt> are those of token 0 (the last prompt position). robust_tokens: the leading tokens whose gap is at least rule.gap_threshold, the ones a test compares; compare_top_k: whether the first step's top-k margin passes the threshold. llama.cpp tokenizes every prompt to the ids of tiny.json",
+  "generator": "tools/reference/gen_llm_tiny.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

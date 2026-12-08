@@ -28,6 +28,7 @@ TRAINING_SAMPLE = os.path.join(REPO, "fixtures", "small", "training", "bn_dropou
 TRAIN = os.path.join(REPO, "fixtures", "small", "train")
 QUANT = os.path.join(REPO, "fixtures", "small", "quant")
 GGUF = os.path.join(REPO, "fixtures", "small", "gguf")
+LLM = os.path.join(REPO, "fixtures", "small", "llm")
 
 
 def write(path: str, data: bytes) -> None:
@@ -1127,6 +1128,116 @@ class GgufValidationTest(unittest.TestCase):
     def test_files_in_subdirectories(self) -> None:
         write(os.path.join(self.dir, "sub", "x.gguf"), b"")
         self.assert_problem("only <case>.gguf and <case>.json files belong directly in gguf/")
+
+
+class LlmValidationTest(unittest.TestCase):
+    """Copies one tiny model's committed fixtures (testing-strategy.md §3.13) and breaks them."""
+
+    MODEL = "llama_gqa"
+    CASES = ("torch_hf_kvf32", "torch_q4_k_m_kvf16", "llamacpp_q4_k_m")
+
+    def setUp(self) -> None:
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        self.llm = os.path.join(self.root, "llm")
+        self.dir = os.path.join(self.llm, self.MODEL)
+        os.makedirs(self.dir)
+        for name in ("model.json",) + tuple(c + ext for c in self.CASES for ext in (".json", ".safetensors")):
+            shutil.copy(os.path.join(LLM, self.MODEL, name), os.path.join(self.dir, name))
+        self.suite = os.path.join(self.llm, "tiny.json")
+        shutil.copy(os.path.join(LLM, "tiny.json"), self.suite)
+        self.edit(self.suite, lambda d: d.update(models=[self.MODEL]))
+
+    def edit(self, path: str, change) -> None:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        change(doc)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(fixturelib.canonical_json(doc))
+
+    def case(self, name: str) -> str:
+        return os.path.join(self.dir, name + ".json")
+
+    def assert_problem(self, text: str) -> None:
+        problems = check_fixtures.check(self.root)
+        self.assertTrue(any(text in p for p in problems), problems)
+
+    def test_copy_is_clean(self) -> None:
+        self.assertEqual(check_fixtures.check(self.root), [])
+
+    def test_committed_tree_is_clean(self) -> None:
+        self.assertEqual(fixturelib.validate_llm_dir(LLM), [])
+
+    def test_suite_is_required(self) -> None:
+        os.remove(self.suite)
+        self.assert_problem("tiny.json: missing")
+
+    def test_model_json_is_required(self) -> None:
+        os.remove(os.path.join(self.dir, "model.json"))
+        self.assert_problem("model.json: missing")
+
+    def test_unlisted_model(self) -> None:
+        self.edit(self.suite, lambda d: d.update(models=["llama_mha", self.MODEL]))
+        shutil.move(self.dir, os.path.join(self.llm, "other"))
+        self.assert_problem("not a file of a model listed in tiny.json")
+
+    def test_stray_file(self) -> None:
+        write(os.path.join(self.dir, "notes.txt"), b"x")
+        self.assert_problem("only model.json and torch_*/llamacpp_* case pairs")
+
+    def test_case_without_safetensors(self) -> None:
+        os.remove(os.path.join(self.dir, "llamacpp_q4_k_m.safetensors"))
+        self.assert_problem("no llamacpp_q4_k_m.safetensors next to it")
+
+    def test_keys_in_order(self) -> None:
+        def swap(d):
+            items = list(d.items())
+            items[1], items[2] = items[2], items[1]
+            d.clear()
+            d.update(items)
+        self.edit(self.case("torch_hf_kvf32"), swap)
+        self.assert_problem("keys must be exactly")
+
+    def test_non_canonical_json(self) -> None:
+        with open(self.case("torch_hf_kvf32"), "a", encoding="utf-8") as f:
+            f.write("\n")
+        self.assert_problem("canonical form")
+
+    def test_case_name_follows_format_and_cache(self) -> None:
+        self.edit(self.case("torch_hf_kvf32"), lambda d: d.update(kv_cache="f16"))
+        self.assert_problem("must be known and match the case name")
+
+    def test_tolerance_comes_from_the_suite(self) -> None:
+        self.edit(self.case("torch_hf_kvf32"), lambda d: d["tolerance"].update(atol=1.0))
+        self.assert_problem("differs from tiny.json's torch_tolerances")
+
+    def test_rule_comes_from_the_suite(self) -> None:
+        self.edit(self.case("llamacpp_q4_k_m"), lambda d: d["rule"].update(gap_threshold=0.0))
+        self.assert_problem("rule must be one of tiny.json's llamacpp_rules")
+
+    def test_n_prompt_matches_the_suite(self) -> None:
+        self.edit(self.case("torch_hf_kvf32"), lambda d: d["prompts"][0].update(n_prompt=3))
+        self.assert_problem("n_prompt 3 but tiny.json has")
+
+    def test_prompts_in_suite_order(self) -> None:
+        self.edit(self.case("llamacpp_q4_k_m"), lambda d: d["prompts"].reverse())
+        self.assert_problem("prompts must list tiny.json's prompts in order")
+
+    def test_tensors_against_header(self) -> None:
+        self.edit(self.case("torch_hf_kvf32"), lambda d: d["tensors"][0]["shape"].__setitem__(0, 1))
+        self.assert_problem("tensors do not match the header")
+
+    def test_logits_shape_follows_prompt_and_n_predict(self) -> None:
+        self.edit(self.suite, lambda d: d.update(n_predict=31))
+        self.assert_problem("logits must be F32")
+
+    def test_robust_tokens_range(self) -> None:
+        self.edit(self.case("llamacpp_q4_k_m"), lambda d: d["prompts"][0].update(robust_tokens=99))
+        self.assert_problem("robust_tokens must be 0..n_predict")
+
+    def test_prompt_ids_in_vocabulary(self) -> None:
+        self.edit(self.suite, lambda d: d["prompts"][0]["ids"].append(512))
+        self.assert_problem("ids in the vocabulary")
 
 
 if __name__ == "__main__":

@@ -34,6 +34,14 @@
   from formats.md §2.4): the error kind and context of a malformed file, or the version, alignment,
   data offset, metadata and tensors of a valid one. Expectations of real files (`real_*.json`) have no
   `.gguf` next to them and are checked against the schema only.
+- The tiny LLM fixtures under fixtures/small/llm/ (§3.13, schema version 1): `tiny.json` (keys and
+  their order, models, formats, prompts with ids in the vocabulary, the tolerances), each listed
+  model's `model.json`, and every `torch_<format>_kv<cache>` and `llamacpp_<format>` case: keys,
+  model, case name agreeing with format and cache, the tolerance or rule of `tiny.json`, prompts in
+  `tiny.json`'s order, and logits, tokens and gaps with the shapes and dtypes of §3.13 against the
+  safetensors header; sidecars in canonical form; no other files. The Llama-3.2-1B reference under
+  fixtures/small/llama32_1b/ (§3.13), once committed: one case pair per run of gen_llama32_ref.py,
+  keys, run name, and per prompt the token ids, logits, log-sum-exp and tokens with their shapes.
 - No float tensor anywhere holds a subnormal value.
 
 Standard library only (no PyTorch), so it runs in CI without setup. Exit status 0 if clean, 1 otherwise.
@@ -93,6 +101,10 @@ def check(root: str) -> list[str]:
     files = fixturelib.list_files(root)
     present = set(files)
     problems += check_gguf(root, files)
+    if any(rel.startswith("llm/") for rel in files):
+        problems += fixturelib.validate_llm_dir(os.path.join(root, "llm"))
+    if any(rel.startswith("llama32_1b/") for rel in files):
+        problems += fixturelib.validate_llama32_dir(os.path.join(root, "llama32_1b"))
     for area, validate in (("models", fixturelib.validate_model_dir), ("training", fixturelib.validate_training_dir)):
         dirs = sorted({rel.split("/")[1] for rel in files if rel.startswith(area + "/") and rel.count("/") >= 2})
         for model in dirs:
@@ -100,7 +112,7 @@ def check(root: str) -> list[str]:
     for rel in files:
         stem, ext = os.path.splitext(rel)
         area = rel.split("/", 1)[0]
-        if area == "gguf":
+        if area in ("gguf", "llm", "llama32_1b"):
             continue
         if area == "quant":
             if ext == ".json":

@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "model": "mistral_swa",
+  "case": "torch_q4_k_m_kvf32",
+  "description": "PyTorch f64 reference of mistral_swa (q4_k_m) with an f32 KV cache: logits at every prompt position and every greedy step, 32 greedy tokens per prompt",
+  "format": "q4_k_m",
+  "file": "llm-tiny/mistral_swa/mistral_swa-q4_k_m.gguf",
+  "file_sha256": "3971158f58a84ed2be704161c6ca877c449e8dbc4f6af3de7e8ef46fc8515725",
+  "kv_cache": "f32",
+  "compute_dtype": "f32",
+  "sliding_window": null,
+  "prompts": [
+    {
+      "name": "short",
+      "n_prompt": 14,
+      "logits": "logits_short",
+      "tokens": "tokens_short",
+      "min_gap": 0.048573,
+      "distinct_tokens": 24
+    },
+    {
+      "name": "medium",
+      "n_prompt": 31,
+      "logits": "logits_medium",
+      "tokens": "tokens_medium",
+      "min_gap": 0.000869,
+      "distinct_tokens": 29
+    },
+    {
+      "name": "long",
+      "n_prompt": 40,
+      "logits": "logits_long",
+      "tokens": "tokens_long",
+      "min_gap": 0.119236,
+      "distinct_tokens": 28
+    }
+  ],
+  "tensors": [
+    {
+      "name": "logits_short",
+      "dtype": "f32",
+      "shape": [
+        45,
+        512
+      ]
+    },
+    {
+      "name": "tokens_short",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_medium",
+      "dtype": "f32",
+      "shape": [
+        62,
+        512
+      ]
+    },
+    {
+      "name": "tokens_medium",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_long",
+      "dtype": "f32",
+      "shape": [
+        71,
+        512
+      ]
+    },
+    {
+      "name": "tokens_long",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 0.0003,
+    "rtol": 0.0001
+  },
+  "reference": "transformers LlamaForCausalLM built from the GGUF metadata and its tensors dequantized by gguf-py; in f64 with eager attention and f64 RoPE angles",
+  "notes": "logits_<prompt> row i < n_prompt is prompt position i; row n_prompt - 1 + k gives token k (row n_prompt - 1 + k for k > 0 is the step that fed token k - 1). Stored as f32 (rounded once). Greedy: argmax, ties to the lowest id; end-of-text is not special; the GGUF file has no sliding window (llama.cpp converts Mistral to llama)",
+  "generator": "tools/reference/gen_llm_tiny.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}
