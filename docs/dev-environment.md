@@ -164,7 +164,8 @@ Only needed to generate or check reference fixtures ([testing-strategy.md §3](t
 The committed fixtures are generated with **Python 3.14** and the versions pinned in
 [`tools/reference/requirements.txt`](../tools/reference/requirements.txt) (CPU-only PyTorch,
 `safetensors`, `numpy`, and `gguf` (gguf-py, MIT) for the quantization and GGUF fixtures with its
-dependencies `PyYAML`, `requests` and `tqdm`). The generators refuse to run with other versions.
+dependencies `PyYAML`, `requests` and `tqdm`; `transformers`, `tokenizers` and `sentencepiece`
+with their dependencies for the tiny LLM test models). The generators refuse to run with other versions.
 
 With [uv](https://docs.astral.sh/uv/) (fetches Python 3.14 if needed):
 
@@ -196,8 +197,15 @@ python tools/reference/gen_grads.py          # regenerate fixtures/small/grads/ 
 python tools/reference/gen_grads.py --check
 python tools/reference/gen_quant.py --check  # fixtures/small/quant/ (numpy, safetensors, gguf; no PyTorch)
 python tools/reference/gen_gguf.py --check   # fixtures/small/gguf/ (needs llama.cpp's vocabulary files: fetch_fixtures.py)
+python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check   # fixtures/small/llm/ and the fixtures-llm-tiny-v1 files
 python -m unittest discover -s tools/reference -v
 ```
+
+`gen_llm_tiny.py` also needs a llama.cpp checkout at the reference commit outside the repository,
+CMake and a C++ compiler; it builds llama.cpp itself (tools/reference/README.md, "Tiny LLMs and
+llama.cpp"). It and `gen_llama32_ref.py` pin PyTorch's and MKL's kernel choice and thread count
+themselves (testing-strategy.md §3.13) and refuse to run if the shell sets `ATEN_CPU_CAPABILITY`,
+`MKL_CBWR`, `OMP_NUM_THREADS` or `MKL_NUM_THREADS` to other values.
 
 ## Cloud environments for agents
 
