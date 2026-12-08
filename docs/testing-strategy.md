@@ -879,10 +879,10 @@ ignores them fails), the embedding normal × 0.3, every matrix normal × `gain /
 gain 0.7 for `q_proj`/`k_proj`, 1.5 for `v_proj`/`o_proj`, 2.0 for the MLP and 6.0 for `lm_head`;
 rounded to f16, values below the smallest normal f16 set to 0 (§3.5). The gains keep the models
 well-conditioned and not degenerate. Measured: relative noise `ε` on every linear layer's input
-moves the logits by about 4–5 `ε` times the largest logit (with larger attention gains the models
-were chaotic, about 50 `ε`, and no tolerance would separate f32 from a bug); the greedy outputs have
-13 to 31 distinct tokens out of 32 (the generator refuses fewer than 10 for any prompt; with smaller
-MLP gains the tied model repeated one token); the largest logits are 20–30, typical top-1/top-2
+moves the logits by about 4–5 `ε` times the largest logit (with a gain of 3 everywhere the models
+were chaotic, about 50 `ε`, and no tolerance would separate f32 from a bug); the greedy outputs of
+the `hf` references have 13 to 29 distinct tokens out of 32 (the generator refuses fewer than 10 for
+any prompt; with gains of 1 the tied model repeated one token); the largest logits are 20–30, typical top-1/top-2
 gaps about 1.
 
 **Hosted files** (release `fixtures-llm-tiny-v1`, fetched to `fixtures/cache/llm-tiny/<model>/<file>`,
