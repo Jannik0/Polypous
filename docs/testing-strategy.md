@@ -242,6 +242,10 @@ exact) and are written into every sidecar, so a test reads them from there and n
   NumPy's PCG64 generator, so it is the same on every CPU and OS. Where a library's result depends
   on the CPU's kernels (matmul summation order), the generator computes in f64 and rounds once to the
   dtype under test, and checks that the library's own result in that dtype meets the tolerance.
+  Rounding once at the end hides the f64 kernels' last bits; a generator whose f64 results feed
+  roundings inside the computation (a model with an f16 KV cache, §3.13) pins the library's kernel
+  choice instead (PyTorch: ATen's generic kernels and MKL's reproducible path), so its bytes don't
+  depend on the CPU.
 - Generators need the exact versions pinned in `tools/reference/requirements.txt` and refuse to run
   with others. `--check` regenerates into a temporary directory and fails on a fixture that differs
   from the committed one, a generated fixture that is not committed (missing), and a committed file
@@ -933,7 +937,7 @@ PyTorch cases: every format with an f32 cache (the strict check of each file), a
 - `tiny.json`: `schema_version` (1), `description`, `models`, `formats`, `tokenizer` (file hashes,
   `vocab_size`, `bos`, `eos`, `add_bos`, `training_text`, `gguf_pre`), `prompts` (`name`, `text`,
   `ids`), `n_predict`, `torch_tolerances` (by cache dtype), `llamacpp_rules` (by format family),
-  `llama_cpp` (commit, CMake flags, compiler, logits program), `generator`, `versions` (`python`,
+  `llama_cpp` (commit, CMake flags, logits program), `torch_config` (below), `generator`, `versions` (`python`,
   `torch`, `transformers`, `tokenizers`, `safetensors`, `numpy`, `gguf`).
 - `model.json`: `schema_version`, `model`, `description`, `architecture`, `config`, `init`, `files`,
   `gguf` (per format: `file`, `command`, `type_counts`, `tensor_types`), `release`, `generator`,
@@ -1027,6 +1031,25 @@ Why, measured on all 3 models, 6 formats and 3 prompts (`gen_llm_tiny.py --repor
   llama.cpp are no usable reference for these random models**, unlike a trained model's, whose gaps
   are large: the strict check of a quantized file is its PyTorch case, and the llama.cpp case checks
   the first step's logits. D4's rule of prompts whose gaps all pass is kept where it can be (F16).
+
+**CPU-independent PyTorch numerics.** The PyTorch references round to f16 inside the f64
+computation (the f16 KV cache) and to f32 at the end, so the last bits of the f64 matmuls matter:
+PyTorch and MKL pick different kernels on CPUs with and without AVX-512, and a rounding that flips
+is carried through the model. On the first runs, the reference machine (AVX2) and the cloud
+(AVX-512) produced 44 of 48 reference files differently (up to 4.9e-5, 1.9% of a tolerance, no
+token). The generators (`gen_llm_tiny.py`, `gen_llama32_ref.py`) therefore set, when run as
+programs and before PyTorch is imported, `ATEN_CPU_CAPABILITY=default` (ATen's generic kernels on
+every CPU), `MKL_CBWR=COMPATIBLE` (MKL's conditional numerical reproducibility path, the same on
+every x86-64 CPU) and 4 threads (`OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `torch.set_num_threads`).
+They refuse to run when the environment sets any of these to another value, or when ATen doesn't
+use its generic kernels. `tiny.json` records the configuration in `torch_config`. Checked in the
+cloud: 1 and 4 threads give identical bytes under it, and so do MKL limited to AVX2, AVX and SSE4.2
+(`MKL_ENABLE_INSTRUCTIONS`). It costs about twice the PyTorch time (31 s instead of 15 s for the
+three models). The references made this way differ from the first ones by at most 4.6e-4 (2.3% of
+a tolerance), with the same tokens. **Nothing in `tiny.json` depends on the machine:** the
+llama.cpp record holds the commit, the CMake flags and the program, not the compiler's version
+string (which the generator prints; gcc 13 and 14 gave the same bytes), and every other field comes
+from the generator's constants or from hashes of reproducible files.
 
 **Regenerating and hosting.**
 

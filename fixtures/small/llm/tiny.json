@@ -177,8 +177,17 @@
       "-DLLAMA_BUILD_TESTS=OFF",
       "-DLLAMA_BUILD_SERVER=OFF"
     ],
-    "compiler": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
     "logits_program": "tools/reference/llamacpp_logits.cpp, compiled with `c++ -O2 -std=c++17` against the static libraries src/libllama.a, ggml/src/libggml.a, ggml/src/libggml-cpu.a, ggml/src/libggml-base.a (`-fopenmp -lpthread -ldl`)"
+  },
+  "torch_config": {
+    "env": {
+      "ATEN_CPU_CAPABILITY": "default",
+      "MKL_CBWR": "COMPATIBLE",
+      "OMP_NUM_THREADS": "4",
+      "MKL_NUM_THREADS": "4"
+    },
+    "threads": 4,
+    "aten_cpu_capability": "DEFAULT"
   },
   "generator": "tools/reference/gen_llm_tiny.py",
   "versions": {
