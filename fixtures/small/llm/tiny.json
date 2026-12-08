@@ -1,0 +1,193 @@
+{
+  "schema_version": 1,
+  "description": "The tiny Llama-family test models: tokenizer, fixed prompts, generation and comparison rules, llama.cpp build (docs/testing-strategy.md 3.13)",
+  "models": [
+    "llama_mha",
+    "llama_gqa",
+    "mistral_swa"
+  ],
+  "formats": [
+    "hf",
+    "f16",
+    "q8_0",
+    "q4_k_m",
+    "q5_k_m",
+    "q6_k"
+  ],
+  "tokenizer": {
+    "files": {
+      "tokenizer.json": "d88c0f6337517c019f8029c61930034c7f1c6aa9c0cb6a91fe93f63609aaf72a",
+      "tokenizer_config.json": "48d71fb49fb6a7a1f16058f3bfe0954117cf54785bbbcc37448c02140502cce4"
+    },
+    "vocab_size": 512,
+    "bos": "<|begin_of_text|>",
+    "eos": "<|end_of_text|>",
+    "add_bos": true,
+    "training_text": "gutenberg/carroll-alice.txt of the manifest entry nltk-gutenberg (sha256 5ce9042c0d8536b072b61d4c7c4e6d70c72d9dbb5f3d816261326d9280749266): Lewis Carroll, Alice's Adventures in Wonderland (1865), public domain",
+    "gguf_pre": "llama-bpe"
+  },
+  "prompts": [
+    {
+      "name": "short",
+      "text": "Alice was beginning to get very tired",
+      "ids": [
+        0,
+        487,
+        323,
+        451,
+        262,
+        79,
+        271,
+        276,
+        511,
+        402,
+        258,
+        74,
+        272,
+        69
+      ]
+    },
+    {
+      "name": "medium",
+      "text": "At 3 o'clock the Queen shouted: \u201cOff with her head!\u201d",
+      "ids": [
+        0,
+        34,
+        85,
+        222,
+        20,
+        269,
+        8,
+        68,
+        77,
+        467,
+        263,
+        488,
+        419,
+        338,
+        274,
+        27,
+        222,
+        160,
+        224,
+        252,
+        48,
+        71,
+        71,
+        362,
+        332,
+        290,
+        356,
+        2,
+        160,
+        224,
+        253
+      ]
+    },
+    {
+      "name": "long",
+      "text": "'I could tell you my adventures--beginning from this morning,' said Alice a little timidly.",
+      "ids": [
+        0,
+        399,
+        472,
+        258,
+        406,
+        319,
+        281,
+        90,
+        260,
+        69,
+        87,
+        345,
+        86,
+        272,
+        84,
+        339,
+        67,
+        70,
+        72,
+        262,
+        79,
+        271,
+        287,
+        411,
+        78,
+        417,
+        281,
+        299,
+        79,
+        271,
+        314,
+        307,
+        329,
+        260,
+        407,
+        258,
+        390,
+        279,
+        321,
+        15
+      ]
+    }
+  ],
+  "n_predict": 32,
+  "torch_tolerances": {
+    "f32": {
+      "exact": false,
+      "atol": 0.0003,
+      "rtol": 0.0001
+    },
+    "f16": {
+      "exact": false,
+      "atol": 0.02,
+      "rtol": 0.001
+    }
+  },
+  "llamacpp_rules": {
+    "f16": {
+      "gap_threshold": 0.02,
+      "cosine_min": 0.999,
+      "top_k": 5
+    },
+    "quant": {
+      "gap_threshold": 4.0,
+      "cosine_min": 0.995,
+      "top_k": 5
+    }
+  },
+  "llama_cpp": {
+    "commit": "75bfc7de2e3ef91254aae7dac51a382465b66e76",
+    "cmake_flags": [
+      "-DCMAKE_BUILD_TYPE=Release",
+      "-DBUILD_SHARED_LIBS=OFF",
+      "-DGGML_NATIVE=OFF",
+      "-DGGML_SSE42=ON",
+      "-DGGML_AVX=ON",
+      "-DGGML_AVX2=ON",
+      "-DGGML_FMA=ON",
+      "-DGGML_F16C=ON",
+      "-DGGML_BMI2=ON",
+      "-DGGML_AVX512=OFF",
+      "-DGGML_AVX_VNNI=OFF",
+      "-DGGML_CUDA=OFF",
+      "-DGGML_VULKAN=OFF",
+      "-DGGML_METAL=OFF",
+      "-DLLAMA_CURL=OFF",
+      "-DLLAMA_BUILD_TESTS=OFF",
+      "-DLLAMA_BUILD_SERVER=OFF"
+    ],
+    "compiler": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+    "logits_program": "tools/reference/llamacpp_logits.cpp, compiled with `c++ -O2 -std=c++17` against the static libraries src/libllama.a, ggml/src/libggml.a, ggml/src/libggml-cpu.a, ggml/src/libggml-base.a (`-fopenmp -lpthread -ldl`)"
+  },
+  "generator": "tools/reference/gen_llm_tiny.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

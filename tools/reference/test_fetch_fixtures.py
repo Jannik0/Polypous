@@ -131,14 +131,45 @@ class FetchTest(unittest.TestCase):
         entries = ff.load_manifest(ff.DEFAULT_MANIFEST)
         # The MNIST data of the training test (convert_mnist.py), hosted on a Polypous release, and
         # llama.cpp's vocabulary files at the reference commit (the GGUF reader's real files, §3.12).
+        # Then the tokenizer training text of the tiny LLMs and their model files, hosted on the
+        # release fixtures-llm-tiny-v1 (gen_llm_tiny.py, §3.13).
         vocab = ["ggml-vocab-llama-bpe", "ggml-vocab-llama-spm", "ggml-vocab-aquila", "ggml-vocab-gemma-4"]
-        self.assertEqual([e["name"] for e in entries], ["mnist-train", "mnist-test"] + vocab)
+        names = [e["name"] for e in entries]
+        self.assertEqual(names[:7], ["mnist-train", "mnist-test"] + vocab + ["nltk-gutenberg"])
         for e in entries[:2]:
             self.assertTrue(e["url"].startswith("https://github.com/Jannik0/Polypous/releases/download/"), e)
-        for e in entries[2:]:
+        for e in entries[2:6]:
             self.assertEqual(e["url"], "https://raw.githubusercontent.com/ggml-org/llama.cpp/"
                              f"75bfc7de2e3ef91254aae7dac51a382465b66e76/models/{e['name']}.gguf")
             self.assertEqual(e["path"], f"gguf/{e['name']}.gguf")
+        self.assertEqual(entries[6]["path"], "text/nltk-gutenberg.zip")
+        tiny = entries[7:]
+        self.assertEqual(len(tiny), 27)  # 3 models x (4 HF files + 5 GGUF files)
+        for e in tiny:
+            model, file = e["path"].split("/")[1:]
+            asset = file if file.startswith(model + "-") else f"{model}-{file}"  # one flat name per file
+            self.assertEqual(e["name"], f"llm-tiny-{asset}")
+            self.assertEqual(e["path"], f"llm-tiny/{model}/{file}")
+            self.assertEqual(e["url"], f"https://github.com/Jannik0/Polypous/releases/download/fixtures-llm-tiny-v1/{asset}")
+
+    def test_select_by_pattern(self) -> None:
+        entries = [self.entry(name=n, path=f"m/{n}.bin") for n in ("llm-tiny-a", "other", "llm-tiny-b")]
+        self.assertEqual([e["name"] for e in ff.select(entries, ["llm-tiny-*"])], ["llm-tiny-a", "llm-tiny-b"])
+        self.assertEqual([e["name"] for e in ff.select(entries, ["llm-tiny-b", "other", "llm-*"])],
+                         ["llm-tiny-a", "other", "llm-tiny-b"])  # manifest order, each once
+        self.assertEqual(len(ff.select(entries, [])), 3)
+        with self.assertRaises(ff.FetchError):
+            ff.select(entries, ["nothing-*"])
+        with self.assertRaises(ff.FetchError):
+            ff.select(entries, ["LLM-tiny-*"])  # case-sensitive
+
+    def test_fetch_by_pattern(self) -> None:
+        code, out, _ = self.run_main([self.entry()], "tiny-*")
+        self.assertEqual(code, 0)
+        self.assertIn("tiny-model: downloaded", out)
+        code, _, err = self.run_main([self.entry()], "none-*")
+        self.assertEqual(code, 1)
+        self.assertIn("not in the manifest: none-*", err)
 
     def test_rejects_unsafe_entries(self) -> None:
         bad = [

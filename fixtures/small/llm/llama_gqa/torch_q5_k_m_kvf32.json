@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "model": "llama_gqa",
+  "case": "torch_q5_k_m_kvf32",
+  "description": "PyTorch f64 reference of llama_gqa (q5_k_m) with an f32 KV cache: logits at every prompt position and every greedy step, 32 greedy tokens per prompt",
+  "format": "q5_k_m",
+  "file": "llm-tiny/llama_gqa/llama_gqa-q5_k_m.gguf",
+  "file_sha256": "c7486898f30838a6a4a05e58e4a821e720692b48912a9ca0b25647a83c040f16",
+  "kv_cache": "f32",
+  "compute_dtype": "f32",
+  "sliding_window": null,
+  "prompts": [
+    {
+      "name": "short",
+      "n_prompt": 14,
+      "logits": "logits_short",
+      "tokens": "tokens_short",
+      "min_gap": 0.000547,
+      "distinct_tokens": 20
+    },
+    {
+      "name": "medium",
+      "n_prompt": 31,
+      "logits": "logits_medium",
+      "tokens": "tokens_medium",
+      "min_gap": 0.012567,
+      "distinct_tokens": 25
+    },
+    {
+      "name": "long",
+      "n_prompt": 40,
+      "logits": "logits_long",
+      "tokens": "tokens_long",
+      "min_gap": 0.042721,
+      "distinct_tokens": 28
+    }
+  ],
+  "tensors": [
+    {
+      "name": "logits_short",
+      "dtype": "f32",
+      "shape": [
+        45,
+        512
+      ]
+    },
+    {
+      "name": "tokens_short",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_medium",
+      "dtype": "f32",
+      "shape": [
+        62,
+        512
+      ]
+    },
+    {
+      "name": "tokens_medium",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_long",
+      "dtype": "f32",
+      "shape": [
+        71,
+        512
+      ]
+    },
+    {
+      "name": "tokens_long",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 0.0003,
+    "rtol": 0.0001
+  },
+  "reference": "transformers LlamaForCausalLM built from the GGUF metadata and its tensors dequantized by gguf-py; rope_freqs.weight divides the RoPE frequencies (graph-ir.md 3.4.1, freq_factors); in f64 with eager attention and f64 RoPE angles",
+  "notes": "logits_<prompt> row i < n_prompt is prompt position i; row n_prompt - 1 + k gives token k (row n_prompt - 1 + k for k > 0 is the step that fed token k - 1). Stored as f32 (rounded once). Greedy: argmax, ties to the lowest id; end-of-text is not special",
+  "generator": "tools/reference/gen_llm_tiny.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

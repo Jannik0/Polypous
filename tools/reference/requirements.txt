@@ -14,3 +14,34 @@ gguf==0.19.0
 PyYAML==6.0.4
 requests==2.34.2
 tqdm==4.70.1
+# transformers (Apache-2.0; owner decision D10) and tokenizers (Apache-2.0): the tiny test models, their
+# tokenizer and their PyTorch references (gen_llm_tiny.py, gen_llama32_ref.py; testing-strategy.md §3.13),
+# with every dependency they add pinned exactly. Licenses: huggingface-hub, hf-xet (Apache-2.0),
+# regex (Apache-2.0 AND CNRI-Python), packaging (Apache-2.0 OR BSD-2-Clause), click, httpx2, httpcore2
+# (BSD-3-Clause), pygments (BSD-2-Clause), shellingham (ISC), the others MIT. sentencepiece (Apache-2.0)
+# is imported by llama.cpp's convert_hf_to_gguf.py before it looks for a tokenizer.model, so the
+# converter fails without it although our tokenizer doesn't use it.
+transformers==5.24.1
+tokenizers==0.23.3
+huggingface-hub==2.6.0
+hf-xet==1.8.0
+regex==2026.12.6
+packaging==26.4
+pydantic==2.14.4
+pydantic-core==2.50.5
+annotated-types==0.8.0
+annotated-doc==0.0.7
+typing-inspection==0.4.5
+typer==0.29.3
+click==8.5.1
+rich==15.0.0
+markdown-it-py==4.3.0
+mdurl==0.1.2
+pygments==2.21.0
+shellingham==1.5.4
+httpx2==2.18.1
+httpcore2==2.18.1
+h11==0.16.0
+anyio==4.16.0
+truststore==0.10.5
+sentencepiece==0.2.3
