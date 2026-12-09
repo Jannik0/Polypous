@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "kind": "sampler",
+  "case": "error_nan",
+  "description": "A NaN logit is an error",
+  "n_vocab": 3,
+  "tensors": [
+    {"name":"logits","dtype":"F32","shape":[3]}
+  ],
+  "tokens": [],
+  "notes": "",
+  "reference": "pipelines.md 2.5 in f64 (tools/reference/gen_sampler.py, sample()), the draw from polyrng.py",
+  "runs": [
+    {"name":"defaults","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":1,"step":0,"expect":{"error":"Internal"}},
+    {"name":"greedy","sampler":"greedy","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"error":"Internal"}}
+  ],
+  "generator": "tools/reference/gen_sampler.py"
+}

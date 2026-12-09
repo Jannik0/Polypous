@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "kind": "sampler",
+  "case": "penalties",
+  "description": "The repeat penalty: windows, values, the sign rule, -inf",
+  "n_vocab": 8,
+  "tensors": [
+    {"name":"logits","dtype":"F32","shape":[8]}
+  ],
+  "tokens": [0,0,2,3,6,4,0,1],
+  "notes": "",
+  "reference": "pipelines.md 2.5 in f64 (tools/reference/gen_sampler.py, sample()), the draw from polyrng.py",
+  "runs": [
+    {"name":"no_penalty_argmax","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":0},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]},"description":"without a penalty the argmax is id 0"},
+    {"name":"penalty_flips_argmax","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.25,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":7},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]},"description":"ids 0 and 1 are in the window: 3.0 / 1.25 = 2.4 and 2.9 / 1.25 = 2.32 fall below id 7's 2.5"},
+    {"name":"window_of_2","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.5,"repeat_last_n":2},"seed":0,"step":0,"expect":{"id":7},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]},"description":"the window is the last two tokens (0, 1): 3.0/1.5 = 2, 2.9/1.5 < 2.5, id 7 wins"},
+    {"name":"window_of_1","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.5,"repeat_last_n":1},"seed":0,"step":0,"expect":{"id":0},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]},"description":"the window is token 1 only: id 0 (3.0) still wins"},
+    {"name":"window_longer_than_session","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":2.0,"repeat_last_n":1048576},"seed":0,"step":0,"expect":{"id":7},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]},"description":"a window longer than the session covers every token"},
+    {"name":"penalty_1_is_off","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":0},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]}},
+    {"name":"last_n_0_is_off","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":5.0,"repeat_last_n":0},"seed":0,"step":0,"expect":{"id":0},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]}},
+    {"name":"penalty_below_1_boosts","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":0.5,"repeat_last_n":3},"seed":0,"step":0,"expect":{"id":0},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]},"description":"r < 1: a positive logit in the window grows (l / r = 6 for id 0), a negative one moves toward 0 (l \u00b7 r)"},
+    {"name":"penalty_100","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":100.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":7},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]}},
+    {"name":"negative_and_zero_logits","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":0.001,"repeat_penalty":4.0,"repeat_last_n":8},"seed":31,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":7,"u53":6638621406624497,"exact_boundary":[]},"description":"0 stays 0, -1 becomes -4, -inf stays -inf (id 6)"},
+    {"name":"penalty_chain_s0_t0","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.3,"repeat_last_n":4},"seed":1,"step":0,"expect":{"id":7},"trace":{"greedy":false,"top_k":null,"top_p":4,"min_p":4,"u53":3287489451577390,"exact_boundary":[]}},
+    {"name":"penalty_chain_s0_t3","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.3,"repeat_last_n":4},"seed":1,"step":3,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":4,"min_p":4,"u53":5221809396511416,"exact_boundary":[]}},
+    {"name":"penalty_chain_s1_t0","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.3,"repeat_last_n":4},"seed":2,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":4,"min_p":4,"u53":5848249672003279,"exact_boundary":[]}},
+    {"name":"penalty_chain_s1_t3","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.3,"repeat_last_n":4},"seed":2,"step":3,"expect":{"id":7},"trace":{"greedy":false,"top_k":null,"top_p":4,"min_p":4,"u53":992927365924872,"exact_boundary":[]}}
+  ],
+  "generator": "tools/reference/gen_sampler.py"
+}

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "kind": "sampler",
+  "case": "vocab_32000",
+  "description": "32,000 ids like a real model's (a broad bulk and 8 peaks just above it)",
+  "n_vocab": 32000,
+  "tensors": [
+    {"name":"logits","dtype":"F32","shape":[32000]}
+  ],
+  "tokens": [1403,29602,19124,13701,7928,16803,13314,19958,13507,12057,6498,24447,1403,19680,1477,13701,27214,31607,13314,24390,22518,12057,2518,11389,1403,1684,12207,13701,23865,29764,13314,25331,27631,12057,22117,1634,1403,31764,20056,13701,16250,13254,13314,3143,3980,12057,26295,18365,1403,20487,4562,13701,20827,26782,13314,1419,7180,12057,6467,22920,1403,28558,18218,13701,2501,11299,13314,19450,9662,12057,30658,22191,1403,30698,26515,13701,3468,20242,13314,24335,25160,12057,13899,28881,1403,5412,10635,13701,12248,24623,13314,22924,13308,12057,7827,30473,1403,20371,4434,13701,30964,29889,13314,769,4868,12057,8807,31135,1403,10481,22582,13701,7117,4530,13314,11701,5427,12057,31981,27774,1403,6683,10167,13701,20521,19829,13314,27459],
+  "notes": "",
+  "reference": "pipelines.md 2.5 in f64 (tools/reference/gen_sampler.py, sample()), the draw from polyrng.py",
+  "runs": [
+    {"name":"greedy","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":26246},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]}},
+    {"name":"greedy_penalized","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.5,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":26246},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]}},
+    {"name":"defaults_s0_t0","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":28348},"trace":{"greedy":false,"top_k":40,"top_p":37,"min_p":37,"u53":6720692958852024,"exact_boundary":[]}},
+    {"name":"defaults_s0_t1","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":1,"expect":{"id":18224},"trace":{"greedy":false,"top_k":40,"top_p":37,"min_p":37,"u53":5372819709033488,"exact_boundary":[]}},
+    {"name":"defaults_s0_t31","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":31,"expect":{"id":18224},"trace":{"greedy":false,"top_k":40,"top_p":37,"min_p":37,"u53":5384961158492436,"exact_boundary":[]}},
+    {"name":"defaults_s1_t0","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":42,"step":0,"expect":{"id":15084},"trace":{"greedy":false,"top_k":40,"top_p":37,"min_p":37,"u53":6513794130850552,"exact_boundary":[]}},
+    {"name":"defaults_s1_t1","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":42,"step":1,"expect":{"id":26246},"trace":{"greedy":false,"top_k":40,"top_p":37,"min_p":37,"u53":1893083527677272,"exact_boundary":[]}},
+    {"name":"defaults_s1_t31","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":42,"step":31,"expect":{"id":14809},"trace":{"greedy":false,"top_k":40,"top_p":37,"min_p":37,"u53":5102355356149343,"exact_boundary":[]}},
+    {"name":"defaults_s2_t0","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":18446744073709551615,"step":0,"expect":{"id":14809},"trace":{"greedy":false,"top_k":40,"top_p":37,"min_p":37,"u53":3594213157730717,"exact_boundary":[]}},
+    {"name":"defaults_s2_t1","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":18446744073709551615,"step":1,"expect":{"id":23385},"trace":{"greedy":false,"top_k":40,"top_p":37,"min_p":37,"u53":6892097202403355,"exact_boundary":[]}},
+    {"name":"defaults_s2_t31","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":18446744073709551615,"step":31,"expect":{"id":12504},"trace":{"greedy":false,"top_k":40,"top_p":37,"min_p":37,"u53":7335408299117248,"exact_boundary":[]}},
+    {"name":"no_top_k","sampler":"standard","params":{"temperature":0.8,"top_k":0,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":5,"step":0,"expect":{"id":14809},"trace":{"greedy":false,"top_k":null,"top_p":16687,"min_p":49,"u53":3081075139809388,"exact_boundary":[]}},
+    {"name":"top_k_1","sampler":"standard","params":{"temperature":0.8,"top_k":1,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":5,"step":0,"expect":{"id":26246},"trace":{"greedy":false,"top_k":1,"top_p":1,"min_p":1,"u53":3081075139809388,"exact_boundary":["draw","top_p"]}},
+    {"name":"top_k_vocab","sampler":"standard","params":{"temperature":0.8,"top_k":32000,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":5,"step":0,"expect":{"id":14809},"trace":{"greedy":false,"top_k":null,"top_p":16687,"min_p":49,"u53":3081075139809388,"exact_boundary":[]}},
+    {"name":"top_p_only","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":0.9,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":5,"step":0,"expect":{"id":13462},"trace":{"greedy":false,"top_k":null,"top_p":12318,"min_p":null,"u53":3081075139809388,"exact_boundary":[]}},
+    {"name":"min_p_only","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":0},"seed":5,"step":0,"expect":{"id":14809},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":49,"u53":3081075139809388,"exact_boundary":[]}},
+    {"name":"everything_off","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":5,"step":0,"expect":{"id":30476},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":3081075139809388,"exact_boundary":[]}}
+  ],
+  "generator": "tools/reference/gen_sampler.py"
+}

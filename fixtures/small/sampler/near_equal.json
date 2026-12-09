@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "kind": "sampler",
+  "case": "near_equal",
+  "description": "Logits one f32 ulp apart: f32 and f64 arithmetic tell them apart differently",
+  "n_vocab": 4,
+  "tensors": [
+    {"name":"logits","dtype":"F32","shape":[4]}
+  ],
+  "tokens": [],
+  "notes": "",
+  "reference": "pipelines.md 2.5 in f64 (tools/reference/gen_sampler.py, sample()), the draw from polyrng.py",
+  "runs": [
+    {"name":"greedy_one_ulp","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":0},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]},"description":"id 1 is one f32 ulp above id 0"},
+    {"name":"draw_near_equal_s0","sampler":"standard","params":{"temperature":1e-05,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":0,"step":0,"expect":{"id":2},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":6720692958852024,"exact_boundary":[]},"description":"temperature 1e-5 turns 1-ulp differences into large weight ratios"},
+    {"name":"draw_near_equal_s1","sampler":"standard","params":{"temperature":1e-05,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":1,"step":0,"expect":{"id":1},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":3287489451577390,"exact_boundary":[]},"description":"temperature 1e-5 turns 1-ulp differences into large weight ratios"},
+    {"name":"draw_near_equal_s2","sampler":"standard","params":{"temperature":1e-05,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":2,"step":0,"expect":{"id":1},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":5848249672003279,"exact_boundary":[]},"description":"temperature 1e-5 turns 1-ulp differences into large weight ratios"},
+    {"name":"draw_near_equal_s3","sampler":"standard","params":{"temperature":1e-05,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":3,"step":0,"expect":{"id":1},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":5364948716426022,"exact_boundary":[]},"description":"temperature 1e-5 turns 1-ulp differences into large weight ratios"},
+    {"name":"near_equal_defaults_s0","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":2},"trace":{"greedy":false,"top_k":null,"top_p":4,"min_p":4,"u53":6720692958852024,"exact_boundary":[]}},
+    {"name":"near_equal_defaults_s1","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":1,"step":0,"expect":{"id":1},"trace":{"greedy":false,"top_k":null,"top_p":4,"min_p":4,"u53":3287489451577390,"exact_boundary":[]}},
+    {"name":"near_equal_defaults_s2","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":2,"step":0,"expect":{"id":2},"trace":{"greedy":false,"top_k":null,"top_p":4,"min_p":4,"u53":5848249672003279,"exact_boundary":[]}},
+    {"name":"min_temperature_s0","sampler":"standard","params":{"temperature":1e-06,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":0,"step":0,"expect":{"id":1},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":6720692958852024,"exact_boundary":[]},"description":"temperature 1e-6, the smallest allowed: 1-ulp differences become weight ratios of e^-1"},
+    {"name":"min_temperature_s1","sampler":"standard","params":{"temperature":1e-06,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":1,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":3287489451577390,"exact_boundary":[]},"description":"temperature 1e-6, the smallest allowed: 1-ulp differences become weight ratios of e^-1"},
+    {"name":"min_temperature_s2","sampler":"standard","params":{"temperature":1e-06,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":2,"step":0,"expect":{"id":1},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":5848249672003279,"exact_boundary":[]},"description":"temperature 1e-6, the smallest allowed: 1-ulp differences become weight ratios of e^-1"}
+  ],
+  "generator": "tools/reference/gen_sampler.py"
+}
