@@ -290,16 +290,8 @@
       "path": "tokenizer/ggml-vocab-phi-3.gguf"
     },
     {
-      "name": "tokenizer-gemma2-model.gguf",
-      "url": "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/855f67caed130e1befc571b52bd181be2e858883/gemma-2-2b-it-Q4_K_M.gguf",
-      "sha256": "e0aee85060f168f0f2d8473d7ea41ce2f3230c1bc1374847505ea599288a7787",
-      "size": 1708582752,
-      "license": "Test-only download, not redistributed: Test-only download, not redistributed: Gemma Terms of Use (the Gemma 2 tokenizer). Tokenizer fixtures, docs/testing-strategy.md 3.14. Its metadata is the gemma2 GGUF vocabulary of the tokenizer fixtures, docs/testing-strategy.md 3.14",
-      "path": "tokenizer/gemma2/gemma-2-2b-it-Q4_K_M.gguf"
-    },
-    {
       "name": "tokenizer-gemma2-tokenizer.json",
-      "url": "https://huggingface.co/rinna/gemma-2-baku-2b-it/resolve/b6e5db993e122fe53557f5364a21ef30a9e67258/tokenizer.json",
+      "url": "https://huggingface.co/google/gemma-2-2b-it/resolve/299a8560bedf22ed1c72a8a11e7dce4a7f9f51f8/tokenizer.json",
       "sha256": "3f289bc05132635a8bc7aca7aa21255efd5e18f3710f43e3cdb96bcd41be4922",
       "size": 17525357,
       "license": "Test-only download, not redistributed: Gemma Terms of Use (the Gemma 2 tokenizer). Tokenizer fixtures, docs/testing-strategy.md 3.14",
@@ -307,7 +299,7 @@
     },
     {
       "name": "tokenizer-gemma2-tokenizer_config.json",
-      "url": "https://huggingface.co/rinna/gemma-2-baku-2b-it/resolve/b6e5db993e122fe53557f5364a21ef30a9e67258/tokenizer_config.json",
+      "url": "https://huggingface.co/google/gemma-2-2b-it/resolve/299a8560bedf22ed1c72a8a11e7dce4a7f9f51f8/tokenizer_config.json",
       "sha256": "cb32b7929c62608d46572e813112b3ad8a841fb98fdd6a4da8559e368a951c89",
       "size": 46996,
       "license": "Test-only download, not redistributed: Gemma Terms of Use (the Gemma 2 tokenizer). Tokenizer fixtures, docs/testing-strategy.md 3.14",
@@ -315,7 +307,7 @@
     },
     {
       "name": "tokenizer-llama3-tokenizer.json",
-      "url": "https://huggingface.co/NousResearch/Meta-Llama-3-8B-Instruct/resolve/53346005fb0ef11d3b6a83b12c895cca40156b6c/tokenizer.json",
+      "url": "https://huggingface.co/meta-llama/Meta-Llama-3-8B-Instruct/resolve/8afb486c1db24fe5011ec46dfbe5b5dccdb575c2/tokenizer.json",
       "sha256": "e134af98b985517b4f068e3755ae90d4e9cd2d45d328325dc503f1c6b2d06cc7",
       "size": 9085698,
       "license": "Test-only download, not redistributed: Meta Llama 3 Community License (the Llama 3 tokenizer). Tokenizer fixtures, docs/testing-strategy.md 3.14",
@@ -323,7 +315,7 @@
     },
     {
       "name": "tokenizer-llama3-tokenizer_config.json",
-      "url": "https://huggingface.co/NousResearch/Meta-Llama-3-8B-Instruct/resolve/53346005fb0ef11d3b6a83b12c895cca40156b6c/tokenizer_config.json",
+      "url": "https://huggingface.co/meta-llama/Meta-Llama-3-8B-Instruct/resolve/8afb486c1db24fe5011ec46dfbe5b5dccdb575c2/tokenizer_config.json",
       "sha256": "da0e3a7cce6e4d787e85eb1c24d548420e0d7fe2c7a214e192795c46e40d75bb",
       "size": 50977,
       "license": "Test-only download, not redistributed: Meta Llama 3 Community License (the Llama 3 tokenizer). Tokenizer fixtures, docs/testing-strategy.md 3.14",
@@ -344,14 +336,6 @@
       "size": 140874,
       "license": "Apache-2.0 (Mistral-7B-Instruct-v0.3 by Mistral AI). Tokenizer fixtures, docs/testing-strategy.md 3.14",
       "path": "tokenizer/mistral_v03/tokenizer_config.json"
-    },
-    {
-      "name": "tokenizer-mistral_v03-vocab.gguf",
-      "url": "https://github.com/Jannik0/Polypous/releases/download/fixtures-tokenizer-v1/mistral_v03-vocab.gguf",
-      "sha256": "40c569cc712f6a341264f03d076ea5f93df55f21a1111d8ca6b603bad45c4027",
-      "size": 740685,
-      "license": "Apache-2.0 (Mistral-7B-Instruct-v0.3 by Mistral AI): vocabulary-only GGUF written by tools/reference/gen_tokenizer.py from bartowski/Mistral-7B-Instruct-v0.3-GGUF/Mistral-7B-Instruct-v0.3-Q4_K_M.gguf. Tokenizer fixtures, docs/testing-strategy.md 3.14",
-      "path": "tokenizer/mistral_v03/vocab.gguf"
     },
     {
       "name": "tokenizer-phi3-tokenizer.json",

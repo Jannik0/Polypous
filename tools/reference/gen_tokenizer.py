@@ -45,6 +45,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
@@ -130,13 +131,14 @@ class HfFile:
 
 @dataclass(frozen=True)
 class HfSource:
-    """A Hugging Face repository at a pinned revision; `official` names the repository the files
-    were compared with (git blob SHA-1 or LFS SHA-256 from the Hub's API) when `repo` is a mirror."""
+    """The publisher's own Hugging Face repository at a pinned revision. A `gated` repository needs
+    a token (`HF_TOKEN`) to download; its sizes and SHA-256 are pinned from the Hub's public file
+    listing (LFS ids; for small files the git blob id, checked against a byte-identical copy)."""
     repo: str
     revision: str
     files: tuple[HfFile, ...]
     license: str
-    official: str | None = None
+    gated: bool = False
 
 
 @dataclass(frozen=True)
@@ -175,7 +177,7 @@ class Family:
     description: str
     hf: HfSource | None
     hf_entries: tuple[str, str] | None  # existing manifest entries (tokenizer.json, tokenizer_config.json)
-    gguf: GgufSource
+    gguf: GgufSource | None  # None: no GGUF source decided yet (testing-strategy.md §3.14)
     chat: bool  # the family has chat templates
 
 
@@ -187,15 +189,12 @@ GEMMA_LICENSE = ("Test-only download, not redistributed: Gemma Terms of Use (the
 FAMILIES: tuple[Family, ...] = (
     Family(
         "llama3", "Meta-Llama-3-8B-Instruct: byte-level BPE (gpt2, pre llama-bpe)",
-        HfSource("NousResearch/Meta-Llama-3-8B-Instruct", "53346005fb0ef11d3b6a83b12c895cca40156b6c", (
+        HfSource("meta-llama/Meta-Llama-3-8B-Instruct", "8afb486c1db24fe5011ec46dfbe5b5dccdb575c2", (
             HfFile("tokenizer.json", "e134af98b985517b4f068e3755ae90d4e9cd2d45d328325dc503f1c6b2d06cc7", 9085698),
             HfFile("tokenizer_config.json", "da0e3a7cce6e4d787e85eb1c24d548420e0d7fe2c7a214e192795c46e40d75bb", 50977),
-        ), LLAMA3_LICENSE, official="meta-llama/Meta-Llama-3-8B-Instruct"),
+        ), LLAMA3_LICENSE, gated=True),
         None,
-        GgufSource("entry", entry="ggml-vocab-llama-bpe", model=ModelFile(
-            "bartowski/Meta-Llama-3-8B-Instruct-GGUF", "4ebc4aa83d60a5d6f9e1e1e9272a4d6306d770c1",
-            "Meta-Llama-3-8B-Instruct-Q4_K_M.gguf",
-            "8ba9baf3a7345f705a11878397500fb25174034f0fd784e83aa4a96aaa47735f", 4920734272, LLAMA3_LICENSE)),
+        None,  # no official GGUF; the owner decides the GGUF source
         True,
     ),
     Family(
@@ -205,11 +204,7 @@ FAMILIES: tuple[Family, ...] = (
             HfFile("tokenizer_config.json", "0533dec9cfe319163801b6618d0f3ec9cfa126b6288e3df5deca6e32acb09cd2", 140874),
         ), "Apache-2.0 (Mistral-7B-Instruct-v0.3 by Mistral AI). Tokenizer fixtures, docs/testing-strategy.md 3.14"),
         None,
-        GgufSource("extract", hosted=True, model=ModelFile(
-            "bartowski/Mistral-7B-Instruct-v0.3-GGUF", "61fd4167fff3ab01ee1cfe0da183fa27a944db48",
-            "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
-            "1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6", 4372812000,
-            "Apache-2.0 (Mistral-7B-Instruct-v0.3 by Mistral AI)")),
+        None,  # no official GGUF; the owner decides the GGUF source
         True,
     ),
     Family(
@@ -228,14 +223,12 @@ FAMILIES: tuple[Family, ...] = (
     ),
     Family(
         "gemma2", "gemma-2-2b-it: SentencePiece-style BPE (llama, no space prefix)",
-        HfSource("rinna/gemma-2-baku-2b-it", "b6e5db993e122fe53557f5364a21ef30a9e67258", (
+        HfSource("google/gemma-2-2b-it", "299a8560bedf22ed1c72a8a11e7dce4a7f9f51f8", (
             HfFile("tokenizer.json", "3f289bc05132635a8bc7aca7aa21255efd5e18f3710f43e3cdb96bcd41be4922", 17525357),
             HfFile("tokenizer_config.json", "cb32b7929c62608d46572e813112b3ad8a841fb98fdd6a4da8559e368a951c89", 46996),
-        ), GEMMA_LICENSE, official="google/gemma-2-2b-it"),
+        ), GEMMA_LICENSE, gated=True),
         None,
-        GgufSource("extract", hosted=False, model=ModelFile(
-            "bartowski/gemma-2-2b-it-GGUF", "855f67caed130e1befc571b52bd181be2e858883", "gemma-2-2b-it-Q4_K_M.gguf",
-            "e0aee85060f168f0f2d8473d7ea41ce2f3230c1bc1374847505ea599288a7787", 1708582752, GEMMA_LICENSE)),
+        None,  # the official GGUF is gated (10.4 GB, F32); the owner decides the GGUF source
         True,
     ),
     Family(
@@ -262,7 +255,7 @@ FAMILIES: tuple[Family, ...] = (
 )
 # llama.cpp's own test vocabularies (pipelines.md §2.9): GGUF only, no HF counterpart pinned.
 TEST_VOCABS: tuple[tuple[str, str], ...] = tuple(
-    (f"llamacpp_{v.replace('-', '_')}", f"ggml-vocab-{v}") for v in LLAMACPP_TEST_VOCABS if v != "llama-bpe"
+    (f"llamacpp_{v.replace('-', '_')}", f"ggml-vocab-{v}") for v in LLAMACPP_TEST_VOCABS
 )
 
 
@@ -561,11 +554,30 @@ def parse_metadata(data: bytes) -> tuple[int, int, list[tuple[str, int, Any, byt
     return version, tensors, pairs, pos
 
 
+def hf_request(url: str, headers: dict[str, str] | None = None) -> urllib.request.Request:
+    """A request to the Hub, with `HF_TOKEN` (if set) for gated repositories. The token is only
+    sent to huggingface.co and never written anywhere."""
+    h = dict(headers or {})
+    token = os.environ.get("HF_TOKEN")
+    if token and url.startswith(HF):
+        h["Authorization"] = f"Bearer {token}"
+    return urllib.request.Request(url, headers=h)
+
+
+def open_hf(url: str, headers: dict[str, str] | None = None, gated: bool = False) -> Any:
+    try:
+        return urllib.request.urlopen(hf_request(url, headers), timeout=120)
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403) and url.startswith(HF):
+            hint = ("set HF_TOKEN to a token of an account that accepted the model's license on the Hub"
+                    if not os.environ.get("HF_TOKEN") else "HF_TOKEN's account has no access: accept the model's license on the Hub")
+            raise SystemExit(f"error: {url} answered {e.code}{' (a gated repository)' if gated else ''}: {hint}") from None
+        raise
+
+
 def read_range(url: str, n: int) -> bytes:
-    req = urllib.request.Request(url, headers={"Range": f"bytes=0-{n - 1}"})
-    with urllib.request.urlopen(req, timeout=120) as r:
-        out = r.read(n)
-    return out
+    with open_hf(url, {"Range": f"bytes=0-{n - 1}"}) as r:
+        return r.read(n)
 
 
 def model_header(model: ModelFile) -> bytes:
@@ -898,13 +910,13 @@ def manifest_entry(manifest: str, name: str) -> dict[str, Any]:
     raise SystemExit(f"error: {manifest} has no entry {name!r}")
 
 
-def cached(cache: str, entry: dict[str, Any], download: bool = False) -> bytes:
+def cached(cache: str, entry: dict[str, Any], download: bool = False, gated: bool = False) -> bytes:
     """A manifest entry's file from the cache, hash-checked. With `download`, a missing file is
     fetched from the entry's URL first (the generator's own pinned HF files, before their manifest
     entries exist)."""
     path = os.path.join(cache, entry["path"])
     if not os.path.isfile(path) and download:
-        with urllib.request.urlopen(entry["url"], timeout=120) as r:
+        with open_hf(entry["url"], gated=gated) as r:
             data = r.read(entry["size"] + 1)
         if len(data) != entry["size"] or sha256_hex(data) != entry["sha256"]:
             raise SystemExit(f"error: {entry['url']} doesn't match its pinned size and SHA-256")
@@ -952,10 +964,12 @@ def collect_sources(cache: str, manifest: str, tmp: str) -> Sources:
         else:
             entries = {n: manifest_entry(manifest, n) for n in names}
         for n, file in zip(names, ("tokenizer.json", "tokenizer_config.json")):
-            write_bytes(os.path.join(d, file), cached(cache, entries[n], download=f.hf is not None))
+            write_bytes(os.path.join(d, file), cached(cache, entries[n], download=f.hf is not None, gated=f.hf is not None and f.hf.gated))
         src.hf_dir[f.name] = d
         # GGUF vocabulary
         g = f.gguf
+        if g is None:
+            continue
         record: dict[str, Any] = {}
         if g.kind == "extract":
             assert g.model is not None
@@ -1144,80 +1158,71 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
     write_bytes(os.path.join(out, "corpus.json"), fixture_text(corpus_doc(corpus, versions)).encode("utf-8"))
     n_files = 1
     build = llama_build_record()
-    tf_ref = f"transformers {versions['transformers']} with tokenizers {versions['tokenizers']}"
     with tempfile.TemporaryDirectory() as tmp:
         src = collect_sources(cache, manifest, tmp)
         chats = chat_cases()
         renders: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
         for f in FAMILIES:
             hf = HfTok(src.hf_dir[f.name])
-            v = LlamaVocab(exe, src.gguf[f.name])
-            check_metaspace(src.gguf_bytes[f.name], f.name)
             # --- corpus, hf
             cases = []
             tf_differ = []
             for c in corpus:
-                ids, ids_s = hf.encode(c["text"], False), hf.encode(c["text"], True)
-                case = {"case": c["name"], "ids": ids, "ids_add_special": ids_s, "decoded": hf.decode(ids)}
-                tf_ids, tf_ids_s = hf.tf_encode(c["text"], False), hf.tf_encode(c["text"], True)
-                if (tf_ids, tf_ids_s) != (ids, ids_s):
-                    case["transformers_ids"], case["transformers_ids_add_special"] = tf_ids, tf_ids_s
+                ids = hf.encode(c["text"], False)
+                cases.append({"case": c["name"], "ids": ids, "ids_add_special": hf.encode(c["text"], True),
+                              "decoded": hf.decode(ids)})
+                if (hf.tf_encode(c["text"], False), hf.tf_encode(c["text"], True)) != (ids, cases[-1]["ids_add_special"]):
                     tf_differ.append(c["name"])
-                cases.append(case)
             report.add(f"{f.name}/hf: transformers' tokenizer(text) differs from tokenizers' encode on {len(tf_differ)} of "
                        f"{len(corpus)} corpus cases: {', '.join(tf_differ)}")
             vocab_hf = {"entries": [hf_entry_name(f.name, x.name) for x in f.hf.files] if f.hf else list(f.hf_entries or ()),
                         "repo": f.hf.repo if f.hf else None, "revision": f.hf.revision if f.hf else None,
-                        "official": f.hf.official if f.hf else None}
+                        "gated": f.hf.gated if f.hf else False}
             doc = tokenizer_doc(f.name, "hf", f.description, vocab_hf,
                                 f"tokenizers {versions['tokenizers']}: Tokenizer.from_file('tokenizer.json').encode(text, "
                                 f"add_special_tokens); decoded: transformers {versions['transformers']} "
                                 "AutoTokenizer.decode(ids, skip_special_tokens=True)",
                                 hf_facts(hf), cases, "ids: add_special_tokens=False; ids_add_special: True. Special tokens "
-                                "are parsed in both. decoded: the decode of ids. transformers_ids, transformers_ids_add_special: only where "
-                                "transformers' tokenizer(text, add_special_tokens) differs from tokenizer.json (for information; "
-                                "testing-strategy.md 3.14).", versions)
+                                "are parsed in both. decoded: the decode of ids.", versions)
             write_bytes(os.path.join(out, f.name, "hf.json"), fixture_text(doc).encode("utf-8"))
-            # --- corpus, gguf
-            reqs = [(c["text"], a, True) for c in corpus for a in (False, True)]
-            res = v.tokenize_many(reqs)
-            cases = []
-            for i, c in enumerate(corpus):
-                ids, ids_s = res[2 * i], res[2 * i + 1]
-                cases.append({"case": c["name"], "ids": ids, "ids_add_special": ids_s, "decoded": hf.decode(ids)})
-            cross_check_corpus(report, f.name, corpus, cases, hf)
-            vocab_g = {**src.vocab_record[f.name]}
-            doc = tokenizer_doc(f.name, "gguf", f.description, vocab_g,
-                                f"llama.cpp {LLAMA_CPP_COMMIT[:7]}: llama_tokenize(vocab, text, add_special, parse_special=true) "
-                                f"on a vocabulary-only load; decoded: transformers {versions['transformers']} "
-                                f"AutoTokenizer.decode(ids, skip_special_tokens=True) with the family's HF tokenizer",
-                                {**gguf_facts(v), "llama_cpp": build}, cases,
-                                "ids: add_special=false; ids_add_special: true. Special tokens are parsed in both. decoded: "
-                                "the HF tokenizer's decode of ids (the same vocabulary).", versions)
-            write_bytes(os.path.join(out, f.name, "gguf.json"), fixture_text(doc).encode("utf-8"))
-            n_files += 2
+            n_files += 1
+            v = None
+            if f.gguf is not None:
+                # --- corpus, gguf
+                v = LlamaVocab(exe, src.gguf[f.name])
+                check_metaspace(src.gguf_bytes[f.name], f.name)
+                reqs = [(c["text"], a, True) for c in corpus for a in (False, True)]
+                res = v.tokenize_many(reqs)
+                cases = []
+                for i, c in enumerate(corpus):
+                    ids, ids_s = res[2 * i], res[2 * i + 1]
+                    cases.append({"case": c["name"], "ids": ids, "ids_add_special": ids_s, "decoded": hf.decode(ids)})
+                cross_check_corpus(report, f.name, corpus, cases, hf)
+                doc = tokenizer_doc(f.name, "gguf", f.description, dict(src.vocab_record[f.name]),
+                                    f"llama.cpp {LLAMA_CPP_COMMIT[:7]}: llama_tokenize(vocab, text, add_special, parse_special=true) "
+                                    f"on a vocabulary-only load; decoded: transformers {versions['transformers']} "
+                                    f"AutoTokenizer.decode(ids, skip_special_tokens=True) with the family's HF tokenizer",
+                                    {**gguf_facts(v), "llama_cpp": build}, cases,
+                                    "ids: add_special=false; ids_add_special: true. Special tokens are parsed in both. decoded: "
+                                    "the HF tokenizer's decode of ids (the same vocabulary).", versions)
+                write_bytes(os.path.join(out, f.name, "gguf.json"), fixture_text(doc).encode("utf-8"))
+                n_files += 1
             if not f.chat:
                 continue
             # --- chat templates
-            hf_template = hf.config.get("chat_template")
-            gguf_template = metadata_value(src.gguf_bytes[f.name], "tokenizer.chat_template")
-            g_location = {"entry": src.vocab_record[f.name]["entry"], "key": "tokenizer.chat_template"}
-            if gguf_template is None and f.gguf.model is not None:
-                # llama.cpp's vocabulary file has no template: the model file's is the GGUF template,
-                # and a test reads the identical text from tokenizer_config.json.
-                gguf_template = metadata_value(model_header(f.gguf.model), "tokenizer.chat_template")
-                if gguf_template != hf_template:
-                    raise SystemExit(f"error: {f.name}: the vocabulary has no template and the model file's differs from HF's")
-                g_location = {"entry": hf_entry_name(f.name, "tokenizer_config.json"), "key": "chat_template",
-                              "note": "the model file's tokenizer.chat_template, which the vocabulary file lacks; "
-                                      "identical to tokenizer_config.json's chat_template (compared by the generator)"}
-            hf_doc, hf_renders = chat_hf(f, hf, hf_template, chats, versions, report)
+            hf_doc, hf_renders = chat_hf(f, hf, hf.config.get("chat_template"), chats, versions, report)
             write_bytes(os.path.join(out, f.name, "chat_hf.json"), fixture_text(hf_doc).encode("utf-8"))
-            g_doc, g_renders = chat_gguf(f, hf, v, gguf_template, g_location, chats, versions, build, report)
-            write_bytes(os.path.join(out, f.name, "chat_gguf.json"), fixture_text(g_doc).encode("utf-8"))
             renders[(f.name, "hf")] = hf_renders
-            renders[(f.name, "gguf")] = g_renders
-            n_files += 2
+            n_files += 1
+            if v is not None:
+                gguf_template = metadata_value(src.gguf_bytes[f.name], "tokenizer.chat_template")
+                if gguf_template is None:
+                    raise SystemExit(f"error: {f.name}: the GGUF vocabulary has no chat template")
+                g_location = {"entry": src.vocab_record[f.name]["entry"], "key": "tokenizer.chat_template"}
+                g_doc, g_renders = chat_gguf(f, hf, v, gguf_template, g_location, chats, versions, build, report)
+                write_bytes(os.path.join(out, f.name, "chat_gguf.json"), fixture_text(g_doc).encode("utf-8"))
+                renders[(f.name, "gguf")] = g_renders
+                n_files += 1
         # --- llama.cpp's test vocabularies
         for name, entry_name in TEST_VOCABS:
             entry = manifest_entry(manifest, entry_name)
@@ -1235,7 +1240,6 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
                                 "pinned for this vocabulary, so no decoded text.", versions)
             write_bytes(os.path.join(out, name, "gguf.json"), fixture_text(doc).encode("utf-8"))
             n_files += 1
-        check_llamacpp_out(report, LlamaVocab(exe, src.gguf["llama3"]), llama, "llama-bpe", corpus)
         write_bytes(os.path.join(out, "builtins.json"), fixture_text(builtins_doc(renders, chats, versions)).encode("utf-8"))
         n_files += 1
     return n_files, src
@@ -1283,10 +1287,10 @@ def chat_hf(f: Family, hf: HfTok, template: str, chats: list[dict[str, Any]], ve
         assert text is not None
         case["text"] = text
         renders[c["name"]] = {"text": text}
-        # The opt-in: encode(text, add_special_tokens=False) with tokenizers on tokenizer.json
-        # (pipelines.md §2.3.2). transformers' apply_chat_template(tokenize=True) is the same call
-        # on transformers' own tokenizer object, which can differ from tokenizer.json (Phi-3:
-        # LlamaTokenizer with legacy=false rebuilds the normalizer); then both are recorded.
+        # The opt-in: encode(text, add_special_tokens=False) with tokenizers on tokenizer.json, the
+        # single source of truth for hf (owner decision on PR 186). transformers' own tokenizer
+        # object can differ (Phi-3: LlamaTokenizer with legacy=false rebuilds the normalizer); the
+        # report counts it.
         ids = hf.encode(text, False)
         tf_ids = hf.apply_tokenized(c["messages"], c["add_generation_prompt"])
         if tf_ids != ids:
@@ -1295,8 +1299,6 @@ def chat_hf(f: Family, hf: HfTok, template: str, chats: list[dict[str, Any]], ve
         if hf_fragment_ids(hf, text, {}) != ids:
             raise SystemExit(f"error: {f.name}/hf/{c['name']}: the fragment path doesn't reproduce the whole-string ids")
         case["parse_special"] = {"ids": ids}
-        if tf_ids != ids:
-            case["transformers_ids"] = tf_ids
         if has_noncharacter(c["messages"]):
             case["plain"] = {"error": "InvalidInput"}
         else:
@@ -1456,6 +1458,8 @@ def builtins_doc(renders: dict[tuple[str, str], dict[str, dict[str, Any]]], chat
     by_name = {c["name"]: c for c in chats}
     cases = []
     for builtin, family, source, convs in BUILTINS:
+        if (family, source) not in renders:
+            continue  # the family has no source of that kind yet (the mistral built-in: Mistral v0.3's GGUF)
         r = renders[(family, source)]
         for conv in convs:
             for gen in ("gen", "nogen"):

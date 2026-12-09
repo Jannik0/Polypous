@@ -32,6 +32,13 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 COMMITTED = os.path.join(REPO, "fixtures", "small", "tokenizer")
 
 
+def chat_files() -> list[tuple[str, str]]:
+    """(family, source) of every committed chat file (a family without a decided GGUF source has
+    only chat_hf.json, testing-strategy.md §3.14)."""
+    return [(f.name, source) for f in gt.FAMILIES if f.chat for source in ("hf", "gguf")
+            if os.path.isfile(os.path.join(COMMITTED, f.name, f"chat_{source}.json"))]
+
+
 def load(rel: str) -> dict:
     with open(os.path.join(COMMITTED, rel), encoding="utf-8") as fh:
         return json.load(fh)
@@ -78,44 +85,38 @@ class CorpusTest(unittest.TestCase):
 class ChatCasesTest(unittest.TestCase):
     def test_committed_chat_files_have_the_generator_s_cases(self) -> None:
         want = [(c["name"], c["messages"], c["add_generation_prompt"]) for c in gt.chat_cases()]
-        for f in gt.FAMILIES:
-            if not f.chat:
-                continue
-            for source in ("hf", "gguf"):
-                doc = load(f"{f.name}/chat_{source}.json")
-                got = [(c["name"], c["messages"], c["add_generation_prompt"]) for c in doc["cases"]]
-                self.assertEqual(got, want, f"{f.name}/chat_{source}.json")
+        files = chat_files()
+        self.assertEqual({fam for fam, s in files if s == "hf"}, {f.name for f in gt.FAMILIES if f.chat})
+        self.assertEqual({fam for fam, s in files if s == "gguf"}, {f.name for f in gt.FAMILIES if f.chat and f.gguf})
+        for fam, source in files:
+            doc = load(f"{fam}/chat_{source}.json")
+            got = [(c["name"], c["messages"], c["add_generation_prompt"]) for c in doc["cases"]]
+            self.assertEqual(got, want, f"{fam}/chat_{source}.json")
 
     def test_both_modes_agree_without_special_text(self) -> None:
         """pipelines.md §2.2.1: contents without special-token text give the same ids in both modes
         (the conversation cases have none)."""
-        for f in gt.FAMILIES:
-            if not f.chat:
-                continue
-            for source in ("hf", "gguf"):
-                for c in load(f"{f.name}/chat_{source}.json")["cases"]:
-                    if c["name"].startswith(("content_", "noncharacter_")) or "error" in c:
-                        continue
-                    self.assertEqual(c["plain"]["ids"], c["parse_special"]["ids"], f"{f.name}/{source}/{c['name']}")
+        for fam, source in chat_files():
+            for c in load(f"{fam}/chat_{source}.json")["cases"]:
+                if c["name"].startswith(("content_", "noncharacter_")) or "error" in c:
+                    continue
+                self.assertEqual(c["plain"]["ids"], c["parse_special"]["ids"], f"{fam}/{source}/{c['name']}")
 
     def test_the_family_s_own_marker_changes_the_ids(self) -> None:
         """A family's own end-of-turn marker in a user message: parsed with the opt-in, text by default."""
         own = {"llama3": "eot_id", "qwen25": "im_end", "gemma2": "end_of_turn", "phi3": "end", "mistral_v03": "inst_close"}
-        for fam, marker in own.items():
-            for source in ("hf", "gguf"):
-                cases = {c["name"]: c for c in load(f"{fam}/chat_{source}.json")["cases"]}
-                c = cases[f"content_{marker}_middle"]
-                self.assertNotEqual(c["plain"]["ids"], c["parse_special"]["ids"], f"{fam}/{source}")
-                self.assertGreater(len(c["plain"]["ids"]), len(c["parse_special"]["ids"]), f"{fam}/{source}")
+        for fam, source in chat_files():
+            cases = {c["name"]: c for c in load(f"{fam}/chat_{source}.json")["cases"]}
+            c = cases[f"content_{own[fam]}_middle"]
+            self.assertNotEqual(c["plain"]["ids"], c["parse_special"]["ids"], f"{fam}/{source}")
+            self.assertGreater(len(c["plain"]["ids"]), len(c["parse_special"]["ids"]), f"{fam}/{source}")
 
     def test_noncharacters_are_invalid_by_default(self) -> None:
-        for f in gt.FAMILIES:
-            if f.chat:
-                for source in ("hf", "gguf"):
-                    for c in load(f"{f.name}/chat_{source}.json")["cases"]:
-                        if c["name"].startswith("noncharacter_"):
-                            self.assertEqual(c["plain"], {"error": "InvalidInput"})
-                            self.assertIn("ids", c["parse_special"])
+        for fam, source in chat_files():
+            for c in load(f"{fam}/chat_{source}.json")["cases"]:
+                if c["name"].startswith("noncharacter_"):
+                    self.assertEqual(c["plain"], {"error": "InvalidInput"})
+                    self.assertIn("ids", c["parse_special"])
 
 
 class PartitionTest(unittest.TestCase):

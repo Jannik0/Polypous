@@ -1480,6 +1480,9 @@ CHAT_HEAD_KEYS = ("schema_version", "kind", "family", "source", "template", "bos
                   "reference", "notes")
 BUILTINS_KEYS = ("schema_version", "kind", "description", "cases", "generator", "versions")
 BUILTIN_NAMES = ("llama3", "chatml", "mistral", "gemma", "phi3")
+# The model template each built-in of pipelines.md §2.4 is compared with: (built-in, family, source).
+BUILTIN_TEMPLATES = (("llama3", "llama3", "hf"), ("chatml", "qwen25", "hf"), ("mistral", "mistral_v03", "gguf"),
+                     ("gemma", "gemma2", "hf"), ("phi3", "phi3", "gguf"))
 TOKENIZER_VERSION_KEYS = ("python", "transformers", "tokenizers", "jinja2")
 
 
@@ -1561,8 +1564,8 @@ def _tokenizer_file(path: str, family: str, source: str, corpus: list[str]) -> t
     for c in doc["cases"]:
         where = f"{path}: case {c['case']}"
         head = ("case", "ids", "ids_add_special") + (("decoded",) if decoded else ())
-        problems += _keys_problems(where, c, head, ("transformers_ids", "transformers_ids_add_special"))
-        for k in ("ids", "ids_add_special", "transformers_ids", "transformers_ids_add_special"):
+        problems += _keys_problems(where, c, head)
+        for k in ("ids", "ids_add_special"):
             if k in c:
                 problems += _ids_problems(f"{where}: {k}", c[k], n_vocab)
         if decoded and not isinstance(c.get("decoded"), str):
@@ -1596,7 +1599,7 @@ def _chat_file(path: str, family: str, source: str, n_vocab: int | None) -> tupl
             if not isinstance(err, dict) or tuple(err) != ("kind", "message") or err["kind"] != "InvalidInput":
                 problems.append(f"{where}: error must be {{'kind': 'InvalidInput', 'message': str}}")
             continue
-        problems += _keys_problems(where, c, CHAT_CASE_HEAD + ("text", "parse_special"), ("transformers_ids",), ("plain",))
+        problems += _keys_problems(where, c, CHAT_CASE_HEAD + ("text", "parse_special", "plain"))
         if problems:
             continue
         msgs = c["messages"]
@@ -1618,8 +1621,6 @@ def _chat_file(path: str, family: str, source: str, n_vocab: int | None) -> tupl
             problems.append(f"{where}: plain must be {{'ids': [...]}}")
         else:
             problems += _ids_problems(f"{where}: plain", plain["ids"], n_vocab)
-        if "transformers_ids" in c:
-            problems += _ids_problems(f"{where}: transformers_ids", c["transformers_ids"], n_vocab)
     return cases, problems
 
 
@@ -1655,8 +1656,8 @@ def validate_tokenizer_dir(path: str) -> list[str]:
             if tok_rel in files:
                 n_vocab, more = _tokenizer_file(os.path.join(path, tok_rel), fam, source, corpus)
                 problems += more
-            elif source == "gguf":
-                problems.append(f"{path}/{tok_rel}: missing")
+            elif not os.path.isfile(os.path.join(path, fam, "hf.json")) and not os.path.isfile(os.path.join(path, fam, "gguf.json")):
+                problems.append(f"{path}/{fam}: neither hf.json nor gguf.json")
             if chat_rel in files:
                 if tok_rel not in files:
                     problems.append(f"{path}/{chat_rel}: no {source}.json next to it")
@@ -1686,8 +1687,11 @@ def validate_tokenizer_dir(path: str) -> list[str]:
                 elif ref["messages"] != c["messages"] or ref["add_generation_prompt"] != c["add_generation_prompt"] \
                         or ref.get("text") != c.get("text") or ref.get("error") != c.get("error"):
                     problems.append(f"{where}: differs from {c['family']}/chat_{c['source']}.json")
-            if seen != set(BUILTIN_NAMES):
-                problems.append(f"{bpath}: every built-in of pipelines.md §2.4 needs cases ({sorted(set(BUILTIN_NAMES) - seen)} missing)")
+            # Every built-in needs cases once its model template has a fixture; the mistral built-in is
+            # defined against Mistral v0.3's GGUF template, which waits for the owner's GGUF decision.
+            for name, family, source in BUILTIN_TEMPLATES:
+                if name not in seen and (family, source) in chats:
+                    problems.append(f"{bpath}: no cases for the built-in {name!r}, although {family}/chat_{source}.json exists")
     else:
         problems.append(f"{path}/builtins.json: missing")
     return problems
