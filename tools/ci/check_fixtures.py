@@ -47,6 +47,9 @@
   below n_vocab) and chat files (keys, each case's text and ids in both content modes, or the
   template's error; InvalidInput by default for a noncharacter in a content), the built-ins against
   the chat cases they copy, the file layout; no other files.
+- The sampler fixtures under fixtures/small/sampler/ (§3.15, schema version 1): each case's keys,
+  its F32 logits against the safetensors header, session tokens and chosen ids below n_vocab,
+  every run's parameters within pipelines.md §2.1's ranges, and validation.json; no other files.
 - No float tensor anywhere holds a subnormal value.
 
 Standard library only (no PyTorch), so it runs in CI without setup. Exit status 0 if clean, 1 otherwise.
@@ -112,6 +115,8 @@ def check(root: str) -> list[str]:
         problems += fixturelib.validate_llama32_dir(os.path.join(root, "llama32_1b"))
     if any(rel.startswith("tokenizer/") for rel in files):
         problems += fixturelib.validate_tokenizer_dir(os.path.join(root, "tokenizer"))
+    if any(rel.startswith("sampler/") for rel in files):
+        problems += fixturelib.validate_sampler_dir(os.path.join(root, "sampler"))
     for area, validate in (("models", fixturelib.validate_model_dir), ("training", fixturelib.validate_training_dir)):
         dirs = sorted({rel.split("/")[1] for rel in files if rel.startswith(area + "/") and rel.count("/") >= 2})
         for model in dirs:
@@ -119,7 +124,7 @@ def check(root: str) -> list[str]:
     for rel in files:
         stem, ext = os.path.splitext(rel)
         area = rel.split("/", 1)[0]
-        if area in ("gguf", "llm", "llama32_1b", "tokenizer"):
+        if area in ("gguf", "llm", "llama32_1b", "tokenizer", "sampler"):
             continue
         if area == "quant":
             if ext == ".json":

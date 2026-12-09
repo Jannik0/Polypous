@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "kind": "sampler",
+  "case": "exact_boundaries",
+  "description": "Weights that are exact in every implementation (1 and 0), so the boundaries are hit exactly",
+  "n_vocab": 8,
+  "tensors": [
+    {"name":"logits","dtype":"F32","shape":[8]}
+  ],
+  "tokens": [],
+  "notes": "top-p and the draw compare exact sums here; exact_boundary lists them",
+  "reference": "pipelines.md 2.5 in f64 (tools/reference/gen_sampler.py, sample()), the draw from polyrng.py",
+  "runs": [
+    {"name":"top_p_exactly_half","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":0.5,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":9,"step":0,"expect":{"id":1},"trace":{"greedy":false,"top_k":null,"top_p":2,"min_p":null,"u53":5580948854038308,"exact_boundary":["draw","top_p"]},"description":"\u03a3 w = 4; 0.5 \u00b7 4 = 2 reached exactly by two candidates: two stay"},
+    {"name":"top_p_just_above_half","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":0.5000000000000001,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":9,"step":0,"expect":{"id":1},"trace":{"greedy":false,"top_k":null,"top_p":3,"min_p":null,"u53":5580948854038308,"exact_boundary":["draw","top_p"]},"description":"the next f64 above 0.5: three stay"},
+    {"name":"top_p_quarter","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":0.25,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":9,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":1,"min_p":null,"u53":5580948854038308,"exact_boundary":["draw","top_p"]},"description":"0.25 \u00b7 4 = 1 reached by the first: one stays"},
+    {"name":"top_p_0","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":0.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":9,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":1,"min_p":null,"u53":5580948854038308,"exact_boundary":["draw","top_p"]},"description":"top-p 0 keeps one candidate"},
+    {"name":"min_p_1","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":1.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":9,"step":0,"expect":{"id":2},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":4,"u53":5580948854038308,"exact_boundary":["draw","min_p"]},"description":"min-p 1: the four equal ids stay, the -inf ones go"},
+    {"name":"min_p_small_drops_inf","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":1e-300,"repeat_penalty":1.0,"repeat_last_n":0},"seed":9,"step":0,"expect":{"id":2},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":4,"u53":5580948854038308,"exact_boundary":["draw"]},"description":"any min-p > 0 drops -inf logits"},
+    {"name":"draw_0","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":200,"step":0,"expect":{"id":1},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":3309394032176824,"exact_boundary":["draw"]},"description":"a draw over 4 equal weights and 4 zero weights"},
+    {"name":"draw_1","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":201,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":2141042737729945,"exact_boundary":["draw"]},"description":"a draw over 4 equal weights and 4 zero weights"},
+    {"name":"draw_2","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":202,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":1962186320129759,"exact_boundary":["draw"]},"description":"a draw over 4 equal weights and 4 zero weights"},
+    {"name":"draw_3","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":203,"step":0,"expect":{"id":3},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":7444831752200665,"exact_boundary":["draw"]},"description":"a draw over 4 equal weights and 4 zero weights"}
+  ],
+  "generator": "tools/reference/gen_sampler.py"
+}

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "kind": "sampler",
+  "case": "ties",
+  "description": "Equal logits at every cut-off: the sorted order breaks ties by the lower id",
+  "n_vocab": 8,
+  "tensors": [
+    {"name":"logits","dtype":"F32","shape":[8]}
+  ],
+  "tokens": [],
+  "notes": "",
+  "reference": "pipelines.md 2.5 in f64 (tools/reference/gen_sampler.py, sample()), the draw from polyrng.py",
+  "runs": [
+    {"name":"greedy_lowest_id","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":1},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]},"description":"four ids share the largest logit: the lowest (1)"},
+    {"name":"top_k_2_of_tie","sampler":"standard","params":{"temperature":1.0,"top_k":2,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":5,"step":0,"expect":{"id":1},"trace":{"greedy":false,"top_k":2,"top_p":null,"min_p":null,"u53":3081075139809388,"exact_boundary":["draw"]},"description":"top-k cuts inside a tie: ids 1 and 2 stay"},
+    {"name":"top_k_5_cuts_next_tie","sampler":"standard","params":{"temperature":1.0,"top_k":5,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":5,"step":0,"expect":{"id":2},"trace":{"greedy":false,"top_k":5,"top_p":null,"min_p":null,"u53":3081075139809388,"exact_boundary":[]},"description":"top-k 5: the four 2.0s and id 0 (lowest of the 1.0s)"},
+    {"name":"min_p_1_keeps_the_tie","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":1.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":5,"step":0,"expect":{"id":2},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":4,"u53":3081075139809388,"exact_boundary":["draw","min_p"]},"description":"min-p 1 keeps exactly the ids equal to the largest logit"},
+    {"name":"draw_in_tie_0","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":1.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":100,"step":0,"expect":{"id":7},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":4,"u53":8852296348463616,"exact_boundary":["draw","min_p"]},"description":"a draw among four equal weights, in id order"},
+    {"name":"draw_in_tie_1","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":1.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":101,"step":0,"expect":{"id":7},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":4,"u53":8560624179115056,"exact_boundary":["draw","min_p"]},"description":"a draw among four equal weights, in id order"},
+    {"name":"draw_in_tie_2","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":1.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":102,"step":0,"expect":{"id":4},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":4,"u53":5229490845774325,"exact_boundary":["draw","min_p"]},"description":"a draw among four equal weights, in id order"},
+    {"name":"draw_in_tie_3","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":1.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":103,"step":0,"expect":{"id":2},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":4,"u53":4414402622409699,"exact_boundary":["draw","min_p"]},"description":"a draw among four equal weights, in id order"},
+    {"name":"draw_in_tie_4","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":1.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":104,"step":0,"expect":{"id":2},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":4,"u53":2346058216078668,"exact_boundary":["draw","min_p"]},"description":"a draw among four equal weights, in id order"},
+    {"name":"draw_in_tie_5","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":1.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":105,"step":0,"expect":{"id":7},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":4,"u53":8593104567430347,"exact_boundary":["draw","min_p"]},"description":"a draw among four equal weights, in id order"}
+  ],
+  "generator": "tools/reference/gen_sampler.py"
+}

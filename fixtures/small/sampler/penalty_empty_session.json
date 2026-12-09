@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "kind": "sampler",
+  "case": "penalty_empty_session",
+  "description": "A session without tokens: the penalty window is empty",
+  "n_vocab": 8,
+  "tensors": [
+    {"name":"logits","dtype":"F32","shape":[8]}
+  ],
+  "tokens": [],
+  "notes": "",
+  "reference": "pipelines.md 2.5 in f64 (tools/reference/gen_sampler.py, sample()), the draw from polyrng.py",
+  "runs": [
+    {"name":"empty_window","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":2.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":0},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]}},
+    {"name":"empty_window_draw","sampler":"standard","params":{"temperature":0.8,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":2.0,"repeat_last_n":64},"seed":4,"step":0,"expect":{"id":7},"trace":{"greedy":false,"top_k":null,"top_p":4,"min_p":4,"u53":7591756361692070,"exact_boundary":[]}}
+  ],
+  "generator": "tools/reference/gen_sampler.py"
+}

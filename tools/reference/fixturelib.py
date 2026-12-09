@@ -1695,3 +1695,127 @@ def validate_tokenizer_dir(path: str) -> list[str]:
     else:
         problems.append(f"{path}/builtins.json: missing")
     return problems
+
+
+# ---------------------------------------------------------------------------------------------
+# Sampler fixtures (docs/testing-strategy.md §3.15), in `fixtures/small/sampler/`:
+# <case>.{json,safetensors} and validation.json.
+
+SAMPLER_SCHEMA_VERSION = 1
+SAMPLER_CASE_KEYS = ("schema_version", "kind", "case", "description", "n_vocab", "tensors", "tokens", "notes",
+                     "reference", "runs", "generator")
+SAMPLER_PARAM_KEYS = ("temperature", "top_k", "top_p", "min_p", "repeat_penalty", "repeat_last_n")
+SAMPLER_RUN_HEAD = ("name", "sampler", "params", "seed", "step", "expect")
+SAMPLER_TRACE_KEYS = ("greedy", "top_k", "top_p", "min_p", "u53", "exact_boundary")
+SAMPLER_VALIDATION_KEYS = ("schema_version", "kind", "description", "cases", "generator")
+
+
+def _sampler_params_problems(where: str, p: Any) -> list[str]:
+    if not isinstance(p, dict) or tuple(p) != SAMPLER_PARAM_KEYS:
+        return [f"{where}: params must have exactly the keys {list(SAMPLER_PARAM_KEYS)}"]
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)  # noqa: E731
+    # temperature: exactly 0 or in [1e-6, 100] (owner decision on the sampler).
+    ok = (num(p["temperature"]) and (p["temperature"] == 0 or 1e-6 <= p["temperature"] <= 100) and _is_int(p["top_k"]) and 0 <= p["top_k"] <= 1_048_576
+          and num(p["top_p"]) and 0 <= p["top_p"] <= 1 and num(p["min_p"]) and 0 <= p["min_p"] <= 1
+          and num(p["repeat_penalty"]) and 0 < p["repeat_penalty"] <= 100
+          and _is_int(p["repeat_last_n"]) and 0 <= p["repeat_last_n"] <= 1_048_576)
+    return [] if ok else [f"{where}: a parameter is outside pipelines.md §2.1's range"]
+
+
+def _sampler_case(json_path: str) -> list[str]:
+    doc, problems = _tok_json_plain(json_path)
+    if doc is None:
+        return problems
+    problems += _keys_problems(json_path, doc, SAMPLER_CASE_KEYS)
+    if problems:
+        return problems
+    stem = os.path.splitext(os.path.basename(json_path))[0]
+    if doc["schema_version"] != SAMPLER_SCHEMA_VERSION or doc["kind"] != "sampler" or doc["case"] != stem:
+        problems.append(f"{json_path}: schema_version, kind or case is wrong (case must be {stem!r})")
+    n = doc["n_vocab"]
+    if not _is_int(n) or n < 1:
+        return problems + [f"{json_path}: n_vocab must be a positive integer"]
+    if doc["tensors"] != [{"name": "logits", "dtype": "F32", "shape": [n]}]:
+        problems.append(f"{json_path}: tensors must be one F32 'logits' of shape [n_vocab]")
+    st_path = os.path.splitext(json_path)[0] + ".safetensors"
+    try:
+        header = read_safetensors_header(st_path)
+    except (FixtureError, OSError) as e:
+        return problems + [str(e)]
+    if set(header) != {"logits"} or header["logits"]["dtype"] != "F32" or header["logits"]["shape"] != [n]:
+        problems.append(f"{st_path}: must hold exactly 'logits', F32 [{n}]")
+    else:
+        problems += subnormal_problems(st_path, header)
+    problems += _ids_problems(f"{json_path}: tokens", doc["tokens"], n)
+    names = set()
+    for r in doc["runs"] if isinstance(doc["runs"], list) else []:
+        where = f"{json_path}: run {r.get('name') if isinstance(r, dict) else r}"
+        problems += _keys_problems(where, r, SAMPLER_RUN_HEAD, ("trace", "description"))
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str) or r["name"] in names:
+            problems.append(f"{where}: a missing or duplicate name")
+            continue
+        names.add(r["name"])
+        if r.get("sampler") not in ("standard", "greedy"):
+            problems.append(f"{where}: sampler must be 'standard' or 'greedy'")
+        problems += _sampler_params_problems(where, r.get("params"))
+        if not (_is_int(r.get("seed")) and 0 <= r["seed"] < 2**64 and _is_int(r.get("step")) and r["step"] >= 0):
+            problems.append(f"{where}: seed must be in [0, 2^64), step non-negative")
+        e = r.get("expect")
+        if e == {"error": "Internal"}:
+            if "trace" in r:
+                problems.append(f"{where}: an error run has no trace")
+        elif isinstance(e, dict) and tuple(e) == ("id",) and _is_int(e["id"]) and 0 <= e["id"] < n:
+            if not isinstance(r.get("trace"), dict) or tuple(r["trace"]) != SAMPLER_TRACE_KEYS:
+                problems.append(f"{where}: trace must have the keys {list(SAMPLER_TRACE_KEYS)}")
+        else:
+            problems.append(f"{where}: expect must be {{'id': 0 <= id < n_vocab}} or {{'error': 'Internal'}}")
+    if not names:
+        problems.append(f"{json_path}: no runs")
+    return problems
+
+
+def _tok_json_plain(path: str) -> tuple[dict[str, Any] | None, list[str]]:
+    """A fixture in the layout of tokenizer_fixture_text, without §3.14's `versions` rule."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        doc = json.loads(text)
+    except (OSError, ValueError) as e:
+        return None, [f"{path}: unreadable: {e}"]
+    if not isinstance(doc, dict):
+        return None, [f"{path}: not a JSON object"]
+    if text != tokenizer_fixture_text(doc):
+        return doc, [f"{path}: not in the fixture layout (rerun the generator)"]
+    return doc, []
+
+
+def validate_sampler_dir(path: str) -> list[str]:
+    """Everything under fixtures/small/sampler/ (§3.15): case pairs and validation.json; no other files."""
+    files = list_files(path)
+    problems = []
+    present = set(files)
+    for rel in files:
+        stem, ext = os.path.splitext(rel)
+        if rel == "validation.json":
+            doc, more = _tok_json_plain(os.path.join(path, rel))
+            problems += more
+            if doc is not None:
+                problems += _keys_problems(os.path.join(path, rel), doc, SAMPLER_VALIDATION_KEYS)
+                for c in doc.get("cases", []):
+                    where = f"{path}/{rel}: case {c.get('name') if isinstance(c, dict) else c}"
+                    problems += _keys_problems(where, c, ("name", "request", "expect"))
+                    if isinstance(c, dict):
+                        e = c.get("expect")
+                        if not (e == "ok" or (isinstance(e, dict) and tuple(e) == ("error", "pointer")
+                                              and e["error"] == "InvalidInput" and isinstance(e["pointer"], str))):
+                            problems.append(f"{where}: expect must be 'ok' or {{'error': 'InvalidInput', 'pointer'}}")
+        elif "/" in rel or ext not in (".json", ".safetensors"):
+            problems.append(f"{path}/{rel}: only <case>.json, <case>.safetensors and validation.json belong in sampler/")
+        elif ext == ".json":
+            if stem + ".safetensors" not in present:
+                problems.append(f"{path}/{rel}: no {stem}.safetensors next to it")
+            else:
+                problems += _sampler_case(os.path.join(path, rel))
+        elif stem + ".json" not in present:
+            problems.append(f"{path}/{rel}: no {stem}.json next to it")
+    return problems

@@ -117,9 +117,11 @@ jobs:
       # Reference fixtures (docs/testing-strategy.md §3): size budget and sidecar schema of
       # fixtures/small/, plus the fixture tooling tests. Standard library only; the tests that
       # need PyTorch skip themselves here (they run where tools/reference/requirements.txt is installed).
+      # gen_sampler.py is standard library only, so its --check regenerates the sampler fixtures here (§3.15).
       - name: Check reference fixtures
         run: |
           python3 tools/ci/check_fixtures.py
+          python3 tools/reference/gen_sampler.py --check
           python3 -m unittest discover -s tools/reference -p 'test_*.py' -v
 
   vulkan-lavapipe:

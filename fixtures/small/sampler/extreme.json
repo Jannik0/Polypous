@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "sampler",
+  "case": "extreme",
+  "description": "Logits near the f32 range and -inf",
+  "n_vocab": 8,
+  "tensors": [
+    {"name":"logits","dtype":"F32","shape":[8]}
+  ],
+  "tokens": [],
+  "notes": "",
+  "reference": "pipelines.md 2.5 in f64 (tools/reference/gen_sampler.py, sample()), the draw from polyrng.py",
+  "runs": [
+    {"name":"greedy_max_f32","sampler":"standard","params":{"temperature":0.0,"top_k":40,"top_p":0.95,"min_p":0.05,"repeat_penalty":1.0,"repeat_last_n":64},"seed":0,"step":0,"expect":{"id":0},"trace":{"greedy":true,"top_k":null,"top_p":null,"min_p":null,"u53":null,"exact_boundary":[]}},
+    {"name":"draw_huge_range","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":1,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":3287489451577390,"exact_boundary":["draw"]},"description":"exp(l - m) underflows to 0 for all but the largest"},
+    {"name":"min_p_huge","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":1.0,"min_p":0.5,"repeat_penalty":1.0,"repeat_last_n":0},"seed":1,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":1,"u53":3287489451577390,"exact_boundary":["draw","min_p"]}},
+    {"name":"top_p_huge","sampler":"standard","params":{"temperature":1.0,"top_k":0,"top_p":0.5,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":1,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":1,"min_p":null,"u53":3287489451577390,"exact_boundary":["draw","top_p"]}},
+    {"name":"min_temperature_huge","sampler":"standard","params":{"temperature":1e-06,"top_k":0,"top_p":1.0,"min_p":0.0,"repeat_penalty":1.0,"repeat_last_n":0},"seed":1,"step":0,"expect":{"id":0},"trace":{"greedy":false,"top_k":null,"top_p":null,"min_p":null,"u53":3287489451577390,"exact_boundary":["draw"]},"description":"the smallest temperature on logits at the f32 limit: l / T stays finite (3.4e44)"}
+  ],
+  "generator": "tools/reference/gen_sampler.py"
+}
