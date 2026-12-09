@@ -165,7 +165,8 @@ The committed fixtures are generated with **Python 3.14** and the versions pinne
 [`tools/reference/requirements.txt`](../tools/reference/requirements.txt) (CPU-only PyTorch,
 `safetensors`, `numpy`, and `gguf` (gguf-py, MIT) for the quantization and GGUF fixtures with its
 dependencies `PyYAML`, `requests` and `tqdm`; `transformers`, `tokenizers` and `sentencepiece`
-with their dependencies for the tiny LLM test models). The generators refuse to run with other versions.
+with their dependencies for the tiny LLM test models and the tokenizer fixtures, and `jinja2` and
+`markupsafe` (BSD-3-Clause), which render the chat templates). The generators refuse to run with other versions.
 
 With [uv](https://docs.astral.sh/uv/) (fetches Python 3.14 if needed):
 
@@ -198,6 +199,8 @@ python tools/reference/gen_grads.py --check
 python tools/reference/gen_quant.py --check  # fixtures/small/quant/ (numpy, safetensors, gguf; no PyTorch)
 python tools/reference/gen_gguf.py --check   # fixtures/small/gguf/ (needs llama.cpp's vocabulary files: fetch_fixtures.py)
 python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check   # fixtures/small/llm/ and the fixtures-llm-tiny-v1 files
+python tools/reference/gen_tokenizer.py --llama-cpp ../llama.cpp --check  # fixtures/small/tokenizer/ and the fixtures-tokenizer-v1 files
+python tools/reference/gen_sampler.py --check  # fixtures/small/sampler/ (standard library only)
 python -m unittest discover -s tools/reference -v
 ```
 
@@ -206,6 +209,13 @@ CMake and a C++ compiler; it builds llama.cpp itself (tools/reference/README.md,
 llama.cpp"). It and `gen_llama32_ref.py` pin PyTorch's and MKL's kernel choice and thread count
 themselves (testing-strategy.md §3.13) and refuse to run if the shell sets `ATEN_CPU_CAPABILITY`,
 `MKL_CBWR`, `OMP_NUM_THREADS` or `MKL_NUM_THREADS` to other values.
+
+`gen_tokenizer.py` builds llama.cpp the same way and needs network access to the Hugging Face Hub
+(tools/reference/README.md, "Tokenizers and chat templates"). The Llama 3 and Gemma 2 HF files are
+gated: when they aren't in `fixtures/cache/tokenizer/` yet, set `HF_TOKEN` to the token of a Hub
+account that accepted those models' licenses. The generator sends it only to `huggingface.co`, never
+to a redirect target, and never writes it anywhere. Read it without echoing it (for example
+`read -rs HF_TOKEN && export HF_TOKEN`), so it stays out of the shell history.
 
 ## Cloud environments for agents
 
