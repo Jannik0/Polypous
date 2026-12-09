@@ -177,7 +177,7 @@ class Family:
     description: str
     hf: HfSource | None
     hf_entries: tuple[str, str] | None  # existing manifest entries (tokenizer.json, tokenizer_config.json)
-    gguf: GgufSource | None  # None: no GGUF source decided yet (testing-strategy.md §3.14)
+    gguf: GgufSource | None  # None: the family has no GGUF source
     chat: bool  # the family has chat templates
 
 
@@ -194,7 +194,10 @@ FAMILIES: tuple[Family, ...] = (
             HfFile("tokenizer_config.json", "da0e3a7cce6e4d787e85eb1c24d548420e0d7fe2c7a214e192795c46e40d75bb", 50977),
         ), LLAMA3_LICENSE, gated=True),
         None,
-        None,  # no official GGUF; the owner decides the GGUF source
+        GgufSource("extract", hosted=False, model=ModelFile(
+            "bartowski/Meta-Llama-3-8B-Instruct-GGUF", "4ebc4aa83d60a5d6f9e1e1e9272a4d6306d770c1",
+            "Meta-Llama-3-8B-Instruct-Q4_K_M.gguf",
+            "8ba9baf3a7345f705a11878397500fb25174034f0fd784e83aa4a96aaa47735f", 4920734272, LLAMA3_LICENSE)),
         True,
     ),
     Family(
@@ -204,7 +207,11 @@ FAMILIES: tuple[Family, ...] = (
             HfFile("tokenizer_config.json", "0533dec9cfe319163801b6618d0f3ec9cfa126b6288e3df5deca6e32acb09cd2", 140874),
         ), "Apache-2.0 (Mistral-7B-Instruct-v0.3 by Mistral AI). Tokenizer fixtures, docs/testing-strategy.md 3.14"),
         None,
-        None,  # no official GGUF; the owner decides the GGUF source
+        GgufSource("extract", hosted=True, model=ModelFile(
+            "bartowski/Mistral-7B-Instruct-v0.3-GGUF", "61fd4167fff3ab01ee1cfe0da183fa27a944db48",
+            "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
+            "1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6", 4372812000,
+            "Apache-2.0 (Mistral-7B-Instruct-v0.3 by Mistral AI)")),
         True,
     ),
     Family(
@@ -228,7 +235,9 @@ FAMILIES: tuple[Family, ...] = (
             HfFile("tokenizer_config.json", "cb32b7929c62608d46572e813112b3ad8a841fb98fdd6a4da8559e368a951c89", 46996),
         ), GEMMA_LICENSE, gated=True),
         None,
-        None,  # the official GGUF is gated (10.4 GB, F32); the owner decides the GGUF source
+        GgufSource("extract", hosted=False, model=ModelFile(
+            "bartowski/gemma-2-2b-it-GGUF", "855f67caed130e1befc571b52bd181be2e858883", "gemma-2-2b-it-Q4_K_M.gguf",
+            "e0aee85060f168f0f2d8473d7ea41ce2f3230c1bc1374847505ea599288a7787", 1708582752, GEMMA_LICENSE)),
         True,
     ),
     Family(

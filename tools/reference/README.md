@@ -261,13 +261,13 @@ directory; it builds only the library and `llamacpp_tokenize.cpp`).
   repository, revision, SHA-256, size); a missing one is downloaded and checked. Llama 3's and Gemma
   2's repositories are gated: set `HF_TOKEN` (an account that accepted the license) for the first
   run; the token is sent only to the Hub and never written anywhere. The GGUF vocabularies are
-  manifest entries: llama.cpp's `ggml-vocab-*` files, the tiny model's GGUF, and for Qwen2.5 and
-  Phi-3 the metadata of the publisher's GGUF, read by range requests (no model download). Llama 3,
-  Mistral v0.3 and Gemma 2 have no GGUF source yet (`None` in `FAMILIES`; §3.14).
+  manifest entries: llama.cpp's `ggml-vocab-*` files, the tiny model's GGUF, and for the five M3
+  families the metadata of a pinned GGUF model file (the publisher's for Qwen2.5 and Phi-3, a
+  community conversion for the others), read by range requests (no model download).
 - **Both content modes.** The opt-in ids are the references' whole-string results; the default's
   come from the fragment path of §3.14, which the generator proves on every case by reproducing the
   whole-string ids without placeholders.
-- **Release.** The vocabulary-only GGUF files of Qwen2.5 and Phi-3 live on the release
+- **Release.** The vocabulary-only GGUF files of Mistral v0.3, Qwen2.5 and Phi-3 live on the release
   `fixtures-tokenizer-v1`: after a regeneration that changes them, `--check --stage DIR` writes the
   files under their asset names (`<family>-vocab.gguf`) for upload. A changed file needs a new
   release name (`RELEASE`), so that the old manifest keeps working.
