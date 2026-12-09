@@ -78,9 +78,11 @@ Rust: `TextRequest::chat(messages)`, `TextRequest::prompt(text)`, `Message::syst
     if it adds an EOS token and `R` ends with the EOS token's text, remove it; then
     `encode(R, add_special = true)`. So a template that writes `bos_token` itself gives exactly
     one BOS.
-  - `hf_json` tokenizer (transformers' `apply_chat_template(tokenize=True)`): `encode(R, add_special = false)`.
+  - `hf_json` tokenizer (Python `tokenizers`' `encode(R, add_special_tokens=False)` on
+    `tokenizer.json`, §2.3.2): `encode(R, add_special = false)`.
 - **`prompt`:** `encode(prompt, add_special = true)` with either tokenizer (llama.cpp's
-  `llama-cli -p`, transformers' `tokenizer(prompt)`).
+  `llama-cli -p`; Python `tokenizers`' `encode(prompt, add_special_tokens=True)` on
+  `tokenizer.json`).
 - A prompt with no tokens is `InvalidInput`.
 - Special tokens in the template's own text (role headers, BOS, end-of-turn markers) are always
   parsed. Special-token texts **inside message contents are plain text by default**; with
@@ -241,6 +243,13 @@ file with the `tokenizers` crate (≤ 64 MiB, polyp-format.md §6.2) and calls `
   a string `content`), absent or null: none. Their ids are looked up in the tokenizer. Whether
   `encode` adds them is the tokenizer's post-processor (`add_special_tokens = true`).
 - Special (control-like) tokens are the added tokens with `special: true`, and the EOG tokens.
+
+`tokenizer.json` is the single source of truth (owner decision for M3, #140). transformers' own
+tokenizer object can differ from it: transformers 5.24.1 loads Phi-3 as a `LlamaTokenizer` with
+`legacy: false` and replaces the file's `Prepend("▁")` normalizer by `Metaspace(prepend_scheme =
+"first")`, so a raw fragment after a special token gets no `▁` there, and its ids differ from the
+file's for most chat prompts (decoding agrees). Polypous follows `tokenizer.json`, whose ids are
+also what llama.cpp gives for Phi-3's GGUF; the other M3 families agree exactly either way.
 
 #### 2.3.3 Limits
 
@@ -534,8 +543,9 @@ versions pinned in `tools/reference`:
   for each M3 family's template (from GGUF and from `tokenizer_config.json`) on single-user,
   system-and-user and multi-turn conversations, with and without the generation prompt, and the
   same errors; built-ins identical to the template they are named after; prompt tokens (§2.2, with
-  `parse_special_in_content: true`) identical to llama.cpp's for GGUF and to
-  `apply_chat_template(tokenize=True)` for HF.
+  `parse_special_in_content: true`) identical to llama.cpp's for GGUF and, for HF, to Python
+  `tokenizers`' `encode(add_special_tokens=False)` on `tokenizer.json` of the text rendered by
+  `apply_chat_template(tokenize=False)`.
 - **Special tokens in contents (§2.2.1, for #140)**, for every M3 tokenizer and template:
   - **The opt-in** (`parse_special_in_content: true`) reproduces the references' default behavior
     exactly: the prompt-token tests above run in this mode.
