@@ -45,3 +45,8 @@ h11==0.16.0
 anyio==4.16.0
 truststore==0.10.5
 sentencepiece==0.2.3
+# Jinja2 (BSD-3-Clause) and its dependency MarkupSafe (BSD-3-Clause): transformers renders chat
+# templates with it (apply_chat_template), the reference of pipelines.md 2.4 for gen_tokenizer.py
+# (testing-strategy.md 3.14). transformers declares it only as an optional extra.
+jinja2==3.1.6
+markupsafe==3.0.4
