@@ -1241,11 +1241,10 @@ either `error` (`{"kind": "InvalidInput", "message"}`: the template raised, with
   The GGUF templates of Mistral v0.3, Qwen2.5 and Phi-3 differ from their `tokenizer_config.json`
   templates; Llama 3's and Gemma 2's are equal.
 - *`parse_special` ids* (the opt-in, the references' default): `hf`: `encode(text,
-  add_special_tokens=False)` with `tokenizers` on `tokenizer.json`, the single source of truth for
-  `hf` (owner decision on PR 186). transformers' own tokenizer object differs for Phi-3 only: it
-  loads it as `LlamaTokenizer` with `legacy: false` and replaces `tokenizer.json`'s `Prepend("▁")`
-  normalizer by `Metaspace(prepend_scheme="first")`, so its `apply_chat_template(tokenize=True)`
-  puts no `▁` before text that follows a special token; `gguf`: pipelines.md §2.2's rule (strip the BOS text
+  add_special_tokens=False)` with `tokenizers` on `tokenizer.json`, the `hf_json` reference of
+  [pipelines.md §2.2 and §2.3.2](specs/pipelines.md#232-hf_json) (which also says why transformers'
+  own Phi-3 tokenizer object differs: it rebuilds `tokenizer.json`'s `Prepend("▁")` normalizer as
+  `Metaspace(prepend_scheme="first")`); `gguf`: pipelines.md §2.2's rule (strip the BOS text
   if the tokenizer adds BOS, the EOS text if it adds EOS), then llama.cpp's `llama_tokenize(text,
   add_special = true, parse_special = true)`, the whole string at once.
 - *`plain` ids* (the default, pipelines.md §2.2.1): the generator follows §2.2.1 literally, with the
