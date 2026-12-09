@@ -1463,3 +1463,231 @@ def pin_torch_cpu_environment() -> list[str]:
     for k, v in TORCH_CPU_ENV.items():
         os.environ.setdefault(k, v)
     return conflicts
+
+
+# ---------------------------------------------------------------------------------------------
+# Tokenizer and chat-template fixtures (docs/testing-strategy.md §3.14), in `fixtures/small/tokenizer/`:
+# corpus.json, builtins.json, and <family>/{hf,gguf,chat_hf,chat_gguf}.json.
+
+TOKENIZER_SCHEMA_VERSION = 1
+TOKENIZER_SOURCES = ("hf", "gguf")
+TOKENIZER_CORPUS_KEYS = ("schema_version", "description", "notes", "cases", "generator", "versions")
+TOKENIZER_CORPUS_CASE_KEYS = ("name", "purpose", "text")
+TOKENIZER_HEAD_KEYS = ("schema_version", "kind", "family", "source", "description", "vocabulary", "reference",
+                       "n_vocab", "bos", "eos", "add_bos", "add_eos")
+TOKENIZER_TAIL_KEYS = ("notes", "cases", "generator", "versions")
+CHAT_HEAD_KEYS = ("schema_version", "kind", "family", "source", "template", "bos_token", "eos_token", "prompt_rule",
+                  "reference", "notes")
+BUILTINS_KEYS = ("schema_version", "kind", "description", "cases", "generator", "versions")
+BUILTIN_NAMES = ("llama3", "chatml", "mistral", "gemma", "phi3")
+TOKENIZER_VERSION_KEYS = ("python", "transformers", "tokenizers", "jinja2")
+
+
+def tokenizer_fixture_text(doc: dict[str, Any]) -> str:
+    """The exact text of a tokenizer fixture file (§3.14): one top-level key per line, a list of
+    objects (the cases) with one object per line, compact JSON otherwise, ASCII only, LF, a final newline."""
+    def compact(v: Any) -> str:
+        return json.dumps(v, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+
+    lines = ["{"]
+    items = list(doc.items())
+    for i, (k, v) in enumerate(items):
+        comma = "," if i < len(items) - 1 else ""
+        if isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
+            lines.append(f"  {compact(k)}: [")
+            lines += [f"    {compact(x)}{',' if j < len(v) - 1 else ''}" for j, x in enumerate(v)]
+            lines.append(f"  ]{comma}")
+        else:
+            lines.append(f"  {compact(k)}: {compact(v)}{comma}")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def _tok_json(path: str) -> tuple[dict[str, Any] | None, list[str]]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        doc = json.loads(text)
+    except (OSError, ValueError) as e:
+        return None, [f"{path}: unreadable: {e}"]
+    if not isinstance(doc, dict):
+        return None, [f"{path}: not a JSON object"]
+    if text != tokenizer_fixture_text(doc):
+        return doc, [f"{path}: not in the fixture layout of testing-strategy.md §3.14 (rerun the generator)"]
+    problems = []
+    if doc.get("schema_version") != TOKENIZER_SCHEMA_VERSION:
+        problems.append(f"{path}: schema_version must be {TOKENIZER_SCHEMA_VERSION}")
+    if not isinstance(doc.get("versions"), dict) or tuple(doc["versions"]) != TOKENIZER_VERSION_KEYS:
+        problems.append(f"{path}: versions must have the keys {list(TOKENIZER_VERSION_KEYS)}")
+    return doc, problems
+
+
+def _ids_problems(where: str, ids: Any, n_vocab: int | None) -> list[str]:
+    if not isinstance(ids, list) or not all(_is_int(i) and i >= 0 for i in ids):
+        return [f"{where}: ids must be a list of non-negative integers"]
+    if n_vocab is not None and any(i >= n_vocab for i in ids):
+        return [f"{where}: an id is not below n_vocab {n_vocab}"]
+    return []
+
+
+def _keys_problems(where: str, obj: Any, head: tuple[str, ...], optional: tuple[str, ...] = (), tail: tuple[str, ...] = ()) -> list[str]:
+    if not isinstance(obj, dict):
+        return [f"{where}: not an object"]
+    keys = tuple(obj)
+    allowed = head + tuple(k for k in optional if k in obj) + tail
+    if keys != allowed:
+        return [f"{where}: keys {list(keys)}, expected {list(allowed)}"]
+    return []
+
+
+def _tokenizer_file(path: str, family: str, source: str, corpus: list[str]) -> tuple[int | None, list[str]]:
+    doc, problems = _tok_json(path)
+    if doc is None:
+        return None, problems
+    gguf = source == "gguf"
+    problems += _keys_problems(path, doc, TOKENIZER_HEAD_KEYS, ("eog", "llama_cpp") if gguf else (), TOKENIZER_TAIL_KEYS)
+    if problems:
+        return None, problems
+    if (doc["kind"], doc["family"], doc["source"]) != ("tokenizer", family, source):
+        problems.append(f"{path}: kind, family and source must be 'tokenizer', {family!r}, {source!r}")
+    n_vocab = doc["n_vocab"] if _is_int(doc["n_vocab"]) and doc["n_vocab"] > 0 else None
+    if n_vocab is None:
+        problems.append(f"{path}: n_vocab must be a positive integer")
+    names = [c.get("case") if isinstance(c, dict) else None for c in doc["cases"]] if isinstance(doc["cases"], list) else None
+    if names != corpus:
+        problems.append(f"{path}: the cases must be the corpus cases, in corpus order")
+        return n_vocab, problems
+    decoded = not family.startswith("llamacpp_")
+    for c in doc["cases"]:
+        where = f"{path}: case {c['case']}"
+        head = ("case", "ids", "ids_add_special") + (("decoded",) if decoded else ())
+        problems += _keys_problems(where, c, head, ("transformers_ids", "transformers_ids_add_special"))
+        for k in ("ids", "ids_add_special", "transformers_ids", "transformers_ids_add_special"):
+            if k in c:
+                problems += _ids_problems(f"{where}: {k}", c[k], n_vocab)
+        if decoded and not isinstance(c.get("decoded"), str):
+            problems.append(f"{where}: decoded must be a string")
+    return n_vocab, problems
+
+
+CHAT_CASE_HEAD = ("name", "description", "messages", "add_generation_prompt")
+
+
+def _chat_file(path: str, family: str, source: str, n_vocab: int | None) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    doc, problems = _tok_json(path)
+    if doc is None:
+        return {}, problems
+    problems += _keys_problems(path, doc, CHAT_HEAD_KEYS, ("llama_cpp",) if source == "gguf" else (), TOKENIZER_TAIL_KEYS[1:])
+    if problems:
+        return {}, problems
+    if (doc["kind"], doc["family"], doc["source"]) != ("chat", family, source):
+        problems.append(f"{path}: kind, family and source must be 'chat', {family!r}, {source!r}")
+    cases: dict[str, dict[str, Any]] = {}
+    for c in doc["cases"] if isinstance(doc["cases"], list) else []:
+        name = c.get("name") if isinstance(c, dict) else None
+        where = f"{path}: case {name}"
+        if not isinstance(name, str) or name in cases:
+            problems.append(f"{where}: a missing or duplicate name")
+            continue
+        cases[name] = c
+        if "error" in c:
+            problems += _keys_problems(where, c, CHAT_CASE_HEAD + ("error",))
+            err = c.get("error")
+            if not isinstance(err, dict) or tuple(err) != ("kind", "message") or err["kind"] != "InvalidInput":
+                problems.append(f"{where}: error must be {{'kind': 'InvalidInput', 'message': str}}")
+            continue
+        problems += _keys_problems(where, c, CHAT_CASE_HEAD + ("text", "parse_special"), ("transformers_ids",), ("plain",))
+        if problems:
+            continue
+        msgs = c["messages"]
+        if not isinstance(msgs, list) or not msgs or not all(isinstance(m, dict) and tuple(m) == ("role", "content") for m in msgs):
+            problems.append(f"{where}: messages must be a non-empty list of {{role, content}}")
+            continue
+        if not isinstance(c["text"], str):
+            problems.append(f"{where}: text must be a string")
+        ps, plain = c["parse_special"], c["plain"]
+        if not isinstance(ps, dict) or tuple(ps) != ("ids",):
+            problems.append(f"{where}: parse_special must be {{'ids': [...]}}")
+        else:
+            problems += _ids_problems(f"{where}: parse_special", ps["ids"], n_vocab)
+        nonchar = any(0xFDD0 <= ord(ch) <= 0xFDEF for m in msgs for ch in m["content"])
+        if nonchar:
+            if plain != {"error": "InvalidInput"}:
+                problems.append(f"{where}: a noncharacter in a content: plain must be {{'error': 'InvalidInput'}}")
+        elif not isinstance(plain, dict) or tuple(plain) != ("ids",):
+            problems.append(f"{where}: plain must be {{'ids': [...]}}")
+        else:
+            problems += _ids_problems(f"{where}: plain", plain["ids"], n_vocab)
+        if "transformers_ids" in c:
+            problems += _ids_problems(f"{where}: transformers_ids", c["transformers_ids"], n_vocab)
+    return cases, problems
+
+
+def validate_tokenizer_dir(path: str) -> list[str]:
+    """Everything under fixtures/small/tokenizer/ (§3.14): the corpus, every family's tokenizer and
+    chat files with their keys, layout and ids, the built-ins against the chat files; no other files."""
+    files = list_files(path)
+    corpus_doc, problems = _tok_json(os.path.join(path, "corpus.json")) if "corpus.json" in files else (None, [f"{path}/corpus.json: missing"])
+    if corpus_doc is None:
+        return problems
+    problems += _keys_problems(os.path.join(path, "corpus.json"), corpus_doc, TOKENIZER_CORPUS_KEYS)
+    corpus = []
+    for c in corpus_doc.get("cases", []):
+        problems += _keys_problems(f"{path}/corpus.json: case", c, TOKENIZER_CORPUS_CASE_KEYS)
+        if isinstance(c, dict) and isinstance(c.get("name"), str) and isinstance(c.get("text"), str):
+            corpus.append(c["name"])
+    if len(set(corpus)) != len(corpus):
+        problems.append(f"{path}/corpus.json: duplicate case names")
+    chats: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    families = sorted({rel.split("/")[0] for rel in files if rel.count("/") == 1})
+    for rel in files:
+        parts = rel.split("/")
+        ok = (len(parts) == 1 and rel in ("corpus.json", "builtins.json")) or (
+            len(parts) == 2 and parts[1] in ("hf.json", "gguf.json", "chat_hf.json", "chat_gguf.json"))
+        if not ok:
+            problems.append(f"{path}/{rel}: not a file of the tokenizer fixtures (§3.14)")
+    for fam in families:
+        if not re.fullmatch(r"[a-z0-9_]+", fam):
+            problems.append(f"{path}/{fam}: family names are [a-z0-9_]")
+        for source in TOKENIZER_SOURCES:
+            tok_rel, chat_rel = f"{fam}/{source}.json", f"{fam}/chat_{source}.json"
+            n_vocab = None
+            if tok_rel in files:
+                n_vocab, more = _tokenizer_file(os.path.join(path, tok_rel), fam, source, corpus)
+                problems += more
+            elif source == "gguf":
+                problems.append(f"{path}/{tok_rel}: missing")
+            if chat_rel in files:
+                if tok_rel not in files:
+                    problems.append(f"{path}/{chat_rel}: no {source}.json next to it")
+                cases, more = _chat_file(os.path.join(path, chat_rel), fam, source, n_vocab)
+                problems += more
+                chats[(fam, source)] = cases
+    if "builtins.json" in files:
+        bpath = os.path.join(path, "builtins.json")
+        doc, more = _tok_json(bpath)
+        problems += more
+        if doc is not None:
+            problems += _keys_problems(bpath, doc, BUILTINS_KEYS)
+            seen = set()
+            for c in doc.get("cases", []):
+                where = f"{bpath}: case {c.get('builtin') if isinstance(c, dict) else c}/{c.get('name') if isinstance(c, dict) else ''}"
+                head = ("builtin", "family", "source", "name", "messages", "add_generation_prompt")
+                problems += _keys_problems(where, c, head, ("text", "error"))
+                if not isinstance(c, dict) or ("text" in c) == ("error" in c):
+                    problems.append(f"{where}: exactly one of text and error")
+                    continue
+                seen.add(c["builtin"])
+                ref = chats.get((c["family"], c["source"]), {}).get(c["name"])
+                if c["builtin"] not in BUILTIN_NAMES:
+                    problems.append(f"{where}: unknown built-in")
+                elif ref is None:
+                    problems.append(f"{where}: no such case in {c['family']}/chat_{c['source']}.json")
+                elif ref["messages"] != c["messages"] or ref["add_generation_prompt"] != c["add_generation_prompt"] \
+                        or ref.get("text") != c.get("text") or ref.get("error") != c.get("error"):
+                    problems.append(f"{where}: differs from {c['family']}/chat_{c['source']}.json")
+            if seen != set(BUILTIN_NAMES):
+                problems.append(f"{bpath}: every built-in of pipelines.md §2.4 needs cases ({sorted(set(BUILTIN_NAMES) - seen)} missing)")
+    else:
+        problems.append(f"{path}/builtins.json: missing")
+    return problems

@@ -42,6 +42,11 @@
   safetensors header; sidecars in canonical form; no other files. The Llama-3.2-1B reference under
   fixtures/small/llama32_1b/ (§3.13), once committed: one case pair per run of gen_llama32_ref.py,
   keys, run name, and per prompt the token ids, logits, log-sum-exp and tokens with their shapes.
+- The tokenizer and chat-template fixtures under fixtures/small/tokenizer/ (§3.14, schema version 1):
+  the corpus, each family's tokenizer files (keys and their order, the corpus cases in order, ids
+  below n_vocab) and chat files (keys, each case's text and ids in both content modes, or the
+  template's error; InvalidInput by default for a noncharacter in a content), the built-ins against
+  the chat cases they copy, the file layout; no other files.
 - No float tensor anywhere holds a subnormal value.
 
 Standard library only (no PyTorch), so it runs in CI without setup. Exit status 0 if clean, 1 otherwise.
@@ -105,6 +110,8 @@ def check(root: str) -> list[str]:
         problems += fixturelib.validate_llm_dir(os.path.join(root, "llm"))
     if any(rel.startswith("llama32_1b/") for rel in files):
         problems += fixturelib.validate_llama32_dir(os.path.join(root, "llama32_1b"))
+    if any(rel.startswith("tokenizer/") for rel in files):
+        problems += fixturelib.validate_tokenizer_dir(os.path.join(root, "tokenizer"))
     for area, validate in (("models", fixturelib.validate_model_dir), ("training", fixturelib.validate_training_dir)):
         dirs = sorted({rel.split("/")[1] for rel in files if rel.startswith(area + "/") and rel.count("/") >= 2})
         for model in dirs:
@@ -112,7 +119,7 @@ def check(root: str) -> list[str]:
     for rel in files:
         stem, ext = os.path.splitext(rel)
         area = rel.split("/", 1)[0]
-        if area in ("gguf", "llm", "llama32_1b"):
+        if area in ("gguf", "llm", "llama32_1b", "tokenizer"):
             continue
         if area == "quant":
             if ext == ".json":

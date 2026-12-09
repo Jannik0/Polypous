@@ -143,14 +143,33 @@ class FetchTest(unittest.TestCase):
                              f"75bfc7de2e3ef91254aae7dac51a382465b66e76/models/{e['name']}.gguf")
             self.assertEqual(e["path"], f"gguf/{e['name']}.gguf")
         self.assertEqual(entries[6]["path"], "text/nltk-gutenberg.zip")
-        tiny = entries[7:]
-        self.assertEqual(len(tiny), 27)  # 3 models x (4 HF files + 5 GGUF files)
+        tiny = entries[7:34]
+        self.assertTrue(all(e["name"].startswith("llm-tiny-") for e in tiny))  # 3 models x (4 HF files + 5 GGUF files)
         for e in tiny:
             model, file = e["path"].split("/")[1:]
             asset = file if file.startswith(model + "-") else f"{model}-{file}"  # one flat name per file
             self.assertEqual(e["name"], f"llm-tiny-{asset}")
             self.assertEqual(e["path"], f"llm-tiny/{model}/{file}")
             self.assertEqual(e["url"], f"https://github.com/Jannik0/Polypous/releases/download/fixtures-llm-tiny-v1/{asset}")
+        # The tokenizer fixtures' vocabularies (gen_tokenizer.py, §3.14): two more llama.cpp test
+        # vocabularies, then the tokenizer-* entries the generator writes: HF files at pinned
+        # revisions, vocabulary-only GGUF files on the release fixtures-tokenizer-v1, and model files.
+        self.assertEqual([e["name"] for e in entries[34:36]], ["ggml-vocab-qwen2", "ggml-vocab-phi-3"])
+        for e in entries[34:36]:
+            self.assertEqual(e["url"], "https://raw.githubusercontent.com/ggml-org/llama.cpp/"
+                             f"75bfc7de2e3ef91254aae7dac51a382465b66e76/models/{e['name']}.gguf")
+            self.assertEqual(e["path"], f"tokenizer/{e['name']}.gguf")
+        tok = entries[36:]
+        self.assertEqual([e["name"] for e in tok], sorted(e["name"] for e in tok))
+        for e in tok:
+            family, file = e["path"].split("/")[1:]
+            self.assertTrue(e["name"].startswith(f"tokenizer-{family}-"), e)
+            self.assertTrue(e["path"].startswith("tokenizer/"), e)
+            if file == "vocab.gguf":
+                self.assertEqual(e["url"], f"https://github.com/Jannik0/Polypous/releases/download/fixtures-tokenizer-v1/{family}-vocab.gguf")
+            else:
+                self.assertTrue(e["url"].startswith("https://huggingface.co/") and "/resolve/" in e["url"], e)
+                self.assertTrue(e["url"].endswith("/" + file), e)
 
     def test_select_by_pattern(self) -> None:
         entries = [self.entry(name=n, path=f"m/{n}.bin") for n in ("llm-tiny-a", "other", "llm-tiny-b")]
