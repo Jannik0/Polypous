@@ -966,7 +966,8 @@ so the load option always takes effect. A session binds `b` to `1` and `context.
 same name ([pipelines.md §2.1](pipelines.md#21-requests)): `max_tokens`, `temperature`, `top_k`,
 `top_p`, `min_p`, `repeat_penalty`, `repeat_last_n`. A request field that is absent takes the
 `.polyp` default, then the built-in default of pipelines.md §2.1. A value out of range is
-`invalid_value`.
+`invalid_value`, for example a `temperature` above `0` and below `1e-6` (it must be exactly `0` or
+in `[1e-6, 100]`).
 
 **The context of the M3 exit check** (owner decision D3) is not a `.polyp` default: the exit check
 creates its session with `max_context: 512` (`polyp generate --max-context 512`). `llama.polyp`

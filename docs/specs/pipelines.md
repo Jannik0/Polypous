@@ -40,7 +40,7 @@ A request (`TextRequest`) is a JSON object. Exactly one of `messages` and `promp
 | `messages` | array of 1–4,096 messages | — | A chat, rendered with the chat template (§2.4) |
 | `prompt` | string | — | Raw text, tokenized as it is (§2.2) |
 | `max_tokens` | integer 1–1,048,576, or null | `.polyp` default, else null | Most tokens to generate; null: until another stop condition |
-| `temperature` | number 0–100 | `.polyp` default, else `0.8` | `0` is greedy (§2.5) |
+| `temperature` | number: exactly `0`, or `1e-6`–`100` | `.polyp` default, else `0.8` | `0` is greedy (§2.5). A value above `0` and below `1e-6` is `InvalidInput` ("temperature must be 0 (greedy) or at least 1e-6"): dividing a logit by it could overflow `f64` in §2.5 step 7 |
 | `top_k` | integer 0–1,048,576 | `.polyp` default, else `40` | `0` turns it off |
 | `top_p` | number 0–1 | `.polyp` default, else `0.95` | `1` turns it off |
 | `min_p` | number 0–1 | `.polyp` default, else `0.05` | `0` turns it off |
@@ -367,7 +367,8 @@ restricted to the samplers Polypous supports. The others (DRY, top-n-σ, typical
 at llama.cpp's defaults, so with the same parameters this is llama.cpp's default chain. Every step works on the **candidates**: the ids `0 … n_vocab − 1` (logits beyond `n_vocab`
 are ignored), each with its logit, read from the device as `f32` and converted to `f64`. All
 arithmetic is `f64`. The **sorted order** is by logit, highest first, then by id, lowest first; it
-breaks every tie.
+breaks every tie. All sums (`Σ w_i` and the running sums of steps 5 and 8) are taken left to right
+in the sorted order.
 
 1. **Check.** A NaN or `+∞` logit is an error (§2.8). `−∞` is allowed; all `−∞` is an error.
 2. **Repeat penalty** (if `repeat_penalty ≠ 1` and `repeat_last_n > 0`): for each distinct id among
@@ -381,7 +382,9 @@ breaks every tie.
    llama.cpp's top-p on probabilities at temperature 1 (temperature comes later in the chain).
 6. **Min-p** (if `min_p > 0`): keep the candidates with `l_i ≥ m + ln(min_p)`, `m` the largest logit
    (llama.cpp's min-p in logit space).
-7. **Temperature:** `l_i ← l_i / temperature`.
+7. **Temperature:** `l_i ← l_i / temperature`. With `temperature ≥ 1e-6` (§2.1) every result is
+   finite (`|l_i| ≤` the `f32` maximum, about `3.4e38`, so `|l_i| / temperature ≤ 3.4e44`), or
+   `−∞` for a `−∞` logit.
 8. **Draw:** with `m` the largest logit and `w_i = exp(l_i − m)` in sorted order, `S = Σ w_i`, and
    `u = U(0)` of the key `stream_key(seed, step, "sample")` (graph-ir.md §3.1.12: uniform in
    `[0, 1)` on a grid of `2^-53`), choose the first candidate whose running sum of `w_i` is ≥ `u · S`

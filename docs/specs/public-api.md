@@ -803,7 +803,9 @@ polyp generate <model> [--definition ID | --polyp FILE]
   JSON array of messages from a file (≤ 4 MiB). Exactly one of the three is a usage error
   otherwise, as is `--system` without `--user`. `--parse-special-in-content` sets
   `parse_special_in_content: true` (pipelines.md §2.2.1; a usage error with `--prompt`). The
-  sampling options set the request's fields (absent ones take the defaults).
+  sampling options set the request's fields (absent ones take the defaults); a value the request
+  rejects, such as `--temperature` above `0` and below `1e-6` (pipelines.md §2.1: `0` or
+  `1e-6`–`100`), is an `InvalidInput` error after loading (exit code 1).
   - Output: load progress on stderr (each stage, and the weights' percentage); the text on stdout,
     each `text_delta` written and flushed as it arrives, then a newline; a summary on stderr
     (finish reason and stop, prompt and cached tokens, generated tokens, tokens per second, the
