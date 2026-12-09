@@ -1714,7 +1714,7 @@ def _sampler_params_problems(where: str, p: Any) -> list[str]:
     if not isinstance(p, dict) or tuple(p) != SAMPLER_PARAM_KEYS:
         return [f"{where}: params must have exactly the keys {list(SAMPLER_PARAM_KEYS)}"]
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)  # noqa: E731
-    # temperature: exactly 0 or in [1e-6, 100] (owner decision on the sampler).
+    # temperature: exactly 0 or in [1e-6, 100] (pipelines.md §2.1).
     ok = (num(p["temperature"]) and (p["temperature"] == 0 or 1e-6 <= p["temperature"] <= 100) and _is_int(p["top_k"]) and 0 <= p["top_k"] <= 1_048_576
           and num(p["top_p"]) and 0 <= p["top_p"] <= 1 and num(p["min_p"]) and 0 <= p["min_p"] <= 1
           and num(p["repeat_penalty"]) and 0 < p["repeat_penalty"] <= 100

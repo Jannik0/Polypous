@@ -1431,12 +1431,11 @@ chosen id equals `expect.id`, or the sampler fails with `Internal`. Every run of
 `validation.json`: `TextRequest::from_json` accepts the `ok` requests and rejects the others with
 `InvalidInput` and exactly that pointer.
 
-**Owner decisions on the sampler** (docs PR of the same task, for pipelines.md §2.1 and §2.5):
-`temperature` is exactly 0 (greedy) or in `[1e-6, 100]`, and (0, 1e-6) is `InvalidInput` at request
-validation, so `l / temperature` can't overflow in `f64` (|l| ≤ 3.4e38 gives at most 3.4e44); and
-every sum is taken left to right in the sorted order. The reference follows both: `steps_small`,
-`extreme` and `near_equal` run at temperature 1e-6, and `validation.json` has the bound's edges
-(0, 1e-6, the `f64` just below it, 5e-7, the smallest subnormal, 100, the `f64` just above 100, a
+**Temperature bound and sums.** `temperature` is 0 or in `[1e-6, 100]`
+([pipelines.md §2.1](specs/pipelines.md#21-requests)), so `l / temperature` can't overflow, and all
+sums run left to right in the sorted order ([§2.5](specs/pipelines.md#25-sampler)). `steps_small`,
+`extreme` and `near_equal` run at temperature 1e-6; `validation.json` has the bound's edges (0,
+1e-6, the `f64` just below it, 5e-7, the smallest subnormal, 100, the `f64` just above 100, a
 negative value). A NaN can't be in a request: strict JSON has no NaN.
 
 **Cross-check with llama.cpp** (evidence, not the reference;

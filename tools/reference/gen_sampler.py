@@ -48,7 +48,7 @@ LABEL = "sample"
 MARGIN = 1e-9
 
 # pipelines.md §2.1: the sampler fields, their ranges and defaults (llama.cpp's). Temperature is
-# exactly 0 (greedy) or in [1e-6, 100] (owner decision on the sampler).
+# exactly 0 (greedy) or in [1e-6, 100] (pipelines.md §2.1).
 MIN_TEMPERATURE = 1e-6
 DEFAULTS = {"temperature": 0.8, "top_k": 40, "top_p": 0.95, "min_p": 0.05, "repeat_penalty": 1.0, "repeat_last_n": 64}
 PARAM_KEYS = tuple(DEFAULTS)
