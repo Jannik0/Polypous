@@ -563,14 +563,18 @@ def parse_metadata(data: bytes) -> tuple[int, int, list[tuple[str, int, Any, byt
     return version, tensors, pairs, pos
 
 
-def hf_request(url: str, headers: dict[str, str] | None = None) -> urllib.request.Request:
-    """A request to the Hub, with `HF_TOKEN` (if set) for gated repositories. The token is only
-    sent to huggingface.co and never written anywhere."""
-    h = dict(headers or {})
+def hf_request(url: str, headers: dict[str, str] | None = None, hub: str = HF) -> urllib.request.Request:
+    """A request to the Hub, with `HF_TOKEN` (if set) for gated repositories. The token goes only to
+    URLs under `hub` (which ends with `/`, so a look-alike host can't match), as an unredirected
+    header: when the Hub redirects a file to its CDN (a signed URL that needs no token), urllib
+    doesn't copy it to the redirect. It is never written anywhere."""
+    if not hub.endswith("/"):
+        raise ValueError("hub must end with '/'")
+    req = urllib.request.Request(url, headers=dict(headers or {}))
     token = os.environ.get("HF_TOKEN")
-    if token and url.startswith(HF):
-        h["Authorization"] = f"Bearer {token}"
-    return urllib.request.Request(url, headers=h)
+    if token and url.startswith(hub):
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    return req
 
 
 def open_hf(url: str, headers: dict[str, str] | None = None, gated: bool = False) -> Any:

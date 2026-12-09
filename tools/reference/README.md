@@ -260,7 +260,7 @@ directory; it builds only the library and `llamacpp_tokenize.cpp`).
 - **Inputs.** The HF files of each family are pinned in the generator (`FAMILIES`: the publisher's
   repository, revision, SHA-256, size); a missing one is downloaded and checked. Llama 3's and Gemma
   2's repositories are gated: set `HF_TOKEN` (an account that accepted the license) for the first
-  run; the token is sent only to the Hub and never written anywhere. The GGUF vocabularies are
+  run; the token is sent only to the Hub (never to a redirect target) and never written anywhere. The GGUF vocabularies are
   manifest entries: llama.cpp's `ggml-vocab-*` files, the tiny model's GGUF, and for the five M3
   families the metadata of a pinned GGUF model file (the publisher's for Qwen2.5 and Phi-3, a
   community conversion for the others), read by range requests (no model download).

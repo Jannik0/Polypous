@@ -13,13 +13,17 @@ and runs locally (`gen_tokenizer.py --llama-cpp ... --check`).
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import shutil
 import struct
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.request
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -191,6 +195,63 @@ class VocabOnlyTest(unittest.TestCase):
         diff = gt.metadata_differences(a, b)
         self.assertEqual([d["key"] for d in diff], ["tokenizer.chat_template"])
         self.assertIsNone(diff[0]["vocabulary"])
+
+
+class TokenTest(unittest.TestCase):
+    """HF_TOKEN reaches the Hub and nothing else, also not a host the Hub redirects to."""
+
+    def _server(self, handler_body) -> tuple[http.server.HTTPServer, list[dict[str, str]]]:
+        seen: list[dict[str, str]] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                seen.append({k.lower(): v for k, v in self.headers.items()})
+                handler_body(self)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server, seen
+
+    def test_the_token_is_not_sent_to_a_redirect_target(self) -> None:
+        def cdn(h) -> None:
+            h.send_response(200)
+            h.end_headers()
+            h.wfile.write(b"data")
+
+        cdn_server, cdn_seen = self._server(cdn)
+        cdn_url = f"http://127.0.0.1:{cdn_server.server_port}/signed"
+
+        def hub(h) -> None:
+            h.send_response(302)
+            h.send_header("Location", cdn_url)
+            h.end_headers()
+
+        hub_server, hub_seen = self._server(hub)
+        hub_root = f"http://127.0.0.1:{hub_server.server_port}/"
+        with mock.patch.dict(os.environ, {"HF_TOKEN": "secret-test-token"}):
+            with urllib.request.urlopen(gt.hf_request(hub_root + "repo/resolve/rev/file", hub=hub_root), timeout=10) as r:
+                self.assertEqual(r.read(), b"data")
+            self.assertEqual(hub_seen[0].get("authorization"), "Bearer secret-test-token")
+            self.assertEqual(len(cdn_seen), 1)
+            self.assertNotIn("authorization", cdn_seen[0])
+            # A URL outside the Hub never gets the token.
+            with urllib.request.urlopen(gt.hf_request(cdn_url, hub=hub_root), timeout=10) as r:
+                r.read()
+            self.assertNotIn("authorization", cdn_seen[1])
+
+    def test_look_alike_hosts_and_no_token(self) -> None:
+        with mock.patch.dict(os.environ, {"HF_TOKEN": "t"}):
+            self.assertIsNone(gt.hf_request("https://huggingface.co.evil.example/x").get_header("Authorization"))
+            self.assertEqual(gt.hf_request("https://huggingface.co/x").unredirected_hdrs.get("Authorization"), "Bearer t")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(gt.hf_request("https://huggingface.co/x").get_header("Authorization"))
+        with self.assertRaises(ValueError):
+            gt.hf_request("https://huggingface.co/x", hub="https://huggingface.co")
 
 
 class LayoutTest(unittest.TestCase):
