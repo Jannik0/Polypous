@@ -11,6 +11,22 @@ publish.workspace = true
 [dependencies]
 polypous-ir.workspace = true
 polypous-formats.workspace = true
+# `.polyp` files and HF JSON files are parsed into `polypous_ir::json::Value` (document order,
+# duplicate keys kept so they can be reported) through its `Deserialize` impl. MIT OR Apache-2.0;
+# already in the lock file.
+serde = "1.0.230"
+# The JSON parser. `unbounded_depth` lets it accept the spec's 128 nesting levels (serde_json's own
+# limit stops at 127); our pre-scan enforces 128 before parsing, as in polypous-ir. `float_roundtrip`
+# reads every JSON number as the nearest f64 (polyp-format.md §3.1: floats are parsed exactly).
+# Features of the same crate, no new dependency. MIT OR Apache-2.0; already in the lock file.
+serde_json = { version = "1.0.157", features = ["unbounded_depth", "float_roundtrip"] }
+# The JSON Schema of the format, generated from the Rust types (polyp-format.md §3.5, owner
+# decision D10 for M3: `schemars`). MIT. Only the `derive` and `std` features (its defaults).
+schemars = "1.2.3"
+# Error enums (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
+thiserror = "2.0.21"
+# Logging (registry replacements, unmapped tensors). MIT; already in the lock file.
+tracing = "0.1.44"
 
 [lints]
 workspace = true

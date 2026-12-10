@@ -12,6 +12,8 @@
 //!   (`polyp --polypous-prober …`, handled by `run_prober_if_requested` first thing in `main`).
 //! - `polyp graph validate <file> [--json]`: every validation error of a graph document, or the
 //!   `ValidationReport` JSON (public-api.md §1.3).
+//! - `polyp validate <file.polyp> [--weights <model>] [--json]`: checks a `.polyp` definition,
+//!   optionally against a model, without a device (public-api.md §1.5, polyp-format.md §13).
 //! - `polyp run <graph> [--weights FILE] --input NAME=FILE … --output FILE [options]`: loads a graph
 //!   with safetensors weights, runs it once on safetensors inputs and writes its outputs
 //!   (public-api.md §1.3).
@@ -22,7 +24,7 @@
 //! Output goes to stdout; errors and logs go to stderr, logs through `tracing` (filter with
 //! `RUST_LOG`, for example `RUST_LOG=polypous=debug` for probe details; the default shows
 //! warnings). Exit codes: `0` success, `1` an error, `2` a usage error, `3` `graph validate` found
-//! the graph invalid, `4` `train` was cancelled, `130` `train` was stopped by a second Ctrl-C.
+//! the graph invalid or `validate` the definition, `4` `train` was cancelled, `130` `train` was stopped by a second Ctrl-C.
 
 // `polypous::Error` is large (public-api.md §2 rule 7: optional context strings) and only returned
 // on the error path; see the same allowance in the `polypous` crate.
@@ -30,6 +32,7 @@
 
 mod devices;
 mod graphs;
+mod polyps;
 mod train;
 
 use std::io::{IsTerminal, Write};
@@ -47,6 +50,8 @@ Usage:
   polyp devices [--json] [OPTIONS]   List devices, their probe status and the primary GPU
   polyp graph validate FILE [--json] [--compute-dtype D]
                                      Validate a graph document and list every error
+  polyp validate FILE.polyp [--weights MODEL] [--compute-dtype D] [--kv-cache-dtype D] [--json]
+                                     Check a .polyp definition, optionally against a model
   polyp run GRAPH [--weights FILE] --input NAME=FILE... --output FILE [OPTIONS]
                                      Run a graph once on safetensors inputs
   polyp train GRAPH --config FILE [--weights FILE] [--device ID] [--json]
@@ -71,6 +76,16 @@ Options of `devices`:
 Options of `graph validate`:
   --json                       Print the validation report as JSON
   --compute-dtype D            f32 (default), f16 or bf16: what `float` resolves to
+
+Options of `validate`:
+  --weights MODEL              Also check the definition against a model (a GGUF file or a
+                               Hugging Face directory): hyperparameters, checks, the instantiated
+                               graphs, the pipeline and the full weight map. No tensor data is read
+  --compute-dtype D            f32 (default), f16 or bf16: `@load.compute_dtype`
+  --kv-cache-dtype D           f16 (default), f32 or bf16: `@load.kv_cache_dtype`
+  --json                       Print the validation report as JSON
+  Output: one line per diagnostic, then `valid` or `invalid` with the counts; with --weights and
+  a valid definition also the hyperparameters and the weight summary.
 
 Options of `run`:
   --weights FILE               Weights: a .safetensors file or a sharded *.safetensors.index.json
@@ -109,7 +124,8 @@ Options of `train`:
   Ctrl-C stops at once (exit code 130).
 
 Exit codes: 0 success, 1 an error (message and context on stderr; the error JSON with --json),
-2 a usage error, 3 `graph validate` found the graph invalid, 4 `train` was cancelled,
+2 a usage error, 3 `graph validate` found the graph invalid or `validate` the definition,
+4 `train` was cancelled,
 130 `train` was stopped by a second Ctrl-C.
 
 Logs go to stderr. Set RUST_LOG to filter them, for example RUST_LOG=polypous=debug.
@@ -132,6 +148,7 @@ struct DevicesArgs {
 enum Command {
     Devices(DevicesArgs),
     GraphValidate(ValidateArgs),
+    PolypValidate(polyps::PolypValidateArgs),
     Run(RunArgs),
     Train(train::TrainArgs),
     Probe { request: String },
@@ -150,6 +167,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             Some(other) => Err(format!("unknown command: graph {other}")),
             None => Err("`graph` needs a subcommand: validate".into()),
         },
+        Some("validate") => polyps::parse(&args[1..]).map(Command::PolypValidate),
         Some("run") => parse_run(&args[1..]).map(Command::Run),
         Some("train") => train::parse(&args[1..]).map(Command::Train),
         Some("probe") => parse_probe(&args[1..]),
@@ -333,6 +351,19 @@ fn main() -> ExitCode {
                         code
                     } else {
                         ExitCode::from(EXIT_INVALID_GRAPH)
+                    }
+                }
+                Err(error) => report_error(&error, args.json),
+            };
+        }
+        Command::PolypValidate(args) => {
+            return match polyps::validate(&args) {
+                Ok((text, valid)) => {
+                    let code = write_stdout(&text);
+                    if valid || code != ExitCode::SUCCESS {
+                        code
+                    } else {
+                        ExitCode::from(polyps::EXIT_INVALID_DEFINITION)
                     }
                 }
                 Err(error) => report_error(&error, args.json),
@@ -528,6 +559,45 @@ mod tests {
                 .contains("not a device id")
         );
         assert!(parse(&["run", "g", "--output", "o", "--device"]).is_err());
+    }
+
+    #[test]
+    fn parses_validate() {
+        assert_eq!(
+            parse(&["validate", "a.polyp"]),
+            Ok(Command::PolypValidate(polyps::PolypValidateArgs {
+                file: PathBuf::from("a.polyp"),
+                weights: None,
+                compute_dtype: ComputeDtype::F32,
+                kv_cache_dtype: ComputeDtype::F16,
+                json: false,
+            }))
+        );
+        assert_eq!(
+            parse(&[
+                "validate",
+                "--weights",
+                "m.gguf",
+                "a.polyp",
+                "--compute-dtype",
+                "bf16",
+                "--kv-cache-dtype",
+                "f32",
+                "--json"
+            ]),
+            Ok(Command::PolypValidate(polyps::PolypValidateArgs {
+                file: PathBuf::from("a.polyp"),
+                weights: Some(PathBuf::from("m.gguf")),
+                compute_dtype: ComputeDtype::Bf16,
+                kv_cache_dtype: ComputeDtype::F32,
+                json: true,
+            }))
+        );
+        assert!(parse(&["validate"]).unwrap_err().contains(".polyp file"));
+        assert!(parse(&["validate", "a", "b"]).is_err());
+        assert!(parse(&["validate", "a", "--weights"]).is_err());
+        assert!(parse(&["validate", "a", "--kv-cache-dtype", "i8"]).is_err());
+        assert!(parse(&["validate", "a", "--yaml"]).is_err());
     }
 
     #[test]

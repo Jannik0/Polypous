@@ -1,0 +1,1160 @@
+{
+  "$id": "https://github.com/Jannik0/Polypous/blob/main/docs/schemas/polyp-v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Polypous architecture definition (.polyp), format version 1",
+  "description": "A `.polyp` file (§3.2).",
+  "type": "object",
+  "properties": {
+    "_comment": true,
+    "authors": {
+      "description": "Authors.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string",
+        "maxLength": 256,
+        "minLength": 1
+      },
+      "maxItems": 32
+    },
+    "checks": {
+      "description": "Conditions a model must meet (§8.5).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Check"
+      },
+      "maxItems": 64
+    },
+    "description": {
+      "description": "Description, default `\"\"`.",
+      "type": "string",
+      "default": "",
+      "maxLength": 4096
+    },
+    "format": {
+      "description": "Exactly `\"polypous.polyp\"`.",
+      "$ref": "#/$defs/FormatTag"
+    },
+    "format_version": {
+      "description": "`1`.",
+      "const": 1
+    },
+    "graphs": {
+      "description": "Graph templates (§9), by name (`[a-z][a-z0-9_]*`).",
+      "type": "object",
+      "properties": {
+        "_comment": true
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/GraphTemplate"
+      },
+      "maxProperties": 16,
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^([a-z][a-z0-9_]{0,63}|_comment)$"
+      }
+    },
+    "homepage": {
+      "description": "An `https://` or `http://` URL, never fetched.",
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^https?://"
+    },
+    "hyperparameters": {
+      "description": "Hyperparameters (§8), by name.",
+      "type": "object",
+      "properties": {
+        "_comment": true
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/Hyperparameter"
+      },
+      "maxProperties": 256
+    },
+    "id": {
+      "description": "The definition's id (§4.1): two or more segments `[a-z0-9][a-z0-9_-]*` joined by `.`.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 3,
+      "pattern": "^[a-z0-9][a-z0-9_-]*(\\.[a-z0-9][a-z0-9_-]*)+$"
+    },
+    "license": {
+      "description": "SPDX license expression of the definition file itself.",
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1
+    },
+    "match": {
+      "description": "Which model sources the definition applies to (§7.1).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MatchAlternative"
+      },
+      "maxItems": 64,
+      "minItems": 1
+    },
+    "meta": {
+      "description": "Opaque, never interpreted."
+    },
+    "name": {
+      "description": "Human-readable name.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1
+    },
+    "pipeline": {
+      "description": "The task, its components and defaults (§11).",
+      "$ref": "#/$defs/Pipeline"
+    },
+    "requires": {
+      "description": "Required Polypous and opset versions (§4.3).",
+      "$ref": "#/$defs/Requires"
+    },
+    "version": {
+      "description": "The definition's semantic version (§4.2).",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$"
+    },
+    "weights": {
+      "description": "Weight maps (§10), by graph name.",
+      "type": "object",
+      "properties": {
+        "_comment": true
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/WeightMap"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "format_version",
+    "id",
+    "version",
+    "name",
+    "requires",
+    "match",
+    "graphs",
+    "weights",
+    "pipeline"
+  ],
+  "$defs": {
+    "ChatTemplateComponent": {
+      "description": "Chat template kinds (pipelines.md §2.4).",
+      "oneOf": [
+        {
+          "description": "The model's own template, else the fallback.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "fallback": {
+              "description": "A built-in template name, or null.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "from_model"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "A built-in template.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "kind": {
+              "type": "string",
+              "const": "builtin"
+            },
+            "name": {
+              "description": "`llama3`, `chatml`, `mistral`, `gemma` or `phi3`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "name"
+          ]
+        },
+        {
+          "description": "Jinja text, taken verbatim (not a template string).",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "kind": {
+              "type": "string",
+              "const": "inline"
+            },
+            "template": {
+              "description": "The template, ≤ 256 KiB.",
+              "type": "string",
+              "maxLength": 262144
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "template"
+          ]
+        }
+      ]
+    },
+    "Check": {
+      "description": "A check (§8.5).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "expr": {
+          "description": "A bare `bool` expression that must be true.",
+          "type": "string",
+          "maxLength": 4096
+        },
+        "message": {
+          "description": "A template string shown when `expr` is false.",
+          "type": "string",
+          "maxLength": 4096,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "expr",
+        "message"
+      ]
+    },
+    "Components": {
+      "description": "`components` of `text-generation` (§11.2, pipelines.md §2.3–§2.5).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "chat_template": {
+          "description": "The chat template.",
+          "$ref": "#/$defs/ChatTemplateComponent"
+        },
+        "sampler": {
+          "description": "The sampler.",
+          "$ref": "#/$defs/SamplerComponent"
+        },
+        "tokenizer": {
+          "description": "The tokenizer.",
+          "$ref": "#/$defs/TokenizerComponent"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tokenizer",
+        "chat_template",
+        "sampler"
+      ]
+    },
+    "Context": {
+      "description": "`context` (§11.2).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "default": {
+          "description": "The context of a session that doesn't choose one (1 … `limit`).",
+          "anyOf": [
+            {
+              "description": "A JSON number.",
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "description": "A template string (a whole-string expression).",
+              "type": "string"
+            }
+          ],
+          "minimum": 1
+        },
+        "dim": {
+          "description": "The dim symbol of the KV caches' context length.",
+          "type": "string"
+        },
+        "limit": {
+          "description": "The largest context a session may use (≥ 1).",
+          "anyOf": [
+            {
+              "description": "A JSON number.",
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "description": "A template string (a whole-string expression).",
+              "type": "string"
+            }
+          ],
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dim",
+        "limit",
+        "default"
+      ]
+    },
+    "Defaults": {
+      "description": "Request defaults (§11.2, pipelines.md §2.1).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "max_tokens": {
+          "description": "1–1,048,576, a whole-string expression, or null (no limit).",
+          "anyOf": [
+            {
+              "type": "integer",
+              "maximum": 1048576,
+              "minimum": 1
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "min_p": {
+          "description": "0–1.",
+          "anyOf": [
+            {
+              "description": "A JSON number.",
+              "type": "number",
+              "format": "double"
+            },
+            {
+              "description": "A template string (a whole-string expression).",
+              "type": "string"
+            }
+          ],
+          "maximum": 1,
+          "minimum": 0
+        },
+        "repeat_last_n": {
+          "description": "0–1,048,576.",
+          "anyOf": [
+            {
+              "description": "A JSON number.",
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "description": "A template string (a whole-string expression).",
+              "type": "string"
+            }
+          ],
+          "maximum": 1048576,
+          "minimum": 0
+        },
+        "repeat_penalty": {
+          "description": "> 0, ≤ 100.",
+          "anyOf": [
+            {
+              "description": "A JSON number.",
+              "type": "number",
+              "format": "double"
+            },
+            {
+              "description": "A template string (a whole-string expression).",
+              "type": "string"
+            }
+          ],
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
+        "temperature": {
+          "description": "Exactly 0, or 1e-6–100.",
+          "anyOf": [
+            {
+              "description": "A JSON number.",
+              "type": "number",
+              "format": "double"
+            },
+            {
+              "description": "A template string (a whole-string expression).",
+              "type": "string"
+            }
+          ],
+          "maximum": 100,
+          "minimum": 0
+        },
+        "top_k": {
+          "description": "0–1,048,576.",
+          "anyOf": [
+            {
+              "description": "A JSON number.",
+              "type": "integer",
+              "format": "int64"
+            },
+            {
+              "description": "A template string (a whole-string expression).",
+              "type": "string"
+            }
+          ],
+          "maximum": 1048576,
+          "minimum": 0
+        },
+        "top_p": {
+          "description": "0–1.",
+          "anyOf": [
+            {
+              "description": "A JSON number.",
+              "type": "number",
+              "format": "double"
+            },
+            {
+              "description": "A template string (a whole-string expression).",
+              "type": "string"
+            }
+          ],
+          "maximum": 1,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "FormatTag": {
+      "description": "`\"polypous.polyp\"`.",
+      "type": "string",
+      "const": "polypous.polyp"
+    },
+    "FromKeys": {
+      "description": "`from` (§8.2).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "gguf": {
+          "description": "GGUF metadata keys.",
+          "$ref": "#/$defs/KeyList"
+        },
+        "hf": {
+          "description": "`config.json` key paths.",
+          "$ref": "#/$defs/KeyList"
+        }
+      },
+      "additionalProperties": false
+    },
+    "GraphTemplate": {
+      "description": "A Graph IR document (graph-ir.md §2) in which every string outside `meta` is a template string, with the template fields `expand` and `when` on params and `when` and `else` on nodes (polyp-format.md §9).",
+      "type": "object"
+    },
+    "Hyperparameter": {
+      "description": "A hyperparameter entry (§8.1).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "default": {
+          "description": "The value when `from` finds nothing: a JSON value of the type, or a template string."
+        },
+        "expr": {
+          "description": "A bare expression computing the value.",
+          "type": "string",
+          "maxLength": 4096
+        },
+        "from": {
+          "description": "Model keys per source kind (template strings), tried in order (§8.2).",
+          "$ref": "#/$defs/FromKeys"
+        },
+        "type": {
+          "description": "The value's type.",
+          "$ref": "#/$defs/HyperparameterType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
+    },
+    "HyperparameterType": {
+      "description": "A hyperparameter type (§8.1).",
+      "oneOf": [
+        {
+          "description": "`int`",
+          "type": "string",
+          "const": "int"
+        },
+        {
+          "description": "`float`",
+          "type": "string",
+          "const": "float"
+        },
+        {
+          "description": "`bool`",
+          "type": "string",
+          "const": "bool"
+        },
+        {
+          "description": "`string`",
+          "type": "string",
+          "const": "string"
+        },
+        {
+          "description": "`int[]`",
+          "type": "string",
+          "const": "int[]"
+        },
+        {
+          "description": "`float[]`",
+          "type": "string",
+          "const": "float[]"
+        }
+      ]
+    },
+    "IgnorePatterns": {
+      "description": "`ignore` (§10.5).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "gguf": {
+          "description": "GGUF tensor name patterns.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "maxItems": 256
+        },
+        "hf": {
+          "description": "HF tensor name patterns.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "maxItems": 256
+        }
+      },
+      "additionalProperties": false
+    },
+    "Io": {
+      "description": "`io` (§11.2): graph input and output names (template strings).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "logits": {
+          "description": "The logits output.",
+          "type": "string"
+        },
+        "past": {
+          "description": "The `past` input.",
+          "type": "string"
+        },
+        "tokens": {
+          "description": "The token ids input.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tokens",
+        "past",
+        "logits"
+      ]
+    },
+    "KeyList": {
+      "description": "One key or 1–8 keys, each a template string.",
+      "anyOf": [
+        {
+          "description": "One key.",
+          "type": "string",
+          "maxLength": 4096
+        },
+        {
+          "description": "Keys tried in order.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "maxItems": 8,
+          "minItems": 1
+        }
+      ]
+    },
+    "MatchAlternative": {
+      "description": "A `match` alternative (§7.1).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "config": {
+          "description": "`config.json` key path conditions (`hf` only).",
+          "type": "object",
+          "properties": {
+            "_comment": true
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/MatchValues"
+          },
+          "maxProperties": 64
+        },
+        "metadata": {
+          "description": "GGUF metadata conditions (`gguf` only).",
+          "type": "object",
+          "properties": {
+            "_comment": true
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/MatchValues"
+          },
+          "maxProperties": 64
+        },
+        "source": {
+          "description": "The source kind it applies to.",
+          "$ref": "#/$defs/SourceKind"
+        },
+        "tensors": {
+          "description": "Tensors that must exist.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source"
+      ]
+    },
+    "MatchValue": {
+      "description": "A condition value (§7.1).",
+      "anyOf": [
+        {
+          "description": "A boolean.",
+          "type": "boolean"
+        },
+        {
+          "description": "An integer.",
+          "type": "integer",
+          "format": "int64"
+        },
+        {
+          "description": "A float.",
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "description": "A string.",
+          "type": "string"
+        }
+      ]
+    },
+    "MatchValues": {
+      "description": "One allowed value or 1–64 of them.",
+      "anyOf": [
+        {
+          "description": "One value.",
+          "$ref": "#/$defs/MatchValue"
+        },
+        {
+          "description": "Several values.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MatchValue"
+          },
+          "maxItems": 64,
+          "minItems": 1
+        }
+      ]
+    },
+    "Pipeline": {
+      "description": "`pipeline` (§11).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "components": {
+          "description": "The components (`text-generation`).",
+          "$ref": "#/$defs/Components"
+        },
+        "context": {
+          "description": "The context length (`text-generation`).",
+          "$ref": "#/$defs/Context"
+        },
+        "defaults": {
+          "description": "Request defaults (`text-generation`).",
+          "$ref": "#/$defs/Defaults"
+        },
+        "graph": {
+          "description": "The graph the task runs.",
+          "type": "string"
+        },
+        "io": {
+          "description": "The graph's interface (`text-generation`).",
+          "$ref": "#/$defs/Io"
+        },
+        "task": {
+          "description": "The task.",
+          "$ref": "#/$defs/Task"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "task",
+        "graph"
+      ]
+    },
+    "Requires": {
+      "description": "`requires` (§4.3).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "opsets": {
+          "description": "Opset name → version.",
+          "type": "object",
+          "properties": {
+            "_comment": true
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "polypous": {
+          "description": "Version requirement on Polypous (§4.2).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "polypous",
+        "opsets"
+      ]
+    },
+    "SamplerComponent": {
+      "description": "Sampler kinds (pipelines.md §2.5).",
+      "oneOf": [
+        {
+          "description": "llama.cpp's default chain.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "kind": {
+              "type": "string",
+              "const": "standard"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The penalized argmax.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "kind": {
+              "type": "string",
+              "const": "greedy"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "SourceKind": {
+      "description": "A model source kind (§6).",
+      "oneOf": [
+        {
+          "description": "A GGUF file.",
+          "type": "string",
+          "const": "gguf"
+        },
+        {
+          "description": "A Hugging Face model directory.",
+          "type": "string",
+          "const": "hf"
+        }
+      ]
+    },
+    "Task": {
+      "description": "The pipeline's task (§11.1).",
+      "oneOf": [
+        {
+          "description": "`text-generation`.",
+          "type": "string",
+          "const": "text-generation"
+        },
+        {
+          "description": "`graph`.",
+          "type": "string",
+          "const": "graph"
+        }
+      ]
+    },
+    "TokenizerComponent": {
+      "description": "Tokenizer kinds (pipelines.md §2.3).",
+      "oneOf": [
+        {
+          "description": "`gguf` for a GGUF source, `hf_json` for an HF directory.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "kind": {
+              "type": "string",
+              "const": "auto"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The GGUF file's `tokenizer.ggml.*` metadata.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "kind": {
+              "type": "string",
+              "const": "gguf"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "The HF directory's `tokenizer.json`.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "kind": {
+              "type": "string",
+              "const": "hf_json"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Transform": {
+      "description": "A transform (§10.3).",
+      "oneOf": [
+        {
+          "description": "Part `index` of the tensor split along `dim` into parts of the given sizes.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "dim": {
+              "description": "The dim.",
+              "anyOf": [
+                {
+                  "description": "A JSON number.",
+                  "type": "integer",
+                  "format": "int64"
+                },
+                {
+                  "description": "A template string (a whole-string expression).",
+                  "type": "string"
+                }
+              ],
+              "minimum": 0
+            },
+            "index": {
+              "description": "The part.",
+              "anyOf": [
+                {
+                  "description": "A JSON number.",
+                  "type": "integer",
+                  "format": "int64"
+                },
+                {
+                  "description": "A template string (a whole-string expression).",
+                  "type": "string"
+                }
+              ],
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "split"
+            },
+            "sizes": {
+              "description": "The part sizes (1–64, each ≥ 1).",
+              "anyOf": [
+                {
+                  "description": "A JSON array.",
+                  "type": "array",
+                  "items": {
+                    "description": "A number field that may also be a whole-string expression (`\"${n_layers}\"`).",
+                    "anyOf": [
+                      {
+                        "description": "A JSON number.",
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      {
+                        "description": "A template string (a whole-string expression).",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "description": "A template string.",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "dim",
+            "sizes",
+            "index"
+          ]
+        },
+        {
+          "description": "The same elements with a new shape.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "kind": {
+              "type": "string",
+              "const": "reshape"
+            },
+            "shape": {
+              "description": "The new shape (rank 1–6, entries ≥ 1).",
+              "anyOf": [
+                {
+                  "description": "A JSON array.",
+                  "type": "array",
+                  "items": {
+                    "description": "A number field that may also be a whole-string expression (`\"${n_layers}\"`).",
+                    "anyOf": [
+                      {
+                        "description": "A JSON number.",
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      {
+                        "description": "A template string (a whole-string expression).",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "description": "A template string.",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "shape"
+          ]
+        },
+        {
+          "description": "The matrix transposed.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "kind": {
+              "type": "string",
+              "const": "transpose"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "`torch.permute(t, dims)`.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "dims": {
+              "description": "A permutation of `0 … rank − 1`.",
+              "anyOf": [
+                {
+                  "description": "A JSON array.",
+                  "type": "array",
+                  "items": {
+                    "description": "A number field that may also be a whole-string expression (`\"${n_layers}\"`).",
+                    "anyOf": [
+                      {
+                        "description": "A JSON number.",
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      {
+                        "description": "A template string (a whole-string expression).",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "description": "A template string.",
+                  "type": "string"
+                }
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "permute"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "dims"
+          ]
+        },
+        {
+          "description": "`x · fl32(factor)`.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "factor": {
+              "description": "Finite and non-zero.",
+              "anyOf": [
+                {
+                  "description": "A JSON number.",
+                  "type": "number",
+                  "format": "double"
+                },
+                {
+                  "description": "A template string (a whole-string expression).",
+                  "type": "string"
+                }
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "scale"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "factor"
+          ]
+        },
+        {
+          "description": "`x + fl32(value)`.",
+          "type": "object",
+          "properties": {
+            "_comment": true,
+            "kind": {
+              "type": "string",
+              "const": "add"
+            },
+            "value": {
+              "description": "Finite.",
+              "anyOf": [
+                {
+                  "description": "A JSON number.",
+                  "type": "number",
+                  "format": "double"
+                },
+                {
+                  "description": "A template string (a whole-string expression).",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "value"
+          ]
+        }
+      ]
+    },
+    "WeightMap": {
+      "description": "A graph's weight map (§10).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "ignore": {
+          "description": "Tensor name patterns per source kind that the definition knows and doesn't use (§10.5).",
+          "$ref": "#/$defs/IgnorePatterns"
+        },
+        "rules": {
+          "description": "The rules.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WeightRule"
+          },
+          "maxItems": 4096
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rules"
+      ]
+    },
+    "WeightRule": {
+      "description": "A weight rule (§10.1).",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "gguf": {
+          "description": "The GGUF tensor name (template string).",
+          "type": "string",
+          "maxLength": 4096
+        },
+        "gguf_transform": {
+          "description": "Transforms when loading from GGUF.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "maxItems": 16
+        },
+        "hf": {
+          "description": "The HF tensor name (template string).",
+          "type": "string",
+          "maxLength": 4096
+        },
+        "hf_transform": {
+          "description": "Transforms when loading from HF.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "maxItems": 16
+        },
+        "param": {
+          "description": "The graph param name (template string, may contain `{i}` once).",
+          "type": "string",
+          "maxLength": 4096
+        },
+        "when": {
+          "description": "A bare `bool` expression; the rule exists only if true.",
+          "type": "string",
+          "maxLength": 4096
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "param"
+      ]
+    }
+  }
+}
