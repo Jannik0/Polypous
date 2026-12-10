@@ -705,11 +705,3 @@ impl schemars::transform::Transform for AllowComments {
         schemars::transform::transform_subschemas(self, schema);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn print_schema() {
-        println!("{}", super::schema_json());
-    }
-}
