@@ -61,3 +61,37 @@ pub(crate) fn finite_blocks(
     }
     bytes
 }
+
+/// Thread pools of 1, 2, 3 and 4 threads, built once (quantization.md §5.2: results are
+/// bit-identical across thread counts).
+pub(crate) fn pools() -> &'static [(usize, rayon::ThreadPool)] {
+    static POOLS: std::sync::OnceLock<Vec<(usize, rayon::ThreadPool)>> = std::sync::OnceLock::new();
+    POOLS.get_or_init(|| {
+        (1..=4)
+            .map(|threads| {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .expect("thread pool");
+                (threads, pool)
+            })
+            .collect()
+    })
+}
+
+/// Runs `f` in each pool of [`pools`] with one unit of work per task (so every call with more
+/// than one output row is split), returning each pool's thread count and result.
+pub(crate) fn on_every_pool<T: Send>(f: impl Fn() -> T + Sync) -> Vec<(usize, T)> {
+    pools()
+        .iter()
+        .map(|(threads, pool)| (*threads, pool.install(|| crate::cpu::with_task_work(1, &f))))
+        .collect()
+}
+
+/// Bit equality with any NaN matching any NaN.
+pub(crate) fn same_bits(a: &[f32], b: &[f32]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()))
+}

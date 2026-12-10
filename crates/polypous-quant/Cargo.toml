@@ -23,6 +23,10 @@ polypous-backend.workspace = true
 # Apache-2.0), so no new crate: only the language and launch API are used here, the runtimes
 # come from `polypous-backend`'s features.
 cubecl = { workspace = true, optional = true, features = ["std"] }
+# Threads of the CPU kernels (quantization.md §5.2 "Threads", owner decision D10): the work is
+# split over output rows on the current `rayon` pool. MIT OR Apache-2.0; already in the tree
+# (Burn depends on it), so no new crate.
+rayon = "1.12.0"
 
 # The fixture tests read the quant fixtures (safetensors + JSON sidecar, testing-strategy.md §3.12)
 # with the project's own safetensors reader, and the memory-mapped storage test opens a GGUF file

@@ -485,6 +485,14 @@ All notable changes to Polypous are documented here. The format follows
   budget and sidecars (`tools/ci/check_fixtures.py`) in the "Dependency boundary" job.
 
 ### Changed
+- The quantized CPU kernels of `polypous-quant` are faster (#143, quantization.md §5.2):
+  `dequantize`, `qmatvec`, `qmatmul` and `qget_rows` use AVX2 + FMA on x86-64 CPUs that have
+  both (detected once per process; the scalar kernels everywhere else) and split their work over
+  output rows on the current `rayon` pool (the global one unless the caller installs another).
+  The dequantized values stay bit-exact with the scalar kernels and gguf-py; the matmul results
+  are within quantization.md §6 and bit-identical across thread counts and runs. A Llama 3-8B
+  FFN matvec in `Q4_K` (4096 × 14336) takes about 11 ms on one thread and 3 ms on four, against
+  about 50 ms for the scalar kernel on one thread (a 4-vCPU cloud Xeon; timings are noisy).
 - The trainer's §2.10 step 6 (#112) runs the runtime's training-mode checks after the target
   values, as training.md orders them, and in the runtime's order (a shared running statistic
   before a batch with one value per channel). Before, a last batch of one sample with

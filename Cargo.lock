@@ -4573,6 +4573,7 @@ dependencies = [
  "cubecl",
  "polypous-backend",
  "polypous-formats",
+ "rayon",
  "serde_json",
 ]
 

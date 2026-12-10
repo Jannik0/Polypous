@@ -4,6 +4,9 @@
 mod fallback;
 mod native;
 
+#[cfg(target_arch = "x86_64")]
+pub(crate) use native::scale_min; // the AVX2 kernels' sub-block scales
+
 use crate::block_type::{BlockType, QuantFormat};
 
 /// Runs the block function `f` over whole blocks. Returns `false`, writing nothing, unless

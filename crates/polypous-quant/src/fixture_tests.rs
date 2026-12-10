@@ -17,8 +17,11 @@
 //!
 //! Every file under `fixtures/small/quant/` must belong to a handled case: an unknown directory,
 //! an unpaired file, or a sidecar of an unknown kernel, type or dtype fails the test (no silent
-//! skip, testing-strategy.md §3.3). Run with `--nocapture` to see the per-format counts and the
-//! largest error divided by the tolerance.
+//! skip, testing-strategy.md §3.3). Run with `--nocapture` to see the per-variant and per-format
+//! counts and the largest error divided by the tolerance.
+//!
+//! On `cpu`, every run of a case is repeated in thread pools of 1, 2, 3 and 4 threads with every
+//! call split into one-row tasks, and must give the same bits (quantization.md §5.2, "Threads").
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -33,6 +36,7 @@ use crate::cpu::Variant;
 use crate::half::{bf16_to_f32, f16_to_f32};
 use crate::ops::{self, Linear};
 use crate::qtensor::QTensor;
+use crate::test_support::{on_every_pool, same_bits};
 use crate::{BlockType, HostBlocks};
 
 const KERNELS: [&str; 4] = ["dequantize", "qmatvec", "qmatmul", "qget_rows"];
@@ -321,6 +325,26 @@ fn variants(device: DeviceId) -> Vec<Variant> {
         .collect()
 }
 
+/// On `cpu`: `run` in thread pools of 1–4 threads, with every call split into tasks of one unit
+/// of work, must give `reference`'s bits (quantization.md §5.2, "Threads"). Nothing on a GPU,
+/// where the CPU's threads are not used.
+fn same_on_every_pool(
+    device: DeviceId,
+    label: &str,
+    reference: &[f32],
+    failures: &mut Vec<String>,
+    run: impl Fn() -> Vec<f32> + Sync,
+) {
+    if device != DeviceId::Cpu {
+        return;
+    }
+    for (threads, values) in on_every_pool(run) {
+        if !same_bits(&values, reference) {
+            failures.push(format!("{label}: {threads} threads give other bits"));
+        }
+    }
+}
+
 /// Whether `device` supports `dtype`; a case of a dtype it doesn't is reported as skipped
 /// (lavapipe has no `bf16`), never as passed.
 fn supports(device: DeviceId, dtype: DType) -> bool {
@@ -340,6 +364,7 @@ fn dequantize_fixtures_are_bit_exact() {
 /// and, for the native types, the kernels on every storage of `device`.
 fn dequantize_fixtures(device: DeviceId) {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut runs: BTreeMap<&str, usize> = BTreeMap::new();
     let mut failures = Vec::new();
     for case in load_cases("dequantize") {
         let ty = case.block_type();
@@ -365,18 +390,25 @@ fn dequantize_fixtures(device: DeviceId) {
                     let out = ops::dequantize_with(variant, &w).expect("dequantize");
                     assert_eq!(out.shape(), case.shape());
                     assert_eq!(out.dtype(), DType::F32);
-                    if let Some(i) = first_mismatch(&tensor_floats(&out), &expected) {
+                    let values = tensor_floats(&out);
+                    if let Some(i) = first_mismatch(&values, &expected) {
                         failures.push(format!(
                             "{} ({}, {storage}): element {i}",
                             case.name,
                             variant.name()
                         ));
                     }
+                    let label = format!("{} ({}, {storage})", case.name, variant.name());
+                    same_on_every_pool(device, &label, &values, &mut failures, || {
+                        tensor_floats(&ops::dequantize_with(variant, &w).expect("dequantize"))
+                    });
+                    *runs.entry(variant.name()).or_default() += 1;
                 }
             }
         }
     }
     eprintln!("dequantize fixture cases per type on {device}: {counts:?}");
+    eprintln!("dequantize native runs (case × storage) per variant on {device}: {runs:?}");
     assert_eq!(
         counts.len(),
         BlockType::ALL.len(),
@@ -420,15 +452,25 @@ fn check_linear(
     let expected = floats(&e_dtype, e_bytes);
     let (s_dtype, _, s_bytes) = case.required("scale");
     let scale = floats(&s_dtype, s_bytes);
-    let key = format!("{} {}", case.str("ggml_type"), case.str("compute_dtype"));
     let w = case.weight();
     for variant in variants(device) {
+        let key = format!(
+            "{} {} {}",
+            variant.name(),
+            case.str("ggml_type"),
+            case.str("compute_dtype")
+        );
         for (storage, w) in storages(&w, device) {
             let out = ops::linear(variant, kind, &x, &w, bias.as_ref())
                 .unwrap_or_else(|e| panic!("{}: {e}", case.name));
             assert_eq!(out.shape(), e_shape, "{}", case.name);
             assert_eq!(out.dtype(), case.compute_dtype(), "{}", case.name);
             let actual = tensor_floats(&out);
+            let label = format!("{} ({kind:?}, {}, {storage})", case.name, variant.name());
+            same_on_every_pool(device, &label, &actual, failures, || {
+                let out = ops::linear(variant, kind, &x, &w, bias.as_ref()).expect("linear");
+                tensor_floats(&out)
+            });
             let entry = ratios.entry(key.clone()).or_insert((0, 0.0));
             entry.0 += 1;
             for (i, ((&a, &e), &m)) in actual.iter().zip(&expected).zip(&scale).enumerate() {
@@ -517,24 +559,32 @@ fn qget_rows_fixtures(device: DeviceId) {
                     .unwrap_or_else(|e| panic!("{}: {e}", case.name));
                 assert_eq!(out.shape(), e_shape, "{}", case.name);
                 assert_eq!(out.dtype(), case.compute_dtype(), "{}", case.name);
-                if let Some(i) = first_mismatch(&tensor_floats(&out), &expected) {
+                let values = tensor_floats(&out);
+                if let Some(i) = first_mismatch(&values, &expected) {
                     failures.push(format!(
                         "{} ({}, {storage}): element {i}",
                         case.name,
                         variant.name()
                     ));
                 }
+                let label = format!("{} ({}, {storage})", case.name, variant.name());
+                same_on_every_pool(device, &label, &values, &mut failures, || {
+                    let out = ops::qget_rows_with(variant, &w, &ids, case.compute_dtype())
+                        .expect("qget_rows");
+                    tensor_floats(&out)
+                });
+                *counts
+                    .entry(format!(
+                        "{} {} {}",
+                        variant.name(),
+                        case.str("ggml_type"),
+                        case.str("compute_dtype")
+                    ))
+                    .or_default() += 1;
             }
         }
-        *counts
-            .entry(format!(
-                "{} {}",
-                case.str("ggml_type"),
-                case.str("compute_dtype")
-            ))
-            .or_default() += 1;
     }
-    eprintln!("qget_rows fixture cases on {device}: {counts:?}");
+    eprintln!("qget_rows fixture runs (case × storage) on {device}: {counts:?}");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

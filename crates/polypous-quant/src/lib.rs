@@ -10,7 +10,8 @@
 //! - [`dequantize_host`]: every [`BlockType`] (the native and the fallback types of §1) to `f32`,
 //!   bit-exact with gguf-py 0.19.0 (§2.3, §2.6).
 //! - [`dequantize`], [`qmatvec`], [`qmatmul`], [`qget_rows`]: the operations of §4, on the CPU
-//!   (the scalar reference kernels of §5.2; SIMD and threads come with #143) and, for device
+//!   (the scalar reference kernels of §5.2, the AVX2 + FMA kernels on x86-64 CPUs that have
+//!   both, threads on the current `rayon` pool) and, for device
 //!   storage on a GPU, the CubeCL kernels of §5.1 (compiled in with the `cuda`, `vulkan` or
 //!   `metal` feature).
 //!
