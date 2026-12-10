@@ -448,8 +448,7 @@ impl<'a> Inst<'a> {
                                         ok = false;
                                         continue;
                                     };
-                                    let mut inner: Vec<&ScopeInfo> =
-                                        scopes.to_vec();
+                                    let mut inner: Vec<&ScopeInfo> = scopes.to_vec();
                                     inner.push(body_scope);
                                     match self.fix_refs(sv, &inner, &bp) {
                                         Some(x) => body_out.push((bk.clone(), x)),

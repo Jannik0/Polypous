@@ -1016,7 +1016,13 @@ mod tests {
             sizes: vec![256, 256],
             index: 0,
         };
-        assert_eq!(fold(&q1, std::slice::from_ref(&s1)).unwrap().host_transform.len(), 1);
+        assert_eq!(
+            fold(&q1, std::slice::from_ref(&s1))
+                .unwrap()
+                .host_transform
+                .len(),
+            1
+        );
         let f1 = t(&[6], StorageDtype::F32, 8);
         let s2 = ResolvedTransform::Split {
             dim: 0,
