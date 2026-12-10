@@ -235,7 +235,7 @@ that `Engine::load` reports (public-api.md §1.5) when the first error has this 
 | `metadata_missing`, `metadata_type` | §8.2, §8.3: the model lacks a value or has one of the wrong type | `UnsupportedModel` |
 | `evaluation_error` | §5.7: overflow, division by zero, a non-finite float, an index or domain error | `UnsupportedModel` |
 | `check_failed` | §8.5 | `UnsupportedModel` |
-| `unknown_graph`, `invalid_when`, `invalid_expand` | §9 | `InvalidInput` |
+| `unknown_graph`, `invalid_when`, `invalid_expand` | §9 (`invalid_when` also for a node with `when` whose `id` contains `$`, §9.3) | `InvalidInput` |
 | Graph IR codes (graph-ir.md §4.2) | An instantiated graph is invalid (§9.4), with `graph` and `graph_pointer` set | `UnsupportedModel` |
 | `unmatched_rule`, `ambiguous_param`, `invalid_transform` (static) | §10 | `InvalidInput` |
 | `unmapped_param`, `missing_source_rule`, `missing_tensor`, `invalid_transform`, `weight_shape_mismatch`, `unsupported_weight_dtype` | §10.6: the model doesn't fit the weight map | `UnsupportedModel` |
@@ -292,7 +292,7 @@ built-in definition with the same id exists (then it can only be a newer version
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `polypous` | version requirement | yes | Must match this Polypous's version (pre-release builds count as their release); otherwise `unsupported_polypous_version`, naming both |
+| `polypous` | version requirement | yes | Must match this Polypous's version, the workspace package version in `Cargo.toml` (pre-release builds count as their release); otherwise `unsupported_polypous_version`, naming both. Before the first release that version is `0.0.0`, which `^0.1.0` (as in §2's example) doesn't match; definitions written now use, for example, `>=0.0.0` |
 | `opsets` | object: opset name → integer version | yes | Every opset this Polypous doesn't support at that version is `unsupported_opset`. Every opset a graph template declares (its `opsets`) must be listed here with the same version (`invalid_value`, pointer to the template's `opsets`) |
 
 ## 5. Expressions
@@ -681,6 +681,10 @@ declared. A template declares them with `expand`:
   is still referenced, is `invalid_when` at the reference. `else` may refer to another removed
   node; the chain is followed (at most 64 steps), and a cycle is `invalid_when`.
 - A node without `when` always exists; `else` without `when` is `invalid_when`.
+- **The `id` of a node with `when` is a literal:** a plain string without `$` (so no `${…}`),
+  else `invalid_when` at the `id`. References to a removed node are found by its id, and a removed
+  node's template strings are never evaluated, so its id must be known without evaluating
+  anything. (`{i}` is no substitution in node ids: it would be an invalid Graph IR name.)
 - A param whose `when` is false is not declared. References to it are graph errors after
   instantiation, so nodes that use it need a `when` of their own (or a templated param name, as
   `head` in §2).
@@ -760,10 +764,17 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   converter computes), and no scaling metadata (checked on community Q4_K_M files of Llama 3.1-8B
   and 3.2-1B and in the converter). `llama.polyp` maps it to `transformer.rope`'s optional param
   `freq_factors` (graph-ir.md §3.4.1), which applies the divisors with `scaling: "none"`:
-  a param `{ "name": "rope.freq_factors", "dtype": "float", "shape": ["${rotary_dim // 2}"], "when": "has_tensor('rope_freqs.weight')" }`,
-  a rule `{ "param": "rope.freq_factors", "gguf": "rope_freqs.weight", "when": "has_tensor('rope_freqs.weight')" }`
-  (with the same `when`, else it would be `unmatched_rule` for other files, §10.2), and the rope nodes in
-  variants chosen by `when`/`else` (§9.3), since attributes and params can't be left out by an
+  the rope nodes live in the `repeat` body, where a param name `n` means `params_prefix(i) + n`
+  (graph-ir.md §2.6), so a single root param can't be named there, and the Graph IR has no way to
+  pass a param into a body (body nodes may read enclosing *values*, not params). The definition
+  therefore declares one expanded param per layer and maps every one to the same file tensor,
+  which §10.6 step 3 allows: a param
+  `{ "name": "layers.{i}.rope_freqs", "dtype": "float", "shape": ["${rotary_dim // 2}"], "expand": "${n_layers}", "when": "has_tensor('rope_freqs.weight')" }`,
+  a rule `{ "param": "layers.{i}.rope_freqs", "gguf": "rope_freqs.weight", "when": "has_tensor('rope_freqs.weight')" }`
+  (with the same `when`, else it would be `unmatched_rule` for other files, §10.2), and in the
+  body `"params": { "freq_factors": "rope_freqs" }` on the rope nodes. The cost is one small
+  `[rotary_dim / 2]` copy per layer (64 `f32` values for Llama 3.1-8B, 32 layers: 8 KiB). The rope
+  nodes come in variants chosen by `when`/`else` (§9.3), since attributes and params can't be left out by an
   expression: with `freq_factors` (GGUF with the tensor), with `scaling: "llama3"` and its four
   attributes (transformers' Llama 3.1/3.2 checkpoints, whose `config.json` has `rope_scaling` or
   `rope_parameters` with `rope_type: "llama3"`, `factor`, `low_freq_factor`, `high_freq_factor`,
