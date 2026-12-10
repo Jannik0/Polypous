@@ -605,8 +605,14 @@ fn convert_match_values(v: &Value, p: &str, out: &mut Diagnostics) -> Option<Mat
     match v {
         Value::Array(items) => {
             if items.is_empty() || items.len() > MAX_MATCH_VALUES {
+                // An empty list is a value outside the allowed set; a long one a limit (§3.3).
+                let code = if items.is_empty() {
+                    Code::InvalidValue
+                } else {
+                    Code::TooManyItems
+                };
                 out.error(
-                    Code::TooManyItems,
+                    code,
                     p,
                     format!(
                         "{} values; a condition lists 1–{MAX_MATCH_VALUES}",

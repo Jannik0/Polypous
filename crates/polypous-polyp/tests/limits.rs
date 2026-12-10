@@ -145,6 +145,8 @@ fn match_alternatives_and_conditions() {
         json!(vec!["tiny"; 65]),
     );
     assert_code(&parse(&v), "too_many_items", "/match/0/config/model_type");
+    set(&mut v, "/match/0/config/model_type", json!([]));
+    assert_code(&parse(&v), "invalid_value", "/match/0/config/model_type");
 }
 
 #[test]
