@@ -7,6 +7,23 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `.polyp` architecture definitions in `polypous-polyp` (#147, polyp-format.md): parsing under
+  every limit of §3.3 with every error collected as a diagnostic with its JSON pointer (§3.4);
+  the expression language with static type checking of every expression and template string and
+  a total evaluator (§5); hyperparameters from GGUF metadata and `config.json`, and `checks` (§8);
+  `match` scoring and a registry with the replacement rules of §7.3; graph template instantiation
+  (`when`/`else`, expanded params, substitution) to a plain graph that `polypous-ir` validates,
+  with Graph IR diagnostics pointing back into the template (§9); the `text-generation` graph
+  contract and the component checks that need no tokenizer or template engine (§11, §12 step 6);
+  weight rules, the transform catalog with views folded into byte ranges and host transforms, and
+  the resolved weight map the runtime loads (§10). Only headers are read, never tensor data.
+- The JSON Schema of `.polyp` files, `docs/schemas/polyp-v1.schema.json`, generated from the Rust
+  types with `schemars` (owner decision D10); a test fails if the committed file is stale.
+- `polypous::polyp::validate` and `validate_json` with `PolypValidateOptions` and
+  `PolypValidationReport`, and `polypous::ModelSource` (public-api.md §1.5).
+- `polyp validate <file.polyp> [--weights <model>] [--compute-dtype D] [--kv-cache-dtype D]
+  [--json]`: checks a definition, optionally against a GGUF file or an HF directory, without a
+  device (exit codes `0` valid, `1` error, `2` usage, `3` invalid).
 - The `transformer` opset (#145, graph-ir.md §3.4): `transformer.rope` and
   `transformer.attention` in the `polypous-ir` catalog, with validation and shape inference, and
   as `DynTensor::rope` and `DynTensor::attention` in `polypous-backend`, composed of existing ops.

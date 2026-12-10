@@ -247,11 +247,18 @@ impl fmt::Display for PolypDiagnostic {
         } else {
             &self.pointer
         };
-        write!(f, "{} {} {pointer}: {}", self.severity, self.code, self.message)?;
+        write!(
+            f,
+            "{} {} {pointer}: {}",
+            self.severity, self.code, self.message
+        )?;
         let mut extra = Vec::new();
         if let Some(g) = &self.graph {
             match &self.graph_pointer {
-                Some(p) => extra.push(format!("graph {g} at {}", if p.is_empty() { "/" } else { p })),
+                Some(p) => extra.push(format!(
+                    "graph {g} at {}",
+                    if p.is_empty() { "/" } else { p }
+                )),
                 None => extra.push(format!("graph {g}")),
             }
         }
@@ -390,20 +397,30 @@ impl PolypValidationReport {
 
     /// The number of errors and of warnings.
     pub fn counts(&self) -> (usize, usize) {
-        let errors = self.diagnostics.iter().filter(|d| d.severity == "error").count();
+        let errors = self
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == "error")
+            .count();
         (errors, self.diagnostics.len() - errors)
     }
 
     fn from_polyp(r: &polypous_polyp::validate::Report) -> PolypValidationReport {
-        let diagnostics: Vec<PolypDiagnostic> =
-            r.diagnostics.items.iter().map(PolypDiagnostic::from_polyp).collect();
+        let diagnostics: Vec<PolypDiagnostic> = r
+            .diagnostics
+            .items
+            .iter()
+            .map(PolypDiagnostic::from_polyp)
+            .collect();
         let model = r.model.as_ref().map(|m| {
             let check = &m.check;
             let mut bytes_by_storage = std::collections::BTreeMap::new();
             let mut tensors = std::collections::BTreeSet::new();
             for map in &check.weight_maps {
                 for e in &map.entries {
-                    *bytes_by_storage.entry(e.storage_dtype.name()).or_insert(0u64) += e.bytes();
+                    *bytes_by_storage
+                        .entry(e.storage_dtype.name())
+                        .or_insert(0u64) += e.bytes();
                     tensors.insert((e.file.clone(), e.tensor.clone()));
                 }
             }
@@ -418,7 +435,9 @@ impl PolypValidationReport {
                         .weight_maps
                         .iter()
                         .flat_map(|m| m.entries.iter())
-                        .find(|e| Some(&e.tensor) == d.tensor.as_ref() && !e.host_transform.is_empty())
+                        .find(|e| {
+                            Some(&e.tensor) == d.tensor.as_ref() && !e.host_transform.is_empty()
+                        })
                         .map(|e| e.param.clone())
                 })
                 .collect();
@@ -468,13 +487,19 @@ fn val_to_json(v: &polypous_polyp::expr::Val) -> serde_json::Value {
     use polypous_polyp::expr::Val;
     match v {
         Val::Int(x) => serde_json::Value::from(*x),
-        Val::Float(x) => serde_json::Number::from_f64(*x).map_or(serde_json::Value::Null, serde_json::Value::Number),
+        Val::Float(x) => serde_json::Number::from_f64(*x)
+            .map_or(serde_json::Value::Null, serde_json::Value::Number),
         Val::Bool(b) => serde_json::Value::Bool(*b),
         Val::Str(s) => serde_json::Value::String(s.to_string()),
-        Val::IntArr(a) => serde_json::Value::Array(a.iter().map(|&x| serde_json::Value::from(x)).collect()),
+        Val::IntArr(a) => {
+            serde_json::Value::Array(a.iter().map(|&x| serde_json::Value::from(x)).collect())
+        }
         Val::FloatArr(a) => serde_json::Value::Array(
             a.iter()
-                .map(|&x| serde_json::Number::from_f64(x).map_or(serde_json::Value::Null, serde_json::Value::Number))
+                .map(|&x| {
+                    serde_json::Number::from_f64(x)
+                        .map_or(serde_json::Value::Null, serde_json::Value::Number)
+                })
                 .collect(),
         ),
     }
@@ -487,7 +512,10 @@ fn source_error(e: OpenError) -> Error {
         OpenErrorKind::Unsupported => ErrorKind::UnsupportedModel,
         OpenErrorKind::Malformed => ErrorKind::InvalidInput,
     };
-    let mut error = Error::new(kind, format!("Could not validate the definition: {}.", e.message));
+    let mut error = Error::new(
+        kind,
+        format!("Could not validate the definition: {}.", e.message),
+    );
     if let Some(f) = &e.file {
         error = error.with_file(f);
     }
@@ -511,21 +539,35 @@ pub(crate) fn kind_of_class(class: Option<ErrorClass>) -> ErrorKind {
 /// error's class, its pointer in `context.pointer`, the file in `context.file` and every
 /// diagnostic in `context.details`.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn definition_error(prefix: &str, diagnostics: &[Diagnostic], file: Option<&Path>) -> Error {
+pub(crate) fn definition_error(
+    prefix: &str,
+    diagnostics: &[Diagnostic],
+    file: Option<&Path>,
+) -> Error {
     let first = diagnostics.iter().find(|d| d.severity == Severity::Error);
     let Some(first) = first else {
-        return Error::new(ErrorKind::InvalidInput, format!("{prefix}the definition is not valid."));
+        return Error::new(
+            ErrorKind::InvalidInput,
+            format!("{prefix}the definition is not valid."),
+        );
     };
-    let more = diagnostics.iter().filter(|d| d.severity == Severity::Error).count() - 1;
+    let more = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count()
+        - 1;
     let tail = match more {
         0 => String::new(),
         1 => " (and 1 more error)".to_string(),
         n => format!(" (and {n} more errors)"),
     };
     let details: Vec<String> = diagnostics.iter().map(ToString::to_string).collect();
-    let mut error = Error::new(kind_of_class(first.class), format!("{prefix}{}{tail}", first.message))
-        .with_details(details.join("\n"))
-        .with_pointer(first.pointer.clone());
+    let mut error = Error::new(
+        kind_of_class(first.class),
+        format!("{prefix}{}{tail}", first.message),
+    )
+    .with_details(details.join("\n"))
+    .with_pointer(first.pointer.clone());
     if let Some(f) = file {
         error = error.with_file(f);
     }
@@ -539,7 +581,8 @@ pub(crate) fn definition_error(prefix: &str, diagnostics: &[Diagnostic], file: O
 }
 
 fn run(bytes: &[u8], options: &PolypValidateOptions) -> Result<PolypValidationReport, Error> {
-    let report = polypous_polyp::validate::validate(bytes, &options.to_polyp(), None).map_err(source_error)?;
+    let report = polypous_polyp::validate::validate(bytes, &options.to_polyp(), None)
+        .map_err(source_error)?;
     Ok(PolypValidationReport::from_polyp(&report))
 }
 
@@ -607,7 +650,9 @@ mod tests {
         assert_eq!(o.kv_cache_dtype, ComputeDtype::Bf16);
         assert_eq!(o.index_dtype, IndexDtype::I32);
         assert_eq!(
-            PolypValidateOptions::from_json(r#"{"x": 1}"#).unwrap_err().kind,
+            PolypValidateOptions::from_json(r#"{"x": 1}"#)
+                .unwrap_err()
+                .kind,
             ErrorKind::InvalidInput
         );
         assert_eq!(
@@ -615,18 +660,32 @@ mod tests {
             ModelSource::hf_dir("d")
         );
         assert!(ModelSource::from_json(r#"{"path": "d", "format": "onnx"}"#).is_err());
-        assert_eq!(ModelSource::gguf("a").to_json(), r#"{"path":"a","format":"gguf"}"#);
+        assert_eq!(
+            ModelSource::gguf("a").to_json(),
+            r#"{"path":"a","format":"gguf"}"#
+        );
     }
 
     #[test]
     fn definition_errors_map_to_kinds() {
         let invalid = Polyp_parse_errors("{}");
-        let e = definition_error("Could not register the definition: ", &invalid, Some(Path::new("x.polyp")));
+        let e = definition_error(
+            "Could not register the definition: ",
+            &invalid,
+            Some(Path::new("x.polyp")),
+        );
         assert_eq!(e.kind, ErrorKind::InvalidInput);
         assert_eq!(e.context.pointer.as_deref(), Some(""));
         assert_eq!(e.context.file.as_deref(), Some("x.polyp"));
-        assert!(e.message.starts_with("Could not register the definition: missing `format`"));
-        let model = vec![Diagnostic::error(polypous_polyp::diag::Code::CheckFailed, "/checks/0", "too small")];
+        assert!(
+            e.message
+                .starts_with("Could not register the definition: missing `format`")
+        );
+        let model = vec![Diagnostic::error(
+            polypous_polyp::diag::Code::CheckFailed,
+            "/checks/0",
+            "too small",
+        )];
         let e = definition_error("Could not load the model: ", &model, None);
         assert_eq!(e.kind, ErrorKind::UnsupportedModel);
         assert_eq!(e.message, "Could not load the model: too small");
@@ -634,7 +693,9 @@ mod tests {
 
     #[allow(non_snake_case)]
     fn Polyp_parse_errors(text: &str) -> Vec<Diagnostic> {
-        polypous_polyp::polyp::Polyp::parse(text.as_bytes()).diagnostics.items
+        polypous_polyp::polyp::Polyp::parse(text.as_bytes())
+            .diagnostics
+            .items
     }
 
     #[test]

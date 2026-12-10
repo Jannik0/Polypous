@@ -87,7 +87,10 @@ fn a_valid_definition() {
     assert_eq!(out.status.code(), Some(0));
     let report: Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(report["valid"], true);
-    assert_eq!(report["definition"], json!({ "id": "test.llama", "version": "1.0.0" }));
+    assert_eq!(
+        report["definition"],
+        json!({ "id": "test.llama", "version": "1.0.0" })
+    );
     assert_eq!(report["model"], Value::Null);
 }
 
@@ -104,7 +107,10 @@ fn an_invalid_definition_lists_every_diagnostic() {
     assert_eq!(out.status.code(), Some(EXIT_INVALID), "{}", stderr(&out));
     let text = stdout(&out);
     assert!(text.contains("error invalid_version /version: "), "{text}");
-    assert!(text.contains("error type_mismatch /hyperparameters/head_dim/default: "), "{text}");
+    assert!(
+        text.contains("error type_mismatch /hyperparameters/head_dim/default: "),
+        "{text}"
+    );
     assert!(text.ends_with("invalid (2 errors, 0 warnings)\n"), "{text}");
     let out = polyp(&["validate", file.to_str().unwrap(), "--json"]);
     assert_eq!(out.status.code(), Some(EXIT_INVALID));
@@ -117,35 +123,74 @@ fn an_invalid_definition_lists_every_diagnostic() {
 #[test]
 fn with_weights() {
     let (file, model) = minimal("weights", 4);
-    let out = polyp(&["validate", file.to_str().unwrap(), "--weights", model.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(0), "{}{}", stdout(&out), stderr(&out));
+    let out = polyp(&[
+        "validate",
+        file.to_str().unwrap(),
+        "--weights",
+        model.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&out),
+        stderr(&out)
+    );
     let text = stdout(&out);
-    assert!(text.contains("definition: test.min 1.0.0 (model hf "), "{text}");
+    assert!(
+        text.contains("definition: test.min 1.0.0 (model hf "),
+        "{text}"
+    );
     assert!(text.contains("  hidden = 4\n"), "{text}");
     assert!(text.contains("graph g: 1 params, 1 nodes\n"), "{text}");
-    assert!(text.contains("weights: 1 tensors mapped, 0 unmapped, 64 bytes (f32 64)\n"), "{text}");
-    let out = polyp(&["validate", file.to_str().unwrap(), "--weights", model.to_str().unwrap(), "--json"]);
+    assert!(
+        text.contains("weights: 1 tensors mapped, 0 unmapped, 64 bytes (f32 64)\n"),
+        "{text}"
+    );
+    let out = polyp(&[
+        "validate",
+        file.to_str().unwrap(),
+        "--weights",
+        model.to_str().unwrap(),
+        "--json",
+    ]);
     let report: Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(report["model"]["matched"], true);
     assert_eq!(report["model"]["source"]["format"], "hf");
     assert_eq!(report["model"]["hyperparameters"], json!({ "hidden": 4 }));
-    assert_eq!(report["model"]["graphs"], json!([{ "name": "g", "params": 1, "nodes": 1 }]));
+    assert_eq!(
+        report["model"]["graphs"],
+        json!([{ "name": "g", "params": 1, "nodes": 1 }])
+    );
     assert_eq!(
         report["model"]["weights"],
         json!({ "tensors_mapped": 1, "tensors_unmapped": 0, "bytes_by_storage": { "f32": 64 }, "dequantized": [] })
     );
     // The model doesn't fit: the checks and the weight shape fail; exit code 3.
     let (file, model) = minimal("weights-odd", 3);
-    let out = polyp(&["validate", file.to_str().unwrap(), "--weights", model.to_str().unwrap()]);
+    let out = polyp(&[
+        "validate",
+        file.to_str().unwrap(),
+        "--weights",
+        model.to_str().unwrap(),
+    ]);
     assert_eq!(out.status.code(), Some(EXIT_INVALID), "{}", stdout(&out));
-    assert!(stdout(&out).contains("error check_failed /checks/0: hidden 3 is odd"), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("error check_failed /checks/0: hidden 3 is odd"),
+        "{}",
+        stdout(&out)
+    );
 }
 
 #[test]
 fn errors_and_usage() {
     let out = polyp(&["validate", "/nonexistent/x.polyp"]);
     assert_eq!(out.status.code(), Some(EXIT_ERROR));
-    assert!(stderr(&out).starts_with("error: Could not read the definition"), "{}", stderr(&out));
+    assert!(
+        stderr(&out).starts_with("error: Could not read the definition"),
+        "{}",
+        stderr(&out)
+    );
     let out = polyp(&["validate", "/nonexistent/x.polyp", "--json"]);
     assert_eq!(out.status.code(), Some(EXIT_ERROR));
     let e: Value = serde_json::from_str(stderr(&out).trim()).unwrap();
@@ -155,29 +200,57 @@ fn errors_and_usage() {
     let d = dir("unknown-format");
     let model = d.join("model.bin");
     std::fs::write(&model, b"not a model").unwrap();
-    let out = polyp(&["validate", llama_polyp().to_str().unwrap(), "--weights", model.to_str().unwrap(), "--json"]);
+    let out = polyp(&[
+        "validate",
+        llama_polyp().to_str().unwrap(),
+        "--weights",
+        model.to_str().unwrap(),
+        "--json",
+    ]);
     assert_eq!(out.status.code(), Some(EXIT_ERROR));
     let e: Value = serde_json::from_str(stderr(&out).trim()).unwrap();
     assert_eq!(e["kind"], "unsupported_model");
-    for args in [&["validate"][..], &["validate", "a", "b"], &["validate", "a", "--compute-dtype", "f8"]] {
+    for args in [
+        &["validate"][..],
+        &["validate", "a", "b"],
+        &["validate", "a", "--compute-dtype", "f8"],
+    ] {
         assert_eq!(polyp(args).status.code(), Some(EXIT_USAGE), "{args:?}");
     }
 }
 
 #[test]
 fn tiny_models_when_fetched() {
-    let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/cache/llm-tiny/llama_gqa");
+    let cache =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/cache/llm-tiny/llama_gqa");
     let gguf = cache.join("llama_gqa-q4_k_m.gguf");
     if !gguf.exists() || !cache.join("model.safetensors").exists() {
-        eprintln!("SKIPPED: fixtures/cache/llm-tiny not fetched (python tools/reference/fetch_fixtures.py 'llm-tiny-*')");
+        eprintln!(
+            "SKIPPED: fixtures/cache/llm-tiny not fetched (python tools/reference/fetch_fixtures.py 'llm-tiny-*')"
+        );
         return;
     }
-    let out = polyp(&["validate", llama_polyp().to_str().unwrap(), "--weights", gguf.to_str().unwrap(), "--json"]);
+    let out = polyp(&[
+        "validate",
+        llama_polyp().to_str().unwrap(),
+        "--weights",
+        gguf.to_str().unwrap(),
+        "--json",
+    ]);
     assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
     let report: Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(report["model"]["graphs"][0]["params"], 32);
     assert_eq!(report["model"]["weights"]["tensors_mapped"], 30);
-    let out = polyp(&["validate", llama_polyp().to_str().unwrap(), "--weights", cache.to_str().unwrap()]);
+    let out = polyp(&[
+        "validate",
+        llama_polyp().to_str().unwrap(),
+        "--weights",
+        cache.to_str().unwrap(),
+    ]);
     assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
-    assert!(stdout(&out).contains("rope_type = llama3"), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("rope_type = llama3"),
+        "{}",
+        stdout(&out)
+    );
 }

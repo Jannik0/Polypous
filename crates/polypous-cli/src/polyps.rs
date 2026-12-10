@@ -47,7 +47,11 @@ pub(crate) fn parse(args: &[String]) -> Result<PolypValidateArgs, String> {
                 return Err(format!("unknown argument for `validate`: {other}"));
             }
             other if file.is_none() => file = Some(PathBuf::from(other)),
-            other => return Err(format!("`validate` takes one .polyp file, got also {other}")),
+            other => {
+                return Err(format!(
+                    "`validate` takes one .polyp file, got also {other}"
+                ));
+            }
         }
     }
     Ok(PolypValidateArgs {
@@ -104,7 +108,11 @@ pub(crate) fn render(report: &PolypValidationReport) -> String {
                 "definition: {} {} ({}model {} {})\n",
                 def.id,
                 def.version,
-                if m.matched { "" } else { "not matched by its `match`, " },
+                if m.matched {
+                    ""
+                } else {
+                    "not matched by its `match`, "
+                },
                 m.source.format,
                 m.source.path
             ));
@@ -114,7 +122,10 @@ pub(crate) fn render(report: &PolypValidationReport) -> String {
             out.push_str(&format!("  {k} = {}\n", json_value(v)));
         }
         for g in &m.graphs {
-            out.push_str(&format!("graph {}: {} params, {} nodes\n", g.name, g.params, g.nodes));
+            out.push_str(&format!(
+                "graph {}: {} params, {} nodes\n",
+                g.name, g.params, g.nodes
+            ));
         }
         let w = &m.weights;
         let total: u64 = w.bytes_by_storage.values().sum();
@@ -130,7 +141,10 @@ pub(crate) fn render(report: &PolypValidationReport) -> String {
             by.join(", ")
         ));
         if !w.dequantized.is_empty() {
-            out.push_str(&format!("dequantized when loading: {}\n", w.dequantized.join(", ")));
+            out.push_str(&format!(
+                "dequantized when loading: {}\n",
+                w.dequantized.join(", ")
+            ));
         }
     }
     out
