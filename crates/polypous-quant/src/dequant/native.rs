@@ -23,7 +23,7 @@ pub(crate) fn q8_0(b: &[u8; 34], y: &mut [f32; 32]) {
 
 /// ggml's `get_scale_min_k4`: the 6-bit scale and min of sub-block `j` (0–7) of `Q4_K`/`Q5_K`.
 #[inline]
-fn scale_min(j: usize, s: &[u8; 12]) -> (i32, i32) {
+pub(crate) fn scale_min(j: usize, s: &[u8; 12]) -> (i32, i32) {
     if j < 4 {
         (i32::from(s[j] & 63), i32::from(s[j + 4] & 63))
     } else {

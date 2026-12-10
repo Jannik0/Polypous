@@ -54,11 +54,11 @@ pub(crate) fn dequantize_with(variant: Variant, w: &QTensor) -> Result<DynTensor
     for_each_segment(w, |seg| {
         let start = seg.first_row * layout.row_len;
         let len = seg.rows * layout.row_len;
-        let ok = out
+        let out = out
             .get_mut(start..start + len)
-            .is_some_and(|out| cpu::dequantize_rows(variant, w.format(), seg.bytes, out));
-        ok.then_some(())
-            .ok_or_else(|| internal("dequantize: segment lengths disagree"))
+            .ok_or_else(|| internal("dequantize: segment lengths disagree"))?;
+        cpu::dequantize_rows(variant, w.format(), seg.bytes, layout.row_len, out)
+            .map_err(|err| cpu_error("dequantize", err))
     })?;
     to_tensor(&out, w.shape(), DType::F32, device)
 }
@@ -175,24 +175,27 @@ pub(crate) fn linear(
     let xs = read_floats(x, op, "x")?;
     let bias = bias.map(|bias| read_floats(bias, op, "bias")).transpose()?;
     let shape = MatShape { n, k, out_cols };
-    let mut out = zeroed(out_count, "the output")?;
-    let mut panel = match kind {
-        Linear::MatVec => Vec::new(),
-        Linear::MatMul => {
-            let len = cpu::panel_rows(k, layout.rows) * k;
-            zeroed(len, "the dequantized row panel")?
-        }
-    };
+    // The CPU kernels write the output transposed (`out_cols × n`, crate::cpu); for one row of
+    // `x` that is the output itself.
+    let mut out_t = zeroed(out_count, "the output")?;
     for_each_segment(w, |seg| {
-        let ok = match kind {
-            Linear::MatVec => cpu::matvec(variant, w.format(), seg, shape, &xs, &mut out),
-            Linear::MatMul => {
-                cpu::matmul(variant, w.format(), seg, shape, &xs, &mut out, &mut panel)
-            }
-        };
-        ok.then_some(())
-            .ok_or_else(|| internal("linear: segment lengths disagree"))
+        match kind {
+            Linear::MatVec => cpu::matvec(variant, w.format(), seg, shape, &xs, &mut out_t),
+            Linear::MatMul => cpu::matmul(variant, w.format(), seg, shape, &xs, &mut out_t),
+        }
+        .map_err(|err| cpu_error(op, err))
     })?;
+    let mut out = if n == 1 {
+        out_t
+    } else {
+        let mut out = zeroed(out_count, "the output")?;
+        for (r, column) in out_t.chunks_exact(n).enumerate() {
+            for (i, &v) in column.iter().enumerate() {
+                out[i * out_cols + r] = v;
+            }
+        }
+        out
+    };
     if let Some(bias) = &bias {
         for row in out.chunks_exact_mut(out_cols) {
             for (y, &b) in row.iter_mut().zip(bias) {
@@ -260,20 +263,8 @@ pub(crate) fn qget_rows_with(
 
     let mut out = zeroed(out_count, "the output")?;
     for_each_segment(w, |seg| {
-        for (i, &row) in rows.iter().enumerate() {
-            let Some(r) = row.checked_sub(seg.first_row).filter(|&r| r < seg.rows) else {
-                continue;
-            };
-            let bytes = seg.bytes.get(r * seg.row_bytes..(r + 1) * seg.row_bytes);
-            let dest = out.get_mut(i * layout.row_len..(i + 1) * layout.row_len);
-            let ok = bytes.zip(dest).is_some_and(|(bytes, dest)| {
-                cpu::dequantize_rows(variant, w.format(), bytes, dest)
-            });
-            if !ok {
-                return Err(internal("qget_rows: row lengths disagree"));
-            }
-        }
-        Ok(())
+        cpu::get_rows(variant, w.format(), seg, &rows, layout.row_len, &mut out)
+            .map_err(|err| cpu_error(OP, err))
     })?;
     to_tensor(&out, &out_shape, dtype, device)
 }
@@ -593,6 +584,21 @@ fn to_tensor(values: &[f32], shape: &[usize], dtype: DType, device: DeviceId) ->
         .map_err(|err| Error::backend("building the output", err))?;
     DynTensor::from_data(&data, device)
         .map_err(|err| Error::backend(format!("uploading the output to {device}"), err))
+}
+
+/// A CPU kernel's error as the op's error.
+fn cpu_error(op: &str, err: cpu::CpuError) -> Error {
+    match err {
+        cpu::CpuError::Lengths => internal(&format!("{op}: kernel lengths disagree")),
+        cpu::CpuError::Allocation(bytes) => Error::allocation("a dequantized row panel", bytes),
+        cpu::CpuError::Unavailable(variant) => Error::new(
+            QuantErrorKind::Backend,
+            format!(
+                "{op}: the CPU kernel variant {} is not supported by this CPU",
+                variant.name()
+            ),
+        ),
+    }
 }
 
 /// An invariant that the checks above guarantee did not hold: a bug, reported as an error rather
