@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use polypous_formats::safetensors::{Dtype, WriteTensor, write_file};
 use polypous_polyp::diag::{Code, Diagnostics};
@@ -171,14 +170,9 @@ pub fn assert_valid(d: &Diagnostics) {
     assert!(!d.has_errors(), "expected no errors, got:\n{d}");
 }
 
-/// A new, empty directory for one call. The name gets the process id and a per-process counter,
-/// so tests that run at the same time (the short and the long fuzz run with `--include-ignored`)
-/// never share or delete each other's directory.
+/// A fresh directory under the test target directory.
 pub fn temp_dir(name: &str) -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("polyp-{name}-{}-{n}", std::process::id()));
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("polyp-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create a temp dir");
     dir
