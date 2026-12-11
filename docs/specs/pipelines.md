@@ -326,7 +326,8 @@ generation then stops only by `max_tokens`, a stop string or a full context.
 #### 2.3.5 Detokenization
 
 The output text is built from **pieces**, the bytes of each generated id:
-- control-like tokens (§2.3.1, §2.3.2): no bytes;
+- control-like tokens (§2.3.1, §2.3.2): no bytes; for `gguf` also unused tokens (type 5) and tokens
+  of an undefined type, as llama.cpp's `token_to_piece` gives nothing for them;
 - byte-level tokenizers (`gpt2`; `hf_json` with the `ByteLevel` decoder): each character of the
   token text maps to one byte through GPT-2's byte-to-character table, inverted; a character outside
   the table contributes its own UTF-8 bytes. User-defined (`gguf`) and non-special added tokens
@@ -334,12 +335,31 @@ The output text is built from **pieces**, the bytes of each generated id:
 - SentencePiece-style tokenizers (`llama`; `hf_json` with the `ByteFallback` decoder): a byte token
   `<0xXX>` gives the byte `XX`; any other token its text with `▁` replaced by a space.
 
-The **reply bytes** are the pieces of the generated ids, in order, without one leading space if the
-tokenizer strips it (`llama` with `add_space_prefix`; `hf_json` whose decoder ends with `Strip(" ",
-n, 0)`: `n` leading spaces). The **reply text** is the reply bytes decoded as UTF-8, each maximal
-invalid sequence replaced by U+FFFD (Rust's `String::from_utf8_lossy`), except that an incomplete
-sequence at the end is held back while generation continues (§2.6.5). This equals the references'
-decoding (transformers' `decode(skip_special_tokens=True)` of the reply) for valid UTF-8 output.
+The **reply bytes** are the pieces of the generated ids, in order, with leading spaces stripped
+from **single pieces** as the tokenizer does:
+- `gguf`: at most one leading space of a piece is stripped (llama.cpp's `lstrip = 1`), for the
+  **first generated id's piece** if `add_space_prefix` is set, and, if the prepend scheme is
+  `first`, for every piece up to and including the first id that isn't control-like (the
+  control-like ones before it have empty pieces, so this strips the first non-empty piece). A first
+  id whose piece is empty with `add_space_prefix` and another scheme strips nothing later. This is
+  llama.cpp's `llama_detokenize` at the D4 commit, whose rule it is, applied token by token.
+- `hf_json` whose decoder ends with `Strip(" ", n, 0)`: `n` leading spaces of the reply.
+
+**No space clean-up** is applied: llama.cpp's `llama_detokenize` with `clean_spaces` (set for
+byte-level BPE models such as Llama 3) also removes the space before `?`, `!`, `.`, `,` and some
+apostrophes, but that pass rewrites text already produced and can't stream; llama.cpp's own
+streaming doesn't apply it either. The **reply text** is the reply bytes decoded as UTF-8, each
+maximal invalid sequence replaced by U+FFFD (Rust's `String::from_utf8_lossy`), except that an
+incomplete sequence at the end is held back while generation continues (§2.6.5).
+
+**References:** `gguf`: llama.cpp's per-token pieces at the D4 commit, `llama_token_to_piece(id,
+buf, len, lstrip, special = false)` concatenated, with `lstrip` as above (owner decision for M3,
+#148). Its pieces follow the GGUF token types of §2.3.1 (forced control included), which can
+differ from the HF tokenizer's types for the same model (Phi-3's `<|user|>` and `<|assistant|>` are
+user-defined in GGUF and special in HF; `</s>` is control in Phi-3's GGUF and an EOG name for
+Qwen2.5 and Gemma 2), so a GGUF reply text is not compared with transformers. `hf_json`:
+transformers' `decode(skip_special_tokens=True)` of the reply, equal for valid UTF-8 output (it
+applies no clean-up to M3's families either: the Llama 3 HF fixture keeps " .").
 
 ### 2.4 Chat template
 
@@ -592,7 +612,8 @@ versions pinned in `tools/reference`:
   runs, control characters, special tokens next to text and whitespace), for the vocabularies of
   the M3 models' GGUF files. `hf_json`: ids identical to Python `tokenizers` on the same corpus for
   the M3 models' `tokenizer.json`. Detokenization: the reply text of every corpus case equals
-  transformers' `decode(skip_special_tokens=True)`.
+  llama.cpp's per-token pieces (§2.3.5, `llama_token_to_piece` with the first-piece `lstrip`, no
+  clean-up) for `gguf`, and transformers' `decode(skip_special_tokens=True)` for `hf_json`.
 - **Chat templates:** rendered text identical to transformers' `apply_chat_template(tokenize=False)`
   for each M3 family's template (from GGUF and from `tokenizer_config.json`) on single-user,
   system-and-user and multi-turn conversations, with and without the generation prompt, and the
