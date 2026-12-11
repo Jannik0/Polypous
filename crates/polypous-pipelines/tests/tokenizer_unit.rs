@@ -598,6 +598,18 @@ fn hf_json_unsupported_cases() {
     assert!(
         unsupported(Tokenizer::from_hf_dir(&hf_dir("hf-none", &[]))).contains("no tokenizer.json")
     );
+    // An unknown token outside the vocabulary; a post-processor that adds an id ≥ n_vocab.
+    assert!(
+        unsupported(with("hf-unk", &|j| j["model"]["unk_token"] =
+            serde_json::json!("<nope>")))
+        .contains("unknown token")
+    );
+    assert!(
+        unsupported(with("hf-post", &|j| {
+            j["post_processor"]["special_tokens"]["<s>"]["ids"] = serde_json::json!([5000]);
+        }))
+        .contains("adds the id 5000")
+    );
     // An added token whose id isn't where `tokenizers` puts it (after the vocabulary, or the
     // vocabulary's id for a text it has).
     assert!(

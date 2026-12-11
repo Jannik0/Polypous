@@ -48,6 +48,7 @@ struct Variants {
 
 pub(crate) struct HfTokenizer {
     tok: TkTokenizer,
+    n_vocab: u32,
     /// Ids of the added tokens with `special: true`.
     special: HashSet<u32>,
     /// The pre-tokenizer has a `Metaspace` with `prepend_scheme: "first"`.
@@ -280,8 +281,16 @@ pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
     let mut tok = TkTokenizer::from_bytes(&bytes)
         .map_err(|e| unsupported(format!("tokenizer.json can't be loaded: {e}")))?;
     drop(bytes);
-    if !matches!(tok.get_model(), ModelWrapper::BPE(_)) {
+    let ModelWrapper::BPE(bpe) = tok.get_model() else {
         return Err(unsupported("the model of tokenizer.json is not BPE"));
+    };
+    // An unknown token that isn't in the vocabulary would only fail later, when encoding.
+    if let Some(unk) = bpe.get_unk_token()
+        && bpe.token_to_id(unk).is_none()
+    {
+        return Err(unsupported(format!(
+            "the unknown token {unk:?} of tokenizer.json is not in its vocabulary"
+        )));
     }
     // A prompt must never be cut or padded (decision of #148, see the PR).
     tok.with_truncation(None)
@@ -338,6 +347,11 @@ pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
         .map_err(|e| unsupported(format!("tokenizer.json: encoding failed: {e}")))?
         .get_ids()
         .to_vec();
+    if let Some(&bad) = added_ids.iter().find(|&&id| id as usize >= n_vocab) {
+        return Err(unsupported(format!(
+            "the post-processor of tokenizer.json adds the id {bad}, not below n_vocab {n_vocab}"
+        )));
+    }
     let add_bos = bos
         .as_ref()
         .is_some_and(|b| added_ids.first() == Some(&b.id));
@@ -414,6 +428,7 @@ pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
     };
     let engine = HfTokenizer {
         tok,
+        n_vocab: n_vocab as u32,
         special,
         metaspace_first,
         variants: Variants {
@@ -432,7 +447,18 @@ fn internal(e: impl std::fmt::Display) -> TokenizerError {
 impl HfTokenizer {
     pub(crate) fn encode(&self, text: &str, add_special: bool) -> Result<Vec<u32>, TokenizerError> {
         let enc = self.tok.encode_fast(text, add_special).map_err(internal)?;
-        Ok(enc.get_ids().to_vec())
+        self.checked(enc.get_ids())
+    }
+
+    /// The ids, if every one is below `n_vocab` (the graph's logits cover only those).
+    fn checked(&self, ids: &[u32]) -> Result<Vec<u32>, TokenizerError> {
+        match ids.iter().find(|&&id| id >= self.n_vocab) {
+            Some(bad) => Err(TokenizerError::Internal(format!(
+                "the tokenizer gave the id {bad}, not below n_vocab {}",
+                self.n_vocab
+            ))),
+            None => Ok(ids.to_vec()),
+        }
     }
 
     /// The special added tokens `tokenizers` matches in `text` (their byte ranges include the
@@ -534,6 +560,6 @@ impl HfTokenizer {
             .tok
             .post_process(merged, None, add_special)
             .map_err(internal)?;
-        Ok(enc.get_ids().to_vec())
+        self.checked(enc.get_ids())
     }
 }
