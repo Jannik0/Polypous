@@ -25,6 +25,15 @@ const LLAMA3_REGEX: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L
 /// Qwen2's: Llama 3's with `\p{N}` for `\p{N}{1,3}`.
 const QWEN2_REGEX: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
+/// The most bytes the merge derivation of a `llama` vocabulary may hash (the sum of the squared
+/// byte lengths of its normal tokens): 2^28, about 15 times Gemma 2's 17.6 million. Not in the
+/// spec (decision of #148): it bounds the time a hostile vocabulary can take.
+pub const MAX_MERGE_DERIVATION_WORK: u64 = 1 << 28;
+/// The most bytes of merge text a `llama` vocabulary may derive (the sum of the merged tokens'
+/// lengths): 64 MiB, about 15 times Gemma 2's 4.6 MB. Not in the spec (decision of #148): it bounds
+/// the memory a hostile vocabulary can take.
+pub const MAX_DERIVED_MERGE_BYTES: u64 = 64 << 20;
+
 /// The token texts of the EOG set (§2.3.4).
 const EOG_NAMES: [&str; 9] = [
     "<|eot_id|>",
@@ -523,17 +532,32 @@ fn derive_merges(
             .get(s)
             .is_some_and(|&id| types.get(id as usize) == Some(&TokenType::Normal))
     };
+    // Bound the work before doing it: every split looks up both parts, so a token of `L` bytes
+    // costs about `L²` bytes of hashing.
+    let work: u64 = texts
+        .iter()
+        .zip(types)
+        .filter(|(_, t)| **t == TokenType::Normal)
+        .map(|(s, _)| (s.len() as u64).pow(2))
+        .sum();
+    if work > MAX_MERGE_DERIVATION_WORK {
+        return Err(unsupported(format!(
+            "deriving the merges would hash {work} bytes (the sum of the squared lengths of the normal tokens); at most {MAX_MERGE_DERIVATION_WORK} are allowed"
+        )));
+    }
     // (score of t, id of t, chars of a, byte split) for every candidate.
     let mut found: Vec<(f32, u32, u32, u32)> = Vec::new();
+    let mut bytes: u64 = 0;
     for (id, t) in texts.iter().enumerate() {
         if types.get(id) != Some(&TokenType::Normal) {
             continue;
         }
         for (n, (split, _)) in t.char_indices().skip(1).enumerate() {
             if normal(&t[..split]) && normal(&t[split..]) {
-                if found.len() >= MAX_MERGES {
+                bytes += t.len() as u64;
+                if found.len() >= MAX_MERGES || bytes > MAX_DERIVED_MERGE_BYTES {
                     return Err(unsupported(format!(
-                        "the vocabulary gives more than {MAX_MERGES} merges"
+                        "the vocabulary gives more than {MAX_MERGES} merges or more than {MAX_DERIVED_MERGE_BYTES} bytes of merge text"
                     )));
                 }
                 let s = score.get(id).copied().unwrap_or(0.0);
@@ -551,6 +575,7 @@ fn derive_merges(
             merges.push((a.to_string(), b.to_string()));
         }
     }
+    tracing::debug!("derived {} merges from the scores", merges.len());
     Ok(merges)
 }
 

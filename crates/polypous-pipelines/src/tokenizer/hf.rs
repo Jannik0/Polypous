@@ -299,6 +299,15 @@ pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
     if n_vocab == 0 {
         return Err(unsupported("tokenizer.json has no tokens"));
     }
+    // `tokenizers` assigns added tokens the ids after the model vocabulary, whatever the file
+    // says (it only warns); `@tokenizer.vocab_size` (polyp-format.md §5.6) and the graph's logits
+    // check use the file's ids, so they must agree.
+    let file_n_vocab = max_id.map_or(0, |m| m as usize + 1);
+    if n_vocab != file_n_vocab {
+        return Err(unsupported(format!(
+            "tokenizer.json's largest id gives {file_n_vocab} token ids, but the tokenizer has {n_vocab} (an added token's id is not where `tokenizers` puts it)"
+        )));
+    }
     if n_vocab > MAX_VOCAB {
         return Err(unsupported(format!(
             "tokenizer.json has {n_vocab} token ids; at most {MAX_VOCAB} are allowed"

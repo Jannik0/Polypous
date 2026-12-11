@@ -1,0 +1,672 @@
+//! Behavior of the tokenizers on small synthetic vocabularies (`docs/specs/pipelines.md` §2.3):
+//! the prepend logic, byte fallback and unknown tokens, the Phi-3 rule, special-token splitting
+//! with parsing on and off, the EOG set, pieces, the leading-space strip and the incremental
+//! detokenizer, and the `unsupported_tokenizer` cases.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
+
+mod common;
+
+use common::{V, bpe, hf_default, hf_dir, hf_json, s, spm, spm_id, strs};
+use polypous_pipelines::tokenizer::{Fragment, Tokenizer, TokenizerError, TokenizerKind};
+
+fn unsupported(r: Result<Tokenizer, TokenizerError>) -> String {
+    match r {
+        Err(TokenizerError::Unsupported(m)) => m,
+        Err(e) => panic!("expected Unsupported, got {e:?}"),
+        Ok(t) => panic!("expected Unsupported, got {t:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// gguf `llama`
+
+#[test]
+fn llama_prepend_and_merges() {
+    let t = spm().build().unwrap();
+    assert_eq!(t.kind(), TokenizerKind::Gguf);
+    let (sp, ab, sp_ab, user) = (spm_id("▁"), spm_id("ab"), spm_id("▁ab"), spm_id("<|user|>"));
+    assert_eq!(t.encode("ab", false).unwrap(), [sp_ab]);
+    assert_eq!(t.encode("ab", true).unwrap(), [1, sp_ab]);
+    assert_eq!(t.encode("", true).unwrap(), [1]);
+    assert!(t.encode("", false).unwrap().is_empty());
+    // A leading space is kept as its own `▁` (prepend scheme not `first`).
+    assert_eq!(t.encode(" ab", false).unwrap(), [sp, sp_ab]);
+    // After a special token, the raw fragment is prepended again.
+    assert_eq!(t.encode("<|user|>ab", false).unwrap(), [user, sp_ab]);
+    assert_eq!(
+        t.encode("ab<|user|>ab", false).unwrap(),
+        [sp_ab, user, sp_ab]
+    );
+
+    let first = spm()
+        .set("tokenizer.ggml.metaspace.prepend_scheme", s("first"))
+        .build()
+        .unwrap();
+    assert_eq!(first.encode(" ab", false).unwrap(), [sp_ab]);
+    assert_eq!(first.encode("<|user|>ab", false).unwrap(), [user, ab]);
+    let always = spm()
+        .set("tokenizer.ggml.metaspace.prepend_scheme", s("always"))
+        .build()
+        .unwrap();
+    assert_eq!(always.encode(" ab", false).unwrap(), [sp, sp_ab]);
+
+    let no_prefix = spm()
+        .set("tokenizer.ggml.add_space_prefix", V::Bool(false))
+        .build()
+        .unwrap();
+    assert_eq!(no_prefix.encode("ab", false).unwrap(), [ab]);
+    assert_eq!(no_prefix.encode("<|user|>ab", false).unwrap(), [user, ab]);
+    assert_eq!(no_prefix.strip_leading_spaces(), 0);
+    assert_eq!(t.strip_leading_spaces(), 1);
+}
+
+#[test]
+fn llama_byte_fallback_and_unknown() {
+    let t = spm().build().unwrap();
+    let sp = spm_id("▁");
+    assert_eq!(t.encode("\n", false).unwrap(), [sp, spm_id("<0x0A>")]);
+    assert_eq!(
+        t.encode("€", false).unwrap(),
+        [sp, spm_id("<0xE2>"), spm_id("<0x82>"), spm_id("<0xAC>")]
+    );
+    // No token and no byte tokens: the unknown token, consecutive ones fused.
+    assert_eq!(t.encode("xyz", false).unwrap(), [sp, 0]);
+    assert_eq!(t.encode("xaz", false).unwrap(), [sp, 0, spm_id("a"), 0]);
+    // The unknown id defaults to 0; an out-of-range one is ignored with a warning.
+    let t = spm()
+        .set("tokenizer.ggml.unknown_token_id", V::U32(99))
+        .build()
+        .unwrap();
+    assert_eq!(t.encode("x", false).unwrap(), [sp, 0]);
+    assert!(t.warnings().iter().any(|w| w.contains("unknown_token_id")));
+}
+
+#[test]
+fn special_tokens_parsing_on_and_off() {
+    let t = spm().build().unwrap();
+    let (user, tag, sp) = (spm_id("<|user|>"), spm_id("<tag>"), spm_id("▁"));
+    assert_eq!(
+        t.split_special("x<tag>y<|user|>").unwrap(),
+        [
+            Fragment::text("x"),
+            Fragment::Special(tag),
+            Fragment::text("y"),
+            Fragment::Special(user)
+        ]
+    );
+    // Parsing off: control tokens are text (here: unknown characters); user-defined tokens are
+    // still matched, as llama.cpp's parse_special = false.
+    assert_eq!(
+        t.encode_fragments(&[Fragment::plain("<tag><|user|>")], false)
+            .unwrap(),
+        [tag, sp, 0]
+    );
+    assert_eq!(
+        t.encode_fragments(&[Fragment::text("<tag><|user|>")], false)
+            .unwrap(),
+        [tag, user]
+    );
+    // Fragments carry the prepend state: a special fragment re-enables it.
+    assert_eq!(
+        t.encode_fragments(
+            &[
+                Fragment::Special(user),
+                Fragment::plain("ab"),
+                Fragment::text("ab")
+            ],
+            true
+        )
+        .unwrap(),
+        [1, user, spm_id("▁ab"), spm_id("ab")]
+    );
+    // An id ≥ n_vocab is an error, not a panic.
+    assert!(matches!(
+        t.encode_fragments(&[Fragment::Special(1000)], false),
+        Err(TokenizerError::Internal(_))
+    ));
+}
+
+#[test]
+fn longest_special_first_and_ties_by_id() {
+    // `<a>` and `<a>b` overlap: the longer one wins where it matches.
+    let m = spm();
+    let Some((_, V::Strs(mut toks))) =
+        m.0.iter()
+            .find(|(k, _)| k == "tokenizer.ggml.tokens")
+            .cloned()
+    else {
+        unreachable!()
+    };
+    toks.extend([
+        "<a>".to_string(),
+        "<a>b".to_string(),
+        "xy".to_string(),
+        "yz".to_string(),
+    ]);
+    let n = toks.len();
+    let mut types: Vec<i32> = (0..n).map(|_| 1).collect();
+    types[0] = 2;
+    for i in [1, 2, 15] {
+        types[i] = 3;
+    }
+    for i in [16, 17, n - 4, n - 3, n - 2, n - 1] {
+        types[i] = 4;
+    }
+    types[3..7].fill(6);
+    let t = m
+        .set("tokenizer.ggml.tokens", V::Strs(toks))
+        .set("tokenizer.ggml.token_type", V::I32s(types))
+        .set("tokenizer.ggml.scores", V::F32s(vec![0.0; n]))
+        .build()
+        .unwrap();
+    let (a, ab, xy, yz) = (n as u32 - 4, n as u32 - 3, n as u32 - 2, n as u32 - 1);
+    let ids = |frags: Vec<Fragment<'_>>| -> Vec<u32> {
+        frags
+            .into_iter()
+            .filter_map(|f| match f {
+                Fragment::Special(id) => Some(id),
+                Fragment::Text { .. } => None,
+            })
+            .collect()
+    };
+    assert_eq!(ids(t.split_special("<a>b<a>").unwrap()), [ab, a]);
+    // Equal lengths: the smaller id splits first, so `xy` takes "xyz" before `yz` can.
+    assert_eq!(ids(t.split_special("xyz").unwrap()), [xy]);
+    assert_eq!(ids(t.split_special("yzxy").unwrap()), [yz, xy]);
+}
+
+#[test]
+fn phi3_rule_strips_whitespace_after_special_tokens() {
+    let user = spm_id("<|user|>");
+    let phi = spm()
+        .set("general.name", s("Phi-3-mini-4k-instruct"))
+        .build()
+        .unwrap();
+    assert_eq!(
+        phi.encode("<|user|> \t\n\r ab", false).unwrap(),
+        [user, spm_id("▁ab")]
+    );
+    // <s> is exempt.
+    assert_eq!(
+        phi.encode("<s> ab", false).unwrap(),
+        [1, spm_id("▁"), spm_id("▁ab")]
+    );
+    // Only ASCII whitespace; a no-break space stays (and is an unknown character here).
+    assert_eq!(
+        phi.encode("<|user|>\u{a0}", false).unwrap(),
+        [user, spm_id("▁"), 0]
+    );
+    let other = spm().set("general.name", s("PHI3")).build().unwrap();
+    assert_eq!(
+        other.encode("<|user|> ab", false).unwrap(),
+        [user, spm_id("▁ab")]
+    );
+    let not_phi = spm().build().unwrap();
+    assert_eq!(
+        not_phi.encode("<|user|> ab", false).unwrap(),
+        [user, spm_id("▁"), spm_id("▁ab")]
+    );
+}
+
+#[test]
+fn llama_eog_pieces_and_decoding() {
+    let t = spm().build().unwrap();
+    // eos (2), and by name `</s>` (2) and `<|end|>` (user-defined, so it becomes control-like).
+    let end = spm_id("<|end|>");
+    assert_eq!(t.eog(), [2, end]);
+    assert!(t.is_eog(end) && t.is_control(end) && !t.is_control(spm_id("<tag>")));
+    assert_eq!(t.piece(end), Some(&b""[..]));
+    assert_eq!(t.piece(spm_id("<tag>")), Some(&b"<tag>"[..]));
+    assert_eq!(t.piece(spm_id("▁ab")), Some(&b" ab"[..]));
+    assert_eq!(t.piece(spm_id("<0x0A>")), Some(&b"\n"[..]));
+    assert_eq!(t.piece(1000), None);
+    assert_eq!(t.bos().unwrap().text, "<s>");
+    assert_eq!(t.eos().unwrap().id, 2);
+    assert!(t.adds_bos() && !t.adds_eos());
+    // One leading space is stripped, also after control tokens with empty pieces.
+    assert_eq!(t.decode(&t.encode("ab ab", true).unwrap()), "ab ab");
+    assert_eq!(t.decode(&[1, spm_id("▁"), spm_id("▁ab")]), " ab");
+    assert_eq!(t.decode(&[spm_id("ab")]), "ab");
+    // EOS added when asked.
+    let t = spm()
+        .set("tokenizer.ggml.add_eos_token", V::Bool(true))
+        .set("tokenizer.ggml.add_bos_token", V::Bool(false))
+        .build()
+        .unwrap();
+    assert_eq!(t.encode("ab", true).unwrap(), [spm_id("▁ab"), 2]);
+}
+
+#[test]
+fn detokenizer_holds_back_incomplete_utf8() {
+    let t = spm().build().unwrap();
+    let (e2, x82, xac, sp) = (
+        spm_id("<0xE2>"),
+        spm_id("<0x82>"),
+        spm_id("<0xAC>"),
+        spm_id("▁"),
+    );
+    let mut d = t.detokenizer();
+    assert_eq!(d.push(spm_id("a")), "a");
+    assert_eq!(d.push(e2), "");
+    assert!(d.has_pending());
+    assert_eq!(d.push(x82), "");
+    assert_eq!(d.push(xac), "€");
+    assert!(!d.has_pending());
+    // An invalid sequence is replaced at once; an incomplete one at the end by finish().
+    assert_eq!(d.push(x82), "\u{FFFD}");
+    assert_eq!(d.push(e2), "");
+    assert_eq!(d.push(sp), "\u{FFFD} ");
+    assert_eq!(d.push(e2), "");
+    assert_eq!(d.push(x82), "");
+    assert_eq!(d.finish(), "\u{FFFD}");
+    assert_eq!(d.finish(), "");
+    assert_eq!(d.bytes(), b"a\xE2\x82\xAC\x82\xE2 \xE2\x82");
+    // The whole-reply decoding agrees.
+    let ids = [spm_id("a"), e2, x82, xac, x82, e2, sp, e2, x82];
+    assert_eq!(t.decode(&ids), "a€\u{FFFD}\u{FFFD} \u{FFFD}");
+    // The leading-space strip happens once, at the start of the reply, even across control
+    // tokens; an id ≥ n_vocab adds nothing.
+    let mut d = t.detokenizer();
+    assert_eq!(d.push(1), "");
+    assert_eq!(d.push(5000), "");
+    assert_eq!(d.push(spm_id("▁ab")), "ab");
+    assert_eq!(d.push(spm_id("▁ab")), " ab");
+}
+
+// ---------------------------------------------------------------------------------------------
+// gguf `gpt2`
+
+#[test]
+fn gpt2_pre_tokenizer_merges_and_specials() {
+    let t = bpe().build().unwrap();
+    assert_eq!(t.n_vocab(), 263);
+    assert_eq!(t.encode(" ab", false).unwrap(), [258]);
+    assert_eq!(t.encode("ab", true).unwrap(), [259, 257]);
+    assert_eq!(t.encode("ab ab", false).unwrap(), [257, 258]);
+    assert_eq!(t.encode("a<|eot_id|> a", false).unwrap(), [97, 261, 256]);
+    assert_eq!(t.encode("<tag>\n", false).unwrap(), [262, 10]);
+    // EOG: eos and the names; `<|eot_id|>` (a normal token) becomes control-like.
+    assert_eq!(t.eog(), [260, 261]);
+    assert_eq!(t.piece(261), Some(&b""[..]));
+    assert_eq!(t.piece(262), Some(&b"<tag>"[..]));
+    assert_eq!(t.piece(258), Some(&b" ab"[..]));
+    assert_eq!(t.piece(10), Some(&b"\n"[..]));
+    assert_eq!(t.decode(&[258, 261, 256]), " ab a");
+    assert_eq!(t.strip_leading_spaces(), 0);
+    // Parsing off leaves `<tag>` (user-defined) matched, `<|eot_id|>` becomes text.
+    let plain = t
+        .encode_fragments(&[Fragment::plain("<tag><|eot_id|>")], false)
+        .unwrap();
+    assert_eq!(plain[0], 262);
+    assert!(!plain.contains(&261));
+    // qwen2: no BOS by default; digits not grouped.
+    let q = bpe().set("tokenizer.ggml.pre", s("qwen2")).build().unwrap();
+    assert!(!q.adds_bos());
+    assert_eq!(q.encode("ab", true).unwrap(), [257]);
+    assert_eq!(q.encode("123", false).unwrap(), [49, 50, 51]);
+    // Any integer type for ids.
+    let t = bpe()
+        .set("tokenizer.ggml.bos_token_id", V::I64(259))
+        .set("tokenizer.ggml.eos_token_id", V::U8(200))
+        .build()
+        .unwrap();
+    assert_eq!(t.eos().unwrap().id, 200);
+}
+
+#[test]
+fn gguf_unsupported_cases() {
+    let m = unsupported(bpe().set("tokenizer.ggml.model", s("bert")).build());
+    assert!(m.contains("`bert`"), "{m}");
+    assert!(unsupported(bpe().remove("tokenizer.ggml.model").build()).contains("no tokenizer"));
+    assert!(unsupported(bpe().remove("tokenizer.ggml.pre").build()).contains("doesn't guess"));
+    assert!(unsupported(bpe().set("tokenizer.ggml.pre", s("gpt-4o")).build()).contains("`gpt-4o`"));
+    assert!(unsupported(bpe().remove("tokenizer.ggml.merges").build()).contains("merges"));
+    assert!(unsupported(spm().remove("tokenizer.ggml.scores").build()).contains("scores"));
+    assert!(
+        unsupported(bpe().set("tokenizer.ggml.merges", strs(&["ab"])).build()).contains("no space")
+    );
+    assert!(
+        unsupported(bpe().set("tokenizer.ggml.merges", strs(&["x y"])).build())
+            .contains("can't be built")
+    );
+    assert!(
+        unsupported(bpe().set("tokenizer.ggml.merges", strs(&[" a b"])).build())
+            .contains("can't be built")
+    );
+    assert!(
+        unsupported(bpe().set("tokenizer.ggml.model", V::U32(1)).build()).contains("not a string")
+    );
+    assert!(
+        unsupported(
+            bpe()
+                .set("tokenizer.ggml.tokens", strs::<&str>(&[]))
+                .build()
+        )
+        .contains("entries")
+    );
+    assert!(
+        unsupported(bpe().set("tokenizer.ggml.tokens", V::I32s(vec![1])).build())
+            .contains("array of")
+    );
+    assert!(
+        unsupported(
+            bpe()
+                .set("tokenizer.ggml.token_type", V::I32s(vec![1; 5]))
+                .build()
+        )
+        .contains("entries")
+    );
+    assert!(
+        unsupported(
+            bpe()
+                .set("tokenizer.ggml.token_type", V::F32s(vec![1.0; 263]))
+                .build()
+        )
+        .contains("array of")
+    );
+    assert!(
+        unsupported(
+            spm()
+                .set("tokenizer.ggml.scores", V::F32s(vec![0.0; 3]))
+                .build()
+        )
+        .contains("entries")
+    );
+    assert!(
+        unsupported(bpe().set("tokenizer.ggml.bos_token_id", s("1")).build())
+            .contains("not an integer")
+    );
+    assert!(
+        unsupported(bpe().set("tokenizer.ggml.add_bos_token", V::U8(1)).build())
+            .contains("not a bool")
+    );
+    // Adds BOS without a (valid) BOS id.
+    assert!(unsupported(bpe().remove("tokenizer.ggml.bos_token_id").build()).contains("BOS"));
+    assert!(
+        unsupported(bpe().set("tokenizer.ggml.bos_token_id", V::I32(-1)).build()).contains("BOS")
+    );
+    assert!(
+        unsupported(
+            spm()
+                .set("tokenizer.ggml.add_eos_token", V::Bool(true))
+                .remove("tokenizer.ggml.eos_token_id")
+                .build()
+        )
+        .contains("EOS")
+    );
+    // INT32 scores are accepted; types outside 1–6 are "undefined" (not special, no merges).
+    let n = 18;
+    let t = spm()
+        .set(
+            "tokenizer.ggml.scores",
+            V::I32s((0..n).map(|i| -i).collect()),
+        )
+        .build()
+        .unwrap();
+    assert_eq!(t.encode("ab", false).unwrap().len(), 1);
+    // Without token types, every token is normal: nothing is special.
+    let t = bpe().remove("tokenizer.ggml.token_type").build().unwrap();
+    assert_eq!(t.split_special("<tag>").unwrap(), [Fragment::text("<tag>")]);
+    assert_eq!(t.eog(), [260, 261]);
+}
+
+#[test]
+fn empty_eog_set_is_a_warning() {
+    let t = spm()
+        .remove("tokenizer.ggml.eos_token_id")
+        .set(
+            "tokenizer.ggml.tokens",
+            strs(&[
+                "<unk>", "<s>", "<x>", "<0x0A>", "<0xE2>", "<0x82>", "<0xAC>", "▁", "a", "b", "c",
+                "▁a", "ab", "▁ab", "bc", "<|user|>", "<tag>", "<y>",
+            ]),
+        )
+        .build()
+        .unwrap();
+    assert!(t.eog().is_empty());
+    assert!(
+        t.warnings()
+            .iter()
+            .any(|w| w.contains("no end-of-generation"))
+    );
+    let t = spm()
+        .set("tokenizer.ggml.eot_token_id", V::U32(5000))
+        .set("tokenizer.ggml.eom_token_id", V::U32(16))
+        .build()
+        .unwrap();
+    assert_eq!(t.eog(), [2, 16, spm_id("<|end|>")]);
+    assert!(t.warnings().iter().any(|w| w.contains("eot_token_id")));
+}
+
+// ---------------------------------------------------------------------------------------------
+// hf_json
+
+#[test]
+fn hf_json_encode_specials_and_fragments() {
+    let t = Tokenizer::from_hf_dir(&hf_default("hf-basic")).unwrap();
+    assert_eq!(t.kind(), TokenizerKind::HfJson);
+    assert_eq!(t.n_vocab(), 262);
+    assert_eq!(t.encode("a ab", false).unwrap(), [97, 258]);
+    assert_eq!(t.encode("a ab", true).unwrap(), [259, 97, 258]);
+    assert!(t.adds_bos() && !t.adds_eos());
+    assert_eq!(t.bos().unwrap().id, 259);
+    assert_eq!(t.eos().unwrap().text, "</s>");
+    assert_eq!(t.eog(), [260]);
+    assert_eq!(
+        t.split_special("x<s>y</s><tag>").unwrap(),
+        [
+            Fragment::text("x"),
+            Fragment::Special(259),
+            Fragment::text("y"),
+            Fragment::Special(260),
+            Fragment::text("<tag>"),
+        ]
+    );
+    // Parsing off: `<s>` is text, the non-special `<tag>` still matched.
+    assert_eq!(
+        t.encode_fragments(&[Fragment::plain("<s><tag>")], false)
+            .unwrap(),
+        [60, 115, 62, 261]
+    );
+    assert_eq!(
+        t.encode_fragments(&[Fragment::Special(260), Fragment::text(" ab")], true)
+            .unwrap(),
+        [259, 260, 258]
+    );
+    // Pieces: special added tokens empty, non-special added tokens their text.
+    assert_eq!(t.piece(259), Some(&b""[..]));
+    assert_eq!(t.piece(261), Some(&b"<tag>"[..]));
+    assert_eq!(t.decode(&[259, 97, 258, 261]), "a ab<tag>");
+}
+
+#[test]
+fn hf_json_eog_from_generation_and_model_config() {
+    let dir = hf_dir(
+        "hf-eog",
+        &[
+            ("tokenizer.json", hf_json().to_string()),
+            (
+                "tokenizer_config.json",
+                r#"{"eos_token": "</s>", "bos_token": null}"#.into(),
+            ),
+            (
+                "generation_config.json",
+                r#"{"eos_token_id": [260, 5]}"#.into(),
+            ),
+            ("config.json", r#"{"eos_token_id": 7, "x": [1, 2]}"#.into()),
+        ],
+    );
+    let t = Tokenizer::from_hf_dir(&dir).unwrap();
+    assert_eq!(t.eog(), [5, 7, 260]);
+    assert!(t.bos().is_none());
+    // The post-processor adds `<s>`, but it isn't the configured BOS (there is none).
+    assert!(!t.adds_bos());
+    // Without tokenizer_config.json: no BOS/EOS, an empty EOG set with a warning.
+    let dir = hf_dir("hf-bare", &[("tokenizer.json", hf_json().to_string())]);
+    let t = Tokenizer::from_hf_dir(&dir).unwrap();
+    assert!(t.bos().is_none() && t.eos().is_none() && t.eog().is_empty());
+    assert!(
+        t.warnings()
+            .iter()
+            .any(|w| w.contains("no end-of-generation"))
+    );
+    // Out-of-range and negative ids are dropped with a warning.
+    let dir = hf_dir(
+        "hf-eog-range",
+        &[
+            ("tokenizer.json", hf_json().to_string()),
+            (
+                "generation_config.json",
+                r#"{"eos_token_id": [-1, 262, 3]}"#.into(),
+            ),
+        ],
+    );
+    let t = Tokenizer::from_hf_dir(&dir).unwrap();
+    assert_eq!(t.eog(), [3]);
+    assert_eq!(t.warnings().len(), 2);
+}
+
+#[test]
+fn hf_json_byte_fallback_decoder_and_strip() {
+    // A SentencePiece-style tokenizer.json: Metaspace(first), byte fallback, the Llama 2
+    // decoder with Strip(" ", 1, 0).
+    let vocab = serde_json::json!({"<unk>": 0, "<s>": 1, "</s>": 2, "<0x0A>": 3, "▁": 4, "a": 5, "b": 6, "▁a": 7, "ab": 8, "▁ab": 9});
+    let j = serde_json::json!({
+        "version": "1.0", "truncation": null, "padding": null,
+        "added_tokens": [
+            {"id": 0, "content": "<unk>", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true},
+            {"id": 1, "content": "<s>", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true},
+            {"id": 2, "content": "</s>", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true}
+        ],
+        "normalizer": null,
+        "pre_tokenizer": {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "first", "split": false},
+        "post_processor": null,
+        "decoder": {"type": "Sequence", "decoders": [
+            {"type": "Replace", "pattern": {"String": "▁"}, "content": " "},
+            {"type": "ByteFallback"}, {"type": "Fuse"},
+            {"type": "Strip", "content": " ", "start": 1, "stop": 0}
+        ]},
+        "model": {"type": "BPE", "dropout": null, "unk_token": "<unk>", "continuing_subword_prefix": null,
+            "end_of_word_suffix": null, "fuse_unk": true, "byte_fallback": true, "ignore_merges": false,
+            "vocab": vocab, "merges": ["a b", "▁ ab", "▁ a"]}
+    });
+    let dir = hf_dir("hf-spm", &[("tokenizer.json", j.to_string())]);
+    let t = Tokenizer::from_hf_dir(&dir).unwrap();
+    assert_eq!(t.strip_leading_spaces(), 1);
+    assert_eq!(t.encode("ab", false).unwrap(), [9]);
+    assert_eq!(t.encode("ab\n", false).unwrap(), [9, 3]);
+    // `first`: only the start of the text gets `▁`; after a special token, nothing.
+    assert_eq!(t.encode("ab</s>ab", false).unwrap(), [9, 2, 8]);
+    let frags = t.split_special("ab</s>ab").unwrap();
+    assert_eq!(t.encode_fragments(&frags, false).unwrap(), [9, 2, 8]);
+    assert_eq!(t.piece(3), Some(&b"\n"[..]));
+    assert_eq!(t.piece(9), Some(&b" ab"[..]));
+    assert_eq!(t.decode(&[9, 2, 9]), "ab ab");
+}
+
+#[test]
+fn hf_json_unsupported_cases() {
+    let with = |name: &str, f: &dyn Fn(&mut serde_json::Value)| {
+        let mut j = hf_json();
+        f(&mut j);
+        Tokenizer::from_hf_dir(&hf_dir(name, &[("tokenizer.json", j.to_string())]))
+    };
+    assert!(
+        unsupported(with("hf-wp", &|j| j["decoder"] =
+            serde_json::json!({"type": "WordPiece"})))
+        .contains("decoder")
+    );
+    assert!(
+        unsupported(with("hf-nodec", &|j| j["decoder"] = serde_json::Value::Null))
+            .contains("decoder")
+    );
+    assert!(unsupported(with("hf-strip", &|j| j["decoder"] = serde_json::json!({"type": "Sequence", "decoders": [
+        {"type": "Replace", "pattern": {"String": "▁"}, "content": " "}, {"type": "ByteFallback"}, {"type": "Fuse"},
+        {"type": "Strip", "content": " ", "start": 1, "stop": 1}]})))
+    .contains("decoder"));
+    assert!(
+        unsupported(with("hf-wl", &|j| j["model"]["type"] =
+            serde_json::json!("WordLevel")))
+        .contains("not BPE")
+    );
+    assert!(
+        unsupported(with("hf-bad-merge", &|j| j["model"]["merges"] =
+            serde_json::json!([["x", "y"]])))
+        .contains("can't be loaded")
+    );
+    assert!(
+        unsupported(Tokenizer::from_hf_dir(&hf_dir("hf-none", &[]))).contains("no tokenizer.json")
+    );
+    // An added token whose id isn't where `tokenizers` puts it (after the vocabulary, or the
+    // vocabulary's id for a text it has).
+    assert!(
+        unsupported(with("hf-gap", &|j| j["added_tokens"][2]["id"] =
+            serde_json::json!(300)))
+        .contains("not where")
+    );
+    assert!(
+        unsupported(with("hf-clash", &|j| {
+            j["added_tokens"][2]["content"] = serde_json::json!("ab");
+        }))
+        .contains("not where")
+    );
+    assert!(
+        unsupported(Tokenizer::from_hf_dir(&hf_dir(
+            "hf-dup",
+            &[(
+                "tokenizer.json",
+                r#"{"model": {"type": "BPE"}, "model": {}}"#.into()
+            )]
+        )))
+        .contains("duplicate key")
+    );
+    assert!(
+        unsupported(Tokenizer::from_hf_dir(&hf_dir(
+            "hf-notjson",
+            &[("tokenizer.json", "[]".into())]
+        )))
+        .contains("not a JSON object")
+    );
+    let cfg = |name: &str, text: &str| {
+        Tokenizer::from_hf_dir(&hf_dir(
+            name,
+            &[
+                ("tokenizer.json", hf_json().to_string()),
+                ("tokenizer_config.json", text.to_string()),
+            ],
+        ))
+    };
+    assert!(unsupported(cfg("hf-cfg1", r#"{"bos_token": "<nope>"}"#)).contains("not a token"));
+    assert!(unsupported(cfg("hf-cfg2", r#"{"bos_token": 5}"#)).contains("bos_token"));
+    assert!(unsupported(cfg("hf-cfg3", r#"{"eos_token": {"x": 1}}"#)).contains("content"));
+    assert!(unsupported(cfg("hf-cfg4", r#"{"a": 1, "a": 2}"#)).contains("duplicate"));
+    let gen_cfg = Tokenizer::from_hf_dir(&hf_dir(
+        "hf-gen",
+        &[
+            ("tokenizer.json", hf_json().to_string()),
+            ("generation_config.json", r#"{"eos_token_id": "2"}"#.into()),
+        ],
+    ));
+    assert!(unsupported(gen_cfg).contains("eos_token_id"));
+}
+
+#[test]
+fn hf_json_truncation_and_padding_are_ignored() {
+    let mut j = hf_json();
+    j["truncation"] = serde_json::json!({"direction": "Right", "max_length": 2, "strategy": "LongestFirst", "stride": 0});
+    j["padding"] = serde_json::json!({"strategy": {"Fixed": 8}, "direction": "Right", "pad_to_multiple_of": null, "pad_id": 0, "pad_type_id": 0, "pad_token": "Ā"});
+    let t =
+        Tokenizer::from_hf_dir(&hf_dir("hf-trunc", &[("tokenizer.json", j.to_string())])).unwrap();
+    assert_eq!(t.encode("a a a a", true).unwrap().len(), 5);
+}
+
+#[test]
+fn tokenizer_is_send_sync_and_clone() {
+    fn check<T: Send + Sync + Clone>() {}
+    check::<Tokenizer>();
+    let t = spm().build().unwrap();
+    let t2 = t.clone();
+    let h = std::thread::spawn(move || t2.encode("ab ab", false).unwrap());
+    assert_eq!(h.join().unwrap(), t.encode("ab ab", false).unwrap());
+}

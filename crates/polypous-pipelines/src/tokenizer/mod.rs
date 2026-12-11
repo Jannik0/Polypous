@@ -14,6 +14,7 @@
 
 mod bytelevel;
 mod gguf;
+pub use gguf::{MAX_DERIVED_MERGE_BYTES, MAX_MERGE_DERIVATION_WORK};
 mod hf;
 pub(crate) mod json;
 
