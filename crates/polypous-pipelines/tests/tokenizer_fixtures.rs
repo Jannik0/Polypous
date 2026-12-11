@@ -1,0 +1,285 @@
+//! Reference tests of the tokenizers against the T7 fixtures (`docs/testing-strategy.md` §3.14,
+//! `docs/specs/pipelines.md` §2.9): for every corpus case, `encode(text, false)` and
+//! `encode(text, true)` equal llama.cpp's (`gguf`) or Python `tokenizers`' (`hf`) ids exactly, the
+//! reply text equals transformers' `decode(skip_special_tokens=True)`, and `n_vocab`, BOS, EOS,
+//! whether they are added and (`gguf`) the EOG set equal the file's. Also: `encode_fragments` of
+//! `split_special` gives the same ids as `encode` (the fragment path #149 uses).
+//!
+//! The vocabularies are fetched with `fetch_fixtures.py`; a test whose vocabulary is missing skips
+//! with the command that fetches it.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
+
+use std::path::{Path, PathBuf};
+
+use polypous_formats::gguf::GgufFile;
+use polypous_pipelines::tokenizer::{Fragment, Tokenizer};
+use serde_json::Value;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read_json(path: &Path) -> Value {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The cache path of a manifest entry.
+fn entry_path(name: &str) -> PathBuf {
+    let manifest = read_json(&repo().join("fixtures/manifest.json"));
+    let entries = manifest["entries"].as_array().expect("entries");
+    let e = entries
+        .iter()
+        .find(|e| e["name"] == name)
+        .unwrap_or_else(|| panic!("no manifest entry {name}"));
+    repo()
+        .join("fixtures/cache")
+        .join(e["path"].as_str().expect("path"))
+}
+
+fn fetch_hint(entries: &[String]) -> String {
+    format!(
+        "python tools/reference/fetch_fixtures.py {}",
+        entries
+            .iter()
+            .map(|e| format!("'{e}'"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    )
+}
+
+/// Builds the fixture's tokenizer, or `None` (after printing the fetch command) if a vocabulary
+/// file is missing.
+fn build(fixture: &Value) -> Option<Tokenizer> {
+    let voc = &fixture["vocabulary"];
+    match fixture["source"].as_str() {
+        Some("gguf") => {
+            let entry = voc["entry"].as_str().expect("entry").to_string();
+            let path = entry_path(&entry);
+            if !path.exists() {
+                eprintln!(
+                    "SKIPPED: {} not fetched ({})",
+                    path.display(),
+                    fetch_hint(&[entry])
+                );
+                return None;
+            }
+            let file = GgufFile::open(&path).expect("GGUF opens");
+            let start = std::time::Instant::now();
+            let t = Tokenizer::from_gguf(&file).expect("tokenizer builds");
+            eprintln!("built {} in {:?}", path.display(), start.elapsed());
+            Some(t)
+        }
+        Some("hf") => {
+            let entries: Vec<String> = voc["entries"]
+                .as_array()
+                .expect("entries")
+                .iter()
+                .map(|e| e.as_str().expect("entry").to_string())
+                .collect();
+            let paths: Vec<PathBuf> = entries.iter().map(|e| entry_path(e)).collect();
+            if paths.iter().any(|p| !p.exists()) {
+                let gated = voc["gated"].as_bool().unwrap_or(false);
+                eprintln!(
+                    "SKIPPED: {} not fetched ({}{})",
+                    paths[0].parent().unwrap_or(Path::new("")).display(),
+                    fetch_hint(&entries),
+                    if gated { "; gated: needs HF_TOKEN" } else { "" }
+                );
+                return None;
+            }
+            let dir = paths[0].parent().expect("dir");
+            let start = std::time::Instant::now();
+            let t = Tokenizer::from_hf_dir(dir).expect("tokenizer builds");
+            eprintln!("built {} in {:?}", dir.display(), start.elapsed());
+            Some(t)
+        }
+        other => panic!("unknown source {other:?}"),
+    }
+}
+
+fn ids(v: &Value) -> Vec<u32> {
+    v.as_array()
+        .expect("ids")
+        .iter()
+        .map(|x| x.as_u64().expect("id") as u32)
+        .collect()
+}
+
+fn special(v: &Value) -> Option<(u32, String)> {
+    if v.is_null() {
+        return None;
+    }
+    Some((
+        v["id"].as_u64().expect("id") as u32,
+        v["text"].as_str().expect("text").to_string(),
+    ))
+}
+
+fn check(family: &str, source: &str) {
+    let dir = repo().join("fixtures/small/tokenizer");
+    let fixture = read_json(&dir.join(family).join(format!("{source}.json")));
+    let corpus = read_json(&dir.join("corpus.json"));
+    let Some(tok) = build(&fixture) else {
+        return;
+    };
+    let mut failures = Vec::new();
+    let mut fail = |m: String| {
+        if failures.len() < 40 {
+            eprintln!("MISMATCH {family}/{source}: {m}");
+        }
+        failures.push(m);
+    };
+    if tok.n_vocab() as u64 != fixture["n_vocab"].as_u64().expect("n_vocab") {
+        fail(format!(
+            "n_vocab {} vs {}",
+            tok.n_vocab(),
+            fixture["n_vocab"]
+        ));
+    }
+    let bos = tok.bos().map(|t| (t.id, t.text.clone()));
+    let eos = tok.eos().map(|t| (t.id, t.text.clone()));
+    if bos != special(&fixture["bos"]) {
+        fail(format!("bos {bos:?} vs {}", fixture["bos"]));
+    }
+    if eos != special(&fixture["eos"]) {
+        fail(format!("eos {eos:?} vs {}", fixture["eos"]));
+    }
+    if Some(tok.adds_bos()) != fixture["add_bos"].as_bool() {
+        fail(format!(
+            "add_bos {} vs {}",
+            tok.adds_bos(),
+            fixture["add_bos"]
+        ));
+    }
+    if Some(tok.adds_eos()) != fixture["add_eos"].as_bool() {
+        fail(format!(
+            "add_eos {} vs {}",
+            tok.adds_eos(),
+            fixture["add_eos"]
+        ));
+    }
+    if source == "gguf" && tok.eog() != ids(&fixture["eog"]).as_slice() {
+        fail(format!("eog {:?} vs {}", tok.eog(), fixture["eog"]));
+    }
+    let texts = corpus["cases"].as_array().expect("cases");
+    let cases = fixture["cases"].as_array().expect("cases");
+    assert_eq!(texts.len(), cases.len(), "one case per corpus case");
+    let (mut matched, mut decoded_matched, mut n_decoded) = (0, 0, 0);
+    for (c, t) in cases.iter().zip(texts) {
+        let name = c["case"].as_str().expect("case");
+        assert_eq!(name, t["name"].as_str().expect("name"));
+        let text = t["text"].as_str().expect("text");
+        let mut ok = true;
+        for (add, key) in [(false, "ids"), (true, "ids_add_special")] {
+            let want = ids(&c[key]);
+            match tok.encode(text, add) {
+                Ok(got) if got == want => {}
+                Ok(got) => {
+                    ok = false;
+                    fail(format!("{name} {key}: got {got:?}, want {want:?}"));
+                }
+                Err(e) => {
+                    ok = false;
+                    fail(format!("{name} {key}: error {e}"));
+                }
+            }
+            let frags = tok.split_special(text).expect("split");
+            match tok.encode_fragments(&frags, add) {
+                Ok(got) if got == want => {}
+                Ok(got) => {
+                    ok = false;
+                    fail(format!(
+                        "{name} {key} via fragments: got {got:?}, want {want:?}"
+                    ));
+                }
+                Err(e) => {
+                    ok = false;
+                    fail(format!("{name} {key} via fragments: error {e}"));
+                }
+            }
+            // With special parsing off on raw fragments that contain no special token, nothing
+            // changes either.
+            let plain: Vec<Fragment<'_>> = frags
+                .iter()
+                .map(|f| match f {
+                    Fragment::Text { text, .. } => Fragment::plain(text.clone()),
+                    s => s.clone(),
+                })
+                .collect();
+            match tok.encode_fragments(&plain, add) {
+                Ok(got) if got == want => {}
+                Ok(got) => {
+                    ok = false;
+                    fail(format!(
+                        "{name} {key} via plain fragments: got {got:?}, want {want:?}"
+                    ));
+                }
+                Err(e) => {
+                    ok = false;
+                    fail(format!("{name} {key} via plain fragments: error {e}"));
+                }
+            }
+        }
+        if ok {
+            matched += 1;
+        }
+        if let Some(want) = c.get("decoded").and_then(Value::as_str) {
+            n_decoded += 1;
+            let ids = ids(&c["ids"]);
+            let got = tok.decode(&ids);
+            // The incremental path gives the same text.
+            let mut d = tok.detokenizer();
+            let mut inc = String::new();
+            for &id in &ids {
+                inc.push_str(d.push(id));
+            }
+            inc.push_str(&d.finish());
+            if got != want {
+                fail(format!("{name} decoded: got {got:?}, want {want:?}"));
+            } else if inc != got {
+                fail(format!(
+                    "{name} incremental decode: got {inc:?}, want {got:?}"
+                ));
+            } else {
+                decoded_matched += 1;
+            }
+        }
+    }
+    eprintln!(
+        "{family}/{source}: {matched}/{} cases with identical ids (encode, both add_special; fragments), {decoded_matched}/{n_decoded} decoded texts identical",
+        cases.len()
+    );
+    assert!(failures.is_empty(), "{} mismatches", failures.len());
+}
+
+macro_rules! fixture_tests {
+    ($($name:ident: $family:literal, $source:literal;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                check($family, $source);
+            }
+        )*
+    };
+}
+
+fixture_tests! {
+    llama3_gguf: "llama3", "gguf";
+    llama3_hf: "llama3", "hf";
+    mistral_v03_gguf: "mistral_v03", "gguf";
+    mistral_v03_hf: "mistral_v03", "hf";
+    phi3_gguf: "phi3", "gguf";
+    phi3_hf: "phi3", "hf";
+    qwen25_gguf: "qwen25", "gguf";
+    qwen25_hf: "qwen25", "hf";
+    gemma2_gguf: "gemma2", "gguf";
+    gemma2_hf: "gemma2", "hf";
+    tiny_gguf: "tiny", "gguf";
+    tiny_hf: "tiny", "hf";
+    llamacpp_llama_bpe_gguf: "llamacpp_llama_bpe", "gguf";
+    llamacpp_qwen2_gguf: "llamacpp_qwen2", "gguf";
+    llamacpp_llama_spm_gguf: "llamacpp_llama_spm", "gguf";
+    llamacpp_phi_3_gguf: "llamacpp_phi_3", "gguf";
+}

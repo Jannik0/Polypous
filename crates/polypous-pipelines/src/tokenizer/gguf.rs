@@ -1,0 +1,833 @@
+//! The `gguf` tokenizer (`docs/specs/pipelines.md` §2.3.1): llama.cpp's `llama_vocab` at the
+//! reference commit, rebuilt on the `tokenizers` crate. `gpt2` is byte-level BPE with the merges of
+//! the file and the pre-tokenizer of `tokenizer.ggml.pre`; `llama` is SentencePiece-style BPE with
+//! byte fallback and merges derived from the scores.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use polypous_formats::gguf::{GgufFile, MetadataArray, MetadataValue, ValueType};
+use tokenizers::models::bpe::{BPE, Vocab};
+use tokenizers::pre_tokenizers::PreTokenizerWrapper;
+use tokenizers::pre_tokenizers::byte_level::ByteLevel;
+use tokenizers::pre_tokenizers::sequence::Sequence;
+use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
+use tokenizers::{SplitDelimiterBehavior, Tokenizer as HfTokenizer};
+
+use super::bytelevel::CharToByte;
+use super::{
+    Common, Engine, Fragment, MAX_MERGES, MAX_TOKEN_BYTES, MAX_VOCAB, SpecialToken, Strip,
+    Tokenizer, TokenizerError, build_pieces, byte_token, finish_eog,
+};
+
+/// The Llama 3 pre-tokenizer regex (§2.3.1 table), as in the models' `tokenizer.json`.
+const LLAMA3_REGEX: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+/// Qwen2's: Llama 3's with `\p{N}` for `\p{N}{1,3}`.
+const QWEN2_REGEX: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// The most bytes the merge derivation of a `llama` vocabulary may hash (the sum of the squared
+/// byte lengths of its normal tokens): 2^28, about 15 times Gemma 2's 17.6 million. Not in the
+/// spec (decision of #148): it bounds the time a hostile vocabulary can take.
+pub const MAX_MERGE_DERIVATION_WORK: u64 = 1 << 28;
+/// The most bytes of merge text a `llama` vocabulary may derive (the sum of the merged tokens'
+/// lengths): 64 MiB, about 15 times Gemma 2's 4.6 MB. Not in the spec (decision of #148): it bounds
+/// the memory a hostile vocabulary can take.
+pub const MAX_DERIVED_MERGE_BYTES: u64 = 64 << 20;
+
+/// The token texts of the EOG set (§2.3.4).
+const EOG_NAMES: [&str; 9] = [
+    "<|eot_id|>",
+    "<|eom_id|>",
+    "<|im_end|>",
+    "<|end|>",
+    "<end_of_turn>",
+    "<|endoftext|>",
+    "<|end_of_text|>",
+    "</s>",
+    "<eos>",
+];
+
+/// llama.cpp's fill-in-the-middle pad, repository and file-separator tokens (owner decision on
+/// #148: they join the EOG set, as at the D4 commit, `llama_vocab::impl::load`): the metadata key,
+/// and when it is absent (or not a valid id), the texts that are looked up instead. llama.cpp takes
+/// the first text it meets while iterating an unordered map; Polypous takes the first text of the
+/// list that is a token (the same whenever a vocabulary has only one of them).
+const FIM_EOG: [(&str, &[&str]); 3] = [
+    (
+        "tokenizer.ggml.fim_pad_token_id",
+        &["<|fim_pad|>", "<fim-pad>", "<fim_pad>", "<PAD>", "[PAD]"],
+    ),
+    (
+        "tokenizer.ggml.fim_rep_token_id",
+        &[
+            "<|fim_repo|>",
+            "<|repo_name|>",
+            "<fim-repo>",
+            "<REPO>",
+            "<reponame>",
+        ],
+    ),
+    (
+        "tokenizer.ggml.fim_sep_token_id",
+        &["<|file_sep|>", "<|plamo:file_separator|>"],
+    ),
+];
+
+/// llama.cpp's fill-in-the-middle prefix, suffix and middle tokens: forced to control type when
+/// detected by name, but not end-of-generation tokens (owner decision on #148). Each has its key,
+/// a deprecated key that wins when both are valid (llama.cpp reads it later), and its names.
+const FIM_CONTROL: [(&str, &str, &[&str]); 3] = [
+    (
+        "tokenizer.ggml.fim_pre_token_id",
+        "tokenizer.ggml.prefix_token_id",
+        &[
+            "<|fim_prefix|>",
+            "<fim-prefix>",
+            "<fim_prefix>",
+            "<｜fim▁begin｜>",
+            "<PRE>",
+            "▁<PRE>",
+            "<|code_prefix|>",
+            "<|prefix|>",
+            "<|plamo:fim_prefix|>",
+        ],
+    ),
+    (
+        "tokenizer.ggml.fim_suf_token_id",
+        "tokenizer.ggml.suffix_token_id",
+        &[
+            "<|fim_suffix|>",
+            "<fim-suffix>",
+            "<fim_suffix>",
+            "<｜fim▁hole｜>",
+            "<SUF>",
+            "▁<SUF>",
+            "<|code_suffix|>",
+            "<|suffix|>",
+            "<|plamo:fim_suffix|>",
+        ],
+    ),
+    (
+        "tokenizer.ggml.fim_mid_token_id",
+        "tokenizer.ggml.middle_token_id",
+        &[
+            "<|fim_middle|>",
+            "<fim-middle>",
+            "<fim_middle>",
+            "<｜fim▁end｜>",
+            "<MID>",
+            "▁<MID>",
+            "<|code_middle|>",
+            "<|middle|>",
+            "<|plamo:fim_middle|>",
+        ],
+    ),
+];
+
+/// Special tokens that keep the whitespace after them under the Phi-3 rule (§2.3.1 step 1).
+const PHI3_NO_STRIP: [&str; 3] = ["<unk>", "<s>", "<|endoftext|>"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenType {
+    Normal,
+    Unknown,
+    Control,
+    UserDefined,
+    Unused,
+    Byte,
+    Undefined,
+}
+
+impl TokenType {
+    fn from_i32(v: i32) -> TokenType {
+        match v {
+            1 => TokenType::Normal,
+            2 => TokenType::Unknown,
+            3 => TokenType::Control,
+            4 => TokenType::UserDefined,
+            5 => TokenType::Unused,
+            6 => TokenType::Byte,
+            _ => TokenType::Undefined,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Model {
+    Gpt2,
+    Llama,
+}
+
+/// A special token of the split (§2.3.1 step 1).
+#[derive(Debug)]
+struct SplitToken {
+    id: u32,
+    text: String,
+    /// Control-like: not matched with special parsing off.
+    control: bool,
+    /// The Phi-3 rule: the ASCII whitespace after it is removed.
+    rstrip: bool,
+}
+
+pub(crate) struct GgufTokenizer {
+    model: Model,
+    /// Special tokens, longest text first (ties: smaller id first).
+    specials: Vec<SplitToken>,
+    /// The `tokenizers` model for raw fragments.
+    bpe: HfTokenizer,
+    add_space_prefix: bool,
+    prepend_first: bool,
+    bos: Option<u32>,
+    eos: Option<u32>,
+}
+
+fn unsupported(m: impl Into<String>) -> TokenizerError {
+    TokenizerError::Unsupported(m.into())
+}
+
+fn get<'f>(file: &'f GgufFile, key: &str) -> Option<MetadataValue<'f>> {
+    file.get(key)
+}
+
+fn get_str<'f>(file: &'f GgufFile, key: &str) -> Result<Option<&'f str>, TokenizerError> {
+    match get(file, key) {
+        None => Ok(None),
+        Some(MetadataValue::String(s)) => Ok(Some(s)),
+        Some(v) => Err(unsupported(format!(
+            "`{key}` is {}, not a string",
+            v.value_type().name()
+        ))),
+    }
+}
+
+fn get_bool(file: &GgufFile, key: &str) -> Result<Option<bool>, TokenizerError> {
+    match get(file, key) {
+        None => Ok(None),
+        Some(MetadataValue::Bool(b)) => Ok(Some(b)),
+        Some(v) => Err(unsupported(format!(
+            "`{key}` is {}, not a bool",
+            v.value_type().name()
+        ))),
+    }
+}
+
+/// An array of `types`, its length checked from the header (`min`..=`max` entries) before any
+/// element is read.
+fn get_array<'f>(
+    file: &'f GgufFile,
+    key: &str,
+    types: &[ValueType],
+    min: usize,
+    max: usize,
+) -> Result<Option<MetadataArray<'f>>, TokenizerError> {
+    let Some(v) = get(file, key) else {
+        return Ok(None);
+    };
+    let what = || {
+        let names: Vec<&str> = types.iter().map(|t| t.name()).collect();
+        format!("`{key}` must be an array of {}", names.join(" or "))
+    };
+    let MetadataValue::Array(a) = v else {
+        return Err(unsupported(format!(
+            "{}; it is {}",
+            what(),
+            v.value_type().name()
+        )));
+    };
+    if !types.contains(&a.element_type()) {
+        return Err(unsupported(format!(
+            "{}; its elements are {}",
+            what(),
+            a.element_type().name()
+        )));
+    }
+    if a.len() < min || a.len() > max {
+        return Err(unsupported(format!(
+            "`{key}` has {} entries; {min}–{max} are allowed",
+            a.len()
+        )));
+    }
+    Ok(Some(a))
+}
+
+/// An optional id key: an integer of any type; `None` (with a warning) if it isn't a valid id.
+fn get_id(
+    file: &GgufFile,
+    key: &str,
+    n_vocab: usize,
+    warnings: &mut Vec<String>,
+) -> Result<Option<u32>, TokenizerError> {
+    let Some(v) = get(file, key) else {
+        return Ok(None);
+    };
+    let Some(id) = v.as_int() else {
+        return Err(unsupported(format!(
+            "`{key}` is {}, not an integer",
+            v.value_type().name()
+        )));
+    };
+    match u32::try_from(id) {
+        Ok(id) if (id as usize) < n_vocab => Ok(Some(id)),
+        _ => {
+            warnings.push(format!(
+                "`{key}` {id} is not a token id below n_vocab {n_vocab}; ignored"
+            ));
+            Ok(None)
+        }
+    }
+}
+
+pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
+    let mut warnings = Vec::new();
+    let model = match get_str(file, "tokenizer.ggml.model")? {
+        Some("gpt2") => Model::Gpt2,
+        Some("llama") => Model::Llama,
+        Some(other) => {
+            return Err(unsupported(format!(
+                "the tokenizer model `{other}` is not supported (gpt2, llama)"
+            )));
+        }
+        None => {
+            return Err(unsupported(
+                "the GGUF file has no tokenizer (`tokenizer.ggml.model`)",
+            ));
+        }
+    };
+    // The pre-tokenizer, before anything large is read.
+    let pre = if model == Model::Gpt2 {
+        match get_str(file, "tokenizer.ggml.pre")? {
+            Some(p @ ("llama-bpe" | "llama3" | "llama-v3")) => Some((p, LLAMA3_REGEX, true, true)),
+            Some(p @ "qwen2") => Some((p, QWEN2_REGEX, false, false)),
+            Some(other) => {
+                return Err(unsupported(format!(
+                    "the pre-tokenizer `{other}` (`tokenizer.ggml.pre`) is not supported (llama-bpe, llama3, llama-v3, qwen2)"
+                )));
+            }
+            None => {
+                return Err(unsupported(
+                    "a `gpt2` tokenizer needs `tokenizer.ggml.pre`; Polypous doesn't guess one",
+                ));
+            }
+        }
+    } else {
+        None
+    };
+
+    // Array lengths, all from the headers, before reading any of them.
+    let tokens = get_array(
+        file,
+        "tokenizer.ggml.tokens",
+        &[ValueType::String],
+        1,
+        MAX_VOCAB,
+    )?
+    .ok_or_else(|| unsupported("the GGUF file has no `tokenizer.ggml.tokens`"))?;
+    let n_vocab = tokens.len();
+    let types = get_array(
+        file,
+        "tokenizer.ggml.token_type",
+        &[ValueType::Int32],
+        n_vocab,
+        usize::MAX,
+    )?;
+    let scores = if model == Model::Llama {
+        Some(
+            get_array(
+                file,
+                "tokenizer.ggml.scores",
+                &[ValueType::Float32, ValueType::Int32],
+                n_vocab,
+                usize::MAX,
+            )?
+            .ok_or_else(|| unsupported("a `llama` tokenizer needs `tokenizer.ggml.scores`"))?,
+        )
+    } else {
+        None
+    };
+    let merges = if model == Model::Gpt2 {
+        Some(
+            get_array(
+                file,
+                "tokenizer.ggml.merges",
+                &[ValueType::String],
+                0,
+                MAX_MERGES,
+            )?
+            .ok_or_else(|| unsupported("a `gpt2` tokenizer needs `tokenizer.ggml.merges`"))?,
+        )
+    } else {
+        None
+    };
+
+    // Token texts and types.
+    let mut texts: Vec<String> = Vec::with_capacity(n_vocab);
+    for (i, v) in tokens.iter().enumerate() {
+        let s = v.as_str().unwrap_or_default();
+        if s.len() > MAX_TOKEN_BYTES {
+            return Err(unsupported(format!(
+                "token {i} of `tokenizer.ggml.tokens` is {} bytes; at most {MAX_TOKEN_BYTES} are allowed",
+                s.len()
+            )));
+        }
+        texts.push(if s.is_empty() {
+            format!("[EMPTY_{i}]")
+        } else {
+            s.to_string()
+        });
+    }
+    if texts.len() != n_vocab {
+        return Err(unsupported("`tokenizer.ggml.tokens` is truncated"));
+    }
+    let mut ttypes: Vec<TokenType> = match &types {
+        Some(a) => a
+            .iter()
+            .take(n_vocab)
+            .map(|v| match v {
+                MetadataValue::I32(t) => TokenType::from_i32(t),
+                _ => TokenType::Undefined,
+            })
+            .collect(),
+        None => vec![TokenType::Normal; n_vocab],
+    };
+    ttypes.resize(n_vocab, TokenType::Undefined);
+    // Text → last id with that text.
+    let mut lookup: HashMap<&str, u32> = HashMap::with_capacity(n_vocab);
+    for (i, t) in texts.iter().enumerate() {
+        lookup.insert(t.as_str(), i as u32);
+    }
+
+    // Special ids.
+    let bos = get_id(file, "tokenizer.ggml.bos_token_id", n_vocab, &mut warnings)?;
+    let eos = get_id(file, "tokenizer.ggml.eos_token_id", n_vocab, &mut warnings)?;
+    let eot = get_id(file, "tokenizer.ggml.eot_token_id", n_vocab, &mut warnings)?;
+    let eom = get_id(file, "tokenizer.ggml.eom_token_id", n_vocab, &mut warnings)?;
+    let unk = get_id(
+        file,
+        "tokenizer.ggml.unknown_token_id",
+        n_vocab,
+        &mut warnings,
+    )?;
+    let (default_bos, default_eos) = match (model, pre) {
+        (Model::Llama, _) => (true, false),
+        (Model::Gpt2, Some((_, _, _, adds_bos))) => (adds_bos, false),
+        (Model::Gpt2, None) => (false, false),
+    };
+    let add_bos = get_bool(file, "tokenizer.ggml.add_bos_token")?.unwrap_or(default_bos);
+    let add_eos = get_bool(file, "tokenizer.ggml.add_eos_token")?.unwrap_or(default_eos);
+    if add_bos && bos.is_none() {
+        return Err(unsupported(
+            "the tokenizer adds a BOS token but has no valid `tokenizer.ggml.bos_token_id`",
+        ));
+    }
+    if add_eos && eos.is_none() {
+        return Err(unsupported(
+            "the tokenizer adds an EOS token but has no valid `tokenizer.ggml.eos_token_id`",
+        ));
+    }
+    let (add_space_prefix, prepend_first) = if model == Model::Llama {
+        (
+            get_bool(file, "tokenizer.ggml.add_space_prefix")?.unwrap_or(true),
+            get_str(file, "tokenizer.ggml.metaspace.prepend_scheme")? == Some("first"),
+        )
+    } else {
+        (false, false)
+    };
+    let phi3 = get_str(file, "general.name")?.is_some_and(|n| {
+        let n = n.to_ascii_lowercase();
+        n.contains("phi-3") || n.contains("phi3")
+    });
+
+    // EOG set (§2.3.4).
+    // Tokens detected by name are forced to control type; ids given by a key keep the type the
+    // file gives them (owner decision on #148, as llama.cpp at the D4 commit).
+    let mut forced: Vec<u32> = Vec::new();
+    let mut eog: Vec<i128> = [eos, eot, eom]
+        .into_iter()
+        .flatten()
+        .map(i128::from)
+        .collect();
+    for name in EOG_NAMES {
+        if let Some(&id) = lookup.get(name) {
+            eog.push(i128::from(id));
+            forced.push(id);
+        }
+    }
+    for (key, names) in FIM_EOG {
+        let id = match get_id(file, key, n_vocab, &mut warnings)? {
+            Some(id) => Some(id),
+            None => {
+                let id = names.iter().find_map(|n| lookup.get(n).copied());
+                forced.extend(id);
+                id
+            }
+        };
+        if let Some(id) = id {
+            eog.push(i128::from(id));
+        }
+    }
+    for (key, deprecated, names) in FIM_CONTROL {
+        let by_key = get_id(file, key, n_vocab, &mut warnings)?;
+        let by_deprecated = get_id(file, deprecated, n_vocab, &mut warnings)?;
+        if by_deprecated.or(by_key).is_none() {
+            forced.extend(names.iter().find_map(|n| lookup.get(n).copied()));
+        }
+    }
+    let eog = finish_eog(eog, n_vocab as u32, &mut warnings);
+
+    // Control-like tokens (control, by the file or forced, and unknown) and special tokens
+    // (control-like and user-defined).
+    for id in forced {
+        ttypes[id as usize] = TokenType::Control;
+    }
+    let mut control = vec![false; n_vocab];
+    let mut special = vec![false; n_vocab];
+    for (i, t) in ttypes.iter().enumerate() {
+        match t {
+            TokenType::Control | TokenType::Unknown => {
+                control[i] = true;
+                special[i] = true;
+            }
+            TokenType::UserDefined => special[i] = true,
+            _ => {}
+        }
+    }
+    let mut specials: Vec<SplitToken> = (0..n_vocab)
+        .filter(|&i| special[i])
+        .map(|i| SplitToken {
+            id: i as u32,
+            text: texts[i].clone(),
+            control: control[i],
+            rstrip: phi3 && !PHI3_NO_STRIP.contains(&texts[i].as_str()),
+        })
+        .collect();
+    specials.sort_by(|a, b| b.text.len().cmp(&a.text.len()).then(a.id.cmp(&b.id)));
+
+    // The BPE model for raw fragments.
+    let vocab: Vocab = lookup.iter().map(|(t, &i)| ((*t).to_string(), i)).collect();
+    let bpe = match model {
+        Model::Gpt2 => {
+            let merges = merges.ok_or_else(|| unsupported("no merges"))?;
+            let mut list = Vec::with_capacity(merges.len());
+            let mut seen = std::collections::HashSet::with_capacity(merges.len());
+            for (i, m) in merges.iter().enumerate() {
+                let s = m.as_str().unwrap_or_default();
+                // The first space at byte index ≥ 1 (a space is never inside a multi-byte
+                // character, so the split is on character boundaries).
+                let split = s.bytes().skip(1).position(|b| b == b' ').map(|p| p + 1);
+                let Some(split) = split else {
+                    return Err(unsupported(format!(
+                        "merge {i} of `tokenizer.ggml.merges` ({s:?}) has no space separating two parts"
+                    )));
+                };
+                let (a, b) = (&s[..split], &s[split + 1..]);
+                // The first occurrence of a pair has its rank (llama.cpp's `bpe_ranks.emplace`).
+                if seen.insert((a, b)) {
+                    list.push((a.to_string(), b.to_string()));
+                }
+            }
+            let (_, regex, ignore_merges, _) =
+                pre.ok_or_else(|| unsupported("no pre-tokenizer"))?;
+            let model = BPE::builder()
+                .vocab_and_merges(vocab, list)
+                .ignore_merges(ignore_merges)
+                .build()
+                .map_err(|e| unsupported(format!("the BPE model can't be built: {e}")))?;
+            let split = Split::new(
+                SplitPattern::Regex(regex.to_string()),
+                SplitDelimiterBehavior::Isolated,
+                false,
+            )
+            .map_err(|e| unsupported(format!("the pre-tokenizer regex: {e}")))?;
+            let mut t = HfTokenizer::new(model);
+            t.with_pre_tokenizer(Some(PreTokenizerWrapper::Sequence(Sequence::new(vec![
+                PreTokenizerWrapper::Split(split),
+                PreTokenizerWrapper::ByteLevel(ByteLevel::new(false, true, false)),
+            ]))));
+            t
+        }
+        Model::Llama => {
+            let scores = scores.ok_or_else(|| unsupported("no scores"))?;
+            let score: Vec<f32> = scores
+                .iter()
+                .take(n_vocab)
+                .map(|v| match v {
+                    MetadataValue::F32(f) => f,
+                    MetadataValue::I32(i) => i as f32,
+                    _ => 0.0,
+                })
+                .collect();
+            let merges = derive_merges(&texts, &ttypes, &score, &lookup)?;
+            let unk_id = unk.unwrap_or(0) as usize;
+            let model = BPE::builder()
+                .vocab_and_merges(vocab, merges)
+                .byte_fallback(true)
+                .unk_token(texts[unk_id].clone())
+                .fuse_unk(true)
+                .build()
+                .map_err(|e| unsupported(format!("the BPE model can't be built: {e}")))?;
+            HfTokenizer::new(model)
+        }
+    };
+
+    // Pieces (§2.3.5).
+    let inv = CharToByte::new();
+    let pieces = build_pieces(n_vocab, |i, out| {
+        // Control-like, unused and undefined-type tokens give no bytes (llama.cpp's
+        // `token_to_piece` gives nothing for the last two either).
+        if control[i] || matches!(ttypes[i], TokenType::Unused | TokenType::Undefined) {
+            return;
+        }
+        let t = &texts[i];
+        match (model, ttypes[i]) {
+            (_, TokenType::UserDefined) if model == Model::Gpt2 => {
+                out.extend_from_slice(t.as_bytes())
+            }
+            (Model::Gpt2, _) => inv.decode_into(t, out),
+            (Model::Llama, TokenType::Byte) if byte_token(t).is_some() => {
+                out.push(byte_token(t).unwrap_or_default());
+            }
+            (Model::Llama, _) => out.extend_from_slice(t.replace('▁', " ").as_bytes()),
+        }
+    });
+
+    let token = |id: Option<u32>| {
+        id.map(|id| SpecialToken {
+            id,
+            text: texts[id as usize].clone(),
+        })
+    };
+    let common = Common {
+        n_vocab: n_vocab as u32,
+        bos: token(bos),
+        eos: token(eos),
+        add_bos,
+        add_eos,
+        eog,
+        control,
+        pieces,
+        strip: if model == Model::Llama && (add_space_prefix || prepend_first) {
+            Strip::Pieces {
+                first_id: add_space_prefix,
+                until_not_control: prepend_first,
+            }
+        } else {
+            Strip::None
+        },
+        warnings,
+    };
+    let engine = GgufTokenizer {
+        model,
+        specials,
+        bpe,
+        add_space_prefix,
+        prepend_first,
+        bos,
+        eos,
+    };
+    Ok(Tokenizer::new(common, Engine::Gguf(Box::new(engine))))
+}
+
+/// The merges of a `llama` vocabulary (§2.3.1): for every normal token `t` and every split of `t`
+/// at a character boundary into two normal tokens `a`, `b`, the merge `(a, b)`; ordered by the
+/// score of `t` (highest first), then its id, then the length of `a` in characters. A pair that
+/// occurs again (a duplicate text) keeps its first rank.
+fn derive_merges(
+    texts: &[String],
+    types: &[TokenType],
+    score: &[f32],
+    lookup: &HashMap<&str, u32>,
+) -> Result<Vec<(String, String)>, TokenizerError> {
+    let normal = |s: &str| {
+        lookup
+            .get(s)
+            .is_some_and(|&id| types.get(id as usize) == Some(&TokenType::Normal))
+    };
+    // Bound the work before doing it: every split looks up both parts, so a token of `L` bytes
+    // costs about `L²` bytes of hashing.
+    let work: u64 = texts
+        .iter()
+        .zip(types)
+        .filter(|(_, t)| **t == TokenType::Normal)
+        .map(|(s, _)| (s.len() as u64).pow(2))
+        .sum();
+    if work > MAX_MERGE_DERIVATION_WORK {
+        return Err(unsupported(format!(
+            "deriving the merges would hash {work} bytes (the sum of the squared lengths of the normal tokens); at most {MAX_MERGE_DERIVATION_WORK} are allowed"
+        )));
+    }
+    // (score of t, id of t, chars of a, byte split) for every candidate.
+    let mut found: Vec<(f32, u32, u32, u32)> = Vec::new();
+    let mut bytes: u64 = 0;
+    for (id, t) in texts.iter().enumerate() {
+        if types.get(id) != Some(&TokenType::Normal) {
+            continue;
+        }
+        for (n, (split, _)) in t.char_indices().skip(1).enumerate() {
+            if normal(&t[..split]) && normal(&t[split..]) {
+                bytes += t.len() as u64;
+                if found.len() >= MAX_MERGES || bytes > MAX_DERIVED_MERGE_BYTES {
+                    return Err(unsupported(format!(
+                        "the vocabulary gives more than {MAX_MERGES} merges or more than {MAX_DERIVED_MERGE_BYTES} bytes of merge text"
+                    )));
+                }
+                let s = score.get(id).copied().unwrap_or(0.0);
+                found.push((s, id as u32, n as u32 + 1, split as u32));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let mut seen = std::collections::HashSet::with_capacity(found.len());
+    let mut merges = Vec::with_capacity(found.len());
+    for (_, id, _, split) in found {
+        let t = &texts[id as usize];
+        let (a, b) = t.split_at(split as usize);
+        if seen.insert((a, b)) {
+            merges.push((a.to_string(), b.to_string()));
+        }
+    }
+    tracing::debug!("derived {} merges from the scores", merges.len());
+    Ok(merges)
+}
+
+/// A piece of the split: a special token, or a raw byte range of the text.
+enum Part {
+    Special(u32),
+    Raw(usize, usize),
+}
+
+impl GgufTokenizer {
+    /// §2.3.1 step 1 on `text`. With `parse_special` false, control-like tokens are not split out.
+    fn partition(&self, text: &str, parse_special: bool) -> Vec<Part> {
+        let mut parts = Vec::new();
+        if text.is_empty() {
+            return parts;
+        }
+        parts.push(Part::Raw(0, text.len()));
+        for st in &self.specials {
+            if !parse_special && st.control {
+                continue;
+            }
+            let mut next = Vec::with_capacity(parts.len());
+            for p in parts {
+                let Part::Raw(mut start, end) = p else {
+                    next.push(p);
+                    continue;
+                };
+                loop {
+                    let Some(m) = text[start..end].find(&st.text).map(|m| start + m) else {
+                        if start < end {
+                            next.push(Part::Raw(start, end));
+                        }
+                        break;
+                    };
+                    if m > start {
+                        next.push(Part::Raw(start, m));
+                    }
+                    next.push(Part::Special(st.id));
+                    start = m + st.text.len();
+                    if st.rstrip {
+                        while start < end
+                            && matches!(
+                                text.as_bytes()[start],
+                                b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r'
+                            )
+                        {
+                            start += 1;
+                        }
+                    }
+                }
+            }
+            parts = next;
+        }
+        parts
+    }
+
+    pub(crate) fn split_special<'a>(&self, text: &'a str) -> Vec<Fragment<'a>> {
+        self.partition(text, true)
+            .into_iter()
+            .map(|p| match p {
+                Part::Special(id) => Fragment::Special(id),
+                Part::Raw(a, b) => Fragment::text(&text[a..b]),
+            })
+            .collect()
+    }
+
+    /// Tokenizes one raw fragment by the model (§2.3.1 step 3).
+    fn raw(
+        &self,
+        text: &str,
+        prepend: &mut bool,
+        out: &mut Vec<u32>,
+    ) -> Result<(), TokenizerError> {
+        let input: Cow<'_, str> = match self.model {
+            Model::Gpt2 => Cow::Borrowed(text),
+            Model::Llama => {
+                let mut s = text.replace(' ', "▁");
+                if *prepend && (!self.prepend_first || !s.starts_with('▁')) {
+                    s.insert(0, '▁');
+                }
+                *prepend = false;
+                Cow::Owned(s)
+            }
+        };
+        let enc = self
+            .bpe
+            .encode_fast(input.as_ref(), false)
+            .map_err(|e| TokenizerError::Internal(format!("tokenizing failed: {e}")))?;
+        out.extend_from_slice(enc.get_ids());
+        Ok(())
+    }
+
+    fn special(&self, id: u32, prepend: &mut bool, out: &mut Vec<u32>) {
+        out.push(id);
+        *prepend = self.add_space_prefix && !self.prepend_first;
+    }
+
+    pub(crate) fn encode(
+        &self,
+        common: &Common,
+        text: &str,
+        add_special: bool,
+    ) -> Result<Vec<u32>, TokenizerError> {
+        self.encode_fragments(common, &[Fragment::text(text)], add_special)
+    }
+
+    pub(crate) fn encode_fragments(
+        &self,
+        common: &Common,
+        fragments: &[Fragment<'_>],
+        add_special: bool,
+    ) -> Result<Vec<u32>, TokenizerError> {
+        let mut out = Vec::new();
+        if add_special
+            && common.add_bos
+            && let Some(bos) = self.bos
+        {
+            out.push(bos);
+        }
+        let mut prepend = self.add_space_prefix;
+        for f in fragments {
+            match f {
+                Fragment::Special(id) => self.special(*id, &mut prepend, &mut out),
+                Fragment::Text {
+                    text,
+                    parse_special,
+                } => {
+                    for p in self.partition(text, *parse_special) {
+                        match p {
+                            Part::Special(id) => self.special(id, &mut prepend, &mut out),
+                            Part::Raw(a, b) => self.raw(&text[a..b], &mut prepend, &mut out)?,
+                        }
+                    }
+                }
+            }
+        }
+        if add_special
+            && common.add_eos
+            && let Some(eos) = self.eos
+        {
+            out.push(eos);
+        }
+        Ok(out)
+    }
+}

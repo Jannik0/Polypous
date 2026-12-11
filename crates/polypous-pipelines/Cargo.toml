@@ -11,6 +11,24 @@ publish.workspace = true
 [dependencies]
 polypous-runtime.workspace = true
 polypous-polyp.workspace = true
+polypous-formats.workspace = true
+# Tokenizers (docs/specs/pipelines.md §2.3, owner decision D10 for M3). Apache-2.0. Default features
+# off (they pull in the C library `onig` and C++ `esaxx`); `fancy-regex` is its pure-Rust regex
+# engine, one of the two engines must be on. Exact pin: the spec was checked against 0.23.2.
+tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
+# tokenizer.json, tokenizer_config.json, generation_config.json, config.json and the fixtures.
+# MIT OR Apache-2.0; already in the lock file. `unbounded_depth`: the JSON walk enforces §6.2's
+# nesting limit of 128 itself (serde_json's built-in limit is 127).
+serde_json = { version = "1.0.157", features = ["unbounded_depth"] }
+# The streaming walk of tokenizer.json (src/tokenizer/json.rs). MIT OR Apache-2.0; already in the lock file.
+serde = "1.0.230"
+# Warnings at load (an empty EOG set, ignored ids). MIT; already in the lock file.
+tracing = "0.1.44"
+# The error enum (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
+thiserror = "2.0.21"
+
+[dev-dependencies]
+serde_json = "1.0.157"
 
 [lints]
 workspace = true
