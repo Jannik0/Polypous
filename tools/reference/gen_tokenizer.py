@@ -104,7 +104,7 @@ PROGRAM = "llamacpp_tokenize"
 #   clean_spaces;
 # "pieces": llama_token_to_piece(id, lstrip, special = false) concatenated, lstrip = 1 for the
 #   first id when the vocabulary strips a leading space (llama.cpp's streaming), no clean-up.
-GGUF_DECODE = "detokenize"
+GGUF_DECODE = "pieces"
 PROGRAM_SOURCE = os.path.join(HERE, "llamacpp_tokenize.cpp")
 # llama.cpp's tokenizer test inputs (identical for the four vocabularies pipelines.md §2.9 names)
 # and their expected ids (`add_special = false`, `parse_special = false`, as tests/test-tokenizer-0.cpp).
@@ -1250,8 +1250,10 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
                 cross_check_corpus(report, f.name, corpus, cases, hf)
                 doc = tokenizer_doc(f.name, "gguf", f.description, dict(src.vocab_record[f.name]),
                                     f"llama.cpp {LLAMA_CPP_COMMIT[:7]}: llama_tokenize(vocab, text, add_special, parse_special=true) "
-                                    "on a vocabulary-only load; decoded: llama_detokenize(vocab, ids, remove_special=false, "
-                                    "unparse_special=false) on the same load, as UTF-8 with U+FFFD for invalid sequences",
+                                    "on a vocabulary-only load; decoded: llama_token_to_piece(vocab, id, lstrip, special=false) "
+                                    "of each id on the same load, concatenated (lstrip = 1 for the first id's piece only when "
+                                    "the vocabulary strips a leading space; no clean_spaces), as UTF-8 with U+FFFD for "
+                                    "invalid sequences",
                                     {**gguf_facts(v), "llama_cpp": build}, cases,
                                     "ids: add_special=false; ids_add_special: true. Special tokens are parsed in both. decoded: "
                                     "llama.cpp's detokenization of ids (pipelines.md 2.3.5).", versions)

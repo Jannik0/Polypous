@@ -5,7 +5,7 @@
   "source": "gguf",
   "description": "Phi-3-mini-4k-instruct: SentencePiece-style BPE (llama, the Phi-3 strip rule)",
   "vocabulary": {"entry":"tokenizer-phi3-vocab.gguf","sha256":"b71dd06af699d77379b4ee348a9205a731a00bb9a6e92eb8e0d98fc5c21bdf14","model_file":{"repo":"microsoft/Phi-3-mini-4k-instruct-gguf","revision":"a64113399c2f6b8ad3e11c394733a2ddadaa7f33","file":"Phi-3-mini-4k-instruct-q4.gguf","sha256":"8a83c7fb9049a9b2e92266fa7ad04933bb53aa1e85136b7b30f1b8000ff2edef","size":2393231072},"construction":"the model file's version and metadata, byte for byte (read by range requests at the pinned revision), with tensor_count 0 and no tensor data"},
-  "reference": "llama.cpp 75bfc7d: llama_tokenize(vocab, text, add_special, parse_special=true) on a vocabulary-only load; decoded: llama_detokenize(vocab, ids, remove_special=false, unparse_special=false) on the same load, as UTF-8 with U+FFFD for invalid sequences",
+  "reference": "llama.cpp 75bfc7d: llama_tokenize(vocab, text, add_special, parse_special=true) on a vocabulary-only load; decoded: llama_token_to_piece(vocab, id, lstrip, special=false) of each id on the same load, concatenated (lstrip = 1 for the first id's piece only when the vocabulary strips a leading space; no clean_spaces), as UTF-8 with U+FFFD for invalid sequences",
   "n_vocab": 32064,
   "bos": {"id":1,"text":"<s>"},
   "eos": {"id":32000,"text":"<|endoftext|>"},

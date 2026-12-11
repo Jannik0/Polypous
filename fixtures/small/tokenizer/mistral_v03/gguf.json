@@ -5,7 +5,7 @@
   "source": "gguf",
   "description": "Mistral-7B-Instruct-v0.3: SentencePiece-style BPE (llama)",
   "vocabulary": {"entry":"tokenizer-mistral_v03-vocab.gguf","sha256":"40c569cc712f6a341264f03d076ea5f93df55f21a1111d8ca6b603bad45c4027","model_file":{"repo":"bartowski/Mistral-7B-Instruct-v0.3-GGUF","revision":"61fd4167fff3ab01ee1cfe0da183fa27a944db48","file":"Mistral-7B-Instruct-v0.3-Q4_K_M.gguf","sha256":"1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6","size":4372812000},"construction":"the model file's version and metadata, byte for byte (read by range requests at the pinned revision), with tensor_count 0 and no tensor data"},
-  "reference": "llama.cpp 75bfc7d: llama_tokenize(vocab, text, add_special, parse_special=true) on a vocabulary-only load; decoded: llama_detokenize(vocab, ids, remove_special=false, unparse_special=false) on the same load, as UTF-8 with U+FFFD for invalid sequences",
+  "reference": "llama.cpp 75bfc7d: llama_tokenize(vocab, text, add_special, parse_special=true) on a vocabulary-only load; decoded: llama_token_to_piece(vocab, id, lstrip, special=false) of each id on the same load, concatenated (lstrip = 1 for the first id's piece only when the vocabulary strips a leading space; no clean_spaces), as UTF-8 with U+FFFD for invalid sequences",
   "n_vocab": 32768,
   "bos": {"id":1,"text":"<s>"},
   "eos": {"id":2,"text":"</s>"},

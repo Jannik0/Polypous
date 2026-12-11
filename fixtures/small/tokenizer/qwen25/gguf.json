@@ -5,7 +5,7 @@
   "source": "gguf",
   "description": "Qwen2.5-0.5B-Instruct: byte-level BPE (gpt2, pre qwen2)",
   "vocabulary": {"entry":"tokenizer-qwen25-vocab.gguf","sha256":"e96ea69f4997ab74aa6ff38c819a7ade3894731ceb9f93bc150c4eab21b5fa92","model_file":{"repo":"Qwen/Qwen2.5-0.5B-Instruct-GGUF","revision":"9217f5db79a29953eb74d5343926648285ec7e67","file":"qwen2.5-0.5b-instruct-q4_k_m.gguf","sha256":"74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db","size":491400032},"construction":"the model file's version and metadata, byte for byte (read by range requests at the pinned revision), with tensor_count 0 and no tensor data"},
-  "reference": "llama.cpp 75bfc7d: llama_tokenize(vocab, text, add_special, parse_special=true) on a vocabulary-only load; decoded: llama_detokenize(vocab, ids, remove_special=false, unparse_special=false) on the same load, as UTF-8 with U+FFFD for invalid sequences",
+  "reference": "llama.cpp 75bfc7d: llama_tokenize(vocab, text, add_special, parse_special=true) on a vocabulary-only load; decoded: llama_token_to_piece(vocab, id, lstrip, special=false) of each id on the same load, concatenated (lstrip = 1 for the first id's piece only when the vocabulary strips a leading space; no clean_spaces), as UTF-8 with U+FFFD for invalid sequences",
   "n_vocab": 151936,
   "bos": {"id":151643,"text":"<|endoftext|>"},
   "eos": {"id":151645,"text":"<|im_end|>"},
