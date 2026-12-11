@@ -5,7 +5,7 @@
   "source": "gguf",
   "description": "The tiny test models' tokenizer (testing-strategy.md 3.13): byte-level BPE, Llama 3's pre-tokenizer",
   "vocabulary": {"entry":"llm-tiny-llama_mha-q4_k_m.gguf","sha256":"411023db103ae69f54d44055154d893e1260c8c3c379bad46bc490b69efad120"},
-  "reference": "llama.cpp 75bfc7d: llama_tokenize(vocab, text, add_special, parse_special=true) on a vocabulary-only load; decoded: transformers 5.24.1 AutoTokenizer.decode(ids, skip_special_tokens=True) with the family's HF tokenizer",
+  "reference": "llama.cpp 75bfc7d: llama_tokenize(vocab, text, add_special, parse_special=true) on a vocabulary-only load; decoded: llama_token_to_piece(vocab, id, lstrip, special=false) of each id on the same load, concatenated (lstrip = 1 for the first id's piece only when the vocabulary strips a leading space; no clean_spaces), as UTF-8 with U+FFFD for invalid sequences",
   "n_vocab": 512,
   "bos": {"id":0,"text":"<|begin_of_text|>"},
   "eos": {"id":1,"text":"<|end_of_text|>"},
@@ -13,7 +13,7 @@
   "add_eos": false,
   "eog": [1],
   "llama_cpp": {"commit":"75bfc7de2e3ef91254aae7dac51a382465b66e76","cmake_flags":["-DCMAKE_BUILD_TYPE=Release","-DBUILD_SHARED_LIBS=OFF","-DGGML_NATIVE=OFF","-DGGML_SSE42=ON","-DGGML_AVX=ON","-DGGML_AVX2=ON","-DGGML_FMA=ON","-DGGML_F16C=ON","-DGGML_BMI2=ON","-DGGML_AVX512=OFF","-DGGML_AVX_VNNI=OFF","-DGGML_CUDA=OFF","-DGGML_VULKAN=OFF","-DGGML_METAL=OFF","-DLLAMA_CURL=OFF","-DLLAMA_BUILD_TESTS=OFF","-DLLAMA_BUILD_SERVER=OFF"],"program":"tools/reference/llamacpp_tokenize.cpp, compiled with `c++ -O2 -std=c++17` against the static libraries src/libllama.a, ggml/src/libggml.a, ggml/src/libggml-cpu.a, ggml/src/libggml-base.a (`-fopenmp -lpthread -ldl`); vocabulary-only load"},
-  "notes": "ids: add_special=false; ids_add_special: true. Special tokens are parsed in both. decoded: the HF tokenizer's decode of ids (the same vocabulary).",
+  "notes": "ids: add_special=false; ids_add_special: true. Special tokens are parsed in both. decoded: llama.cpp's detokenization of ids (pipelines.md 2.3.5).",
   "cases": [
     {"case":"empty","ids":[],"ids_add_special":[0],"decoded":""},
     {"case":"ascii_sentence","ids":[41,406,80,264,299,330],"ids_add_special":[0,41,406,80,264,299,330],"decoded":"Hello world"},
