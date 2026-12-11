@@ -165,7 +165,7 @@ be identical to its `llama_tokenize(text, add_special, parse_special = true)`. M
 | `tokenizer.ggml.token_type` | `ARRAY[INT32]` | no | Per token: 1 normal, 2 unknown, 3 control, 4 user-defined, 5 unused, 6 byte; other values undefined. At least `n_vocab` entries (extra ones ignored). Absent: all normal |
 | `tokenizer.ggml.scores` | `ARRAY[FLOAT32]` or `ARRAY[INT32]` (converted to `f32`) | `llama` | Per token, at least `n_vocab` entries |
 | `tokenizer.ggml.merges` | `ARRAY[STRING]` | `gpt2` | ≤ 4,194,304 merges, each `left right` (split at the first space at index ≥ 1) |
-| `tokenizer.ggml.bos_token_id`, `eos_token_id`, `eot_token_id`, `eom_token_id`, `unknown_token_id` | integer | no | Ids; one ≥ `n_vocab` is ignored with a warning |
+| `tokenizer.ggml.bos_token_id`, `eos_token_id`, `eot_token_id`, `eom_token_id`, `unknown_token_id`, `fim_pad_token_id`, `fim_rep_token_id`, `fim_sep_token_id` | integer | no | Ids; one ≥ `n_vocab` is ignored with a warning. A value that isn't an integer is `unsupported_tokenizer` (also a non-`BOOL` `add_*` key) |
 | `tokenizer.ggml.add_bos_token`, `add_eos_token` | `BOOL` | no | Defaults below |
 | `tokenizer.ggml.add_space_prefix` | `BOOL` | no | `llama` only; default `true` |
 | `tokenizer.ggml.metaspace.prepend_scheme` | `STRING` | no | `llama` only: `first`, or anything else (`always`, `never`, absent) meaning "not `first`" |
@@ -174,9 +174,10 @@ be identical to its `llama_tokenize(text, add_special, parse_special = true)`. M
 The lengths of these arrays are checked from the header before they are read.
 
 **Tokens.** Token `i` has text `tokens[i]` (an empty text becomes `[EMPTY_i]`, as in llama.cpp)
-and type `token_type[i]`. Looking up a text gives the **last** id with that text. **Special
-tokens** are the control, user-defined and unknown tokens, and every token of the EOG set (§2.3.4);
-control, unknown and EOG tokens are **control-like** (empty piece, §2.3.5).
+and type `token_type[i]` (a byte token is type 6 with a `<0xXX>` text; a type outside 1–6 is
+undefined: not special and not part of merges). Looking up a text gives the **last** id with that
+text. **Special tokens** are the control, user-defined and unknown tokens, and every token of the
+EOG set (§2.3.4); control, unknown and EOG tokens are **control-like** (empty piece, §2.3.5).
 
 **`encode(text, add_special)`:**
 
@@ -184,14 +185,15 @@ control, unknown and EOG tokens are **control-like** (empty piece, §2.3.5).
    token, longest text first (ties: smaller id first), split every raw fragment at every
    non-overlapping occurrence of its text, left to right, into raw text, the token, raw text. Empty
    raw fragments are dropped. **Phi-3 rule** (llama.cpp's per-model attribute): if `general.name`
-   in lower case contains `phi-3` or `phi3`, every special token except `<unk>`, `<s>` and
+   lower-cased in ASCII (as llama.cpp) contains `phi-3` or `phi3`, every special token except `<unk>`, `<s>` and
    `<|endoftext|>` removes the ASCII whitespace (space, `\t`, `\n`, `\v`, `\f`, `\r`) at the
    start of the raw fragment that follows it.
 2. **BOS:** if `add_special` and the tokenizer adds BOS, the BOS id comes first.
 3. **Each fragment** in order: a special token gives its id; a raw fragment is tokenized by the
    model:
    - **`gpt2`**: a `tokenizers` BPE model with the vocabulary (text → id) and the merges in file
-     order (a merge whose parts or result is not a token is `unsupported_tokenizer`),
+     order (a merge whose parts or result is not a token is `unsupported_tokenizer`; a pair that
+     occurs again keeps the rank of its first occurrence, as llama.cpp's `bpe_ranks.emplace`),
      `ignore_merges` as below, no normalizer, and the pre-tokenizer `Sequence[Split(regex,
      Isolated), ByteLevel(add_prefix_space = false, use_regex = false)]`. Supported `pre` values:
 
@@ -209,7 +211,8 @@ control, unknown and EOG tokens are **control-like** (empty piece, §2.3.5).
      unknown id's text (default id 0), `fuse_unk = true`, and **merges derived from the scores**:
      for every normal token `t` and every split of `t` at a character boundary into two non-empty
      texts `a`, `b` that are both normal tokens, the merge `(a, b)`; merges ordered by the score of
-     `t` (highest first), then the id of `t`, then the length of `a` in characters. (This is the
+     `t` (highest first), then the id of `t`, then the length of `a` in characters, and a pair that
+     occurs again keeps its first rank. (This is the
      ordering SentencePiece's BPE applies; llama.cpp's bigram merge by highest score gives the same
      result.) *Prepend* starts as `add_space_prefix`; a raw fragment is prepended if *prepend* is
      true and, when the prepend scheme is `first`, the fragment doesn't already start with `▁`;
@@ -240,8 +243,18 @@ file with the `tokenizers` crate (≤ 64 MiB, polyp-format.md §6.2) and calls `
 - `n_vocab` is one more than the largest id of the model vocabulary and the added tokens; at most
   1,048,576 ids, 4,194,304 merges and 65,536 added tokens, checked after loading the file.
 - BOS/EOS texts: `tokenizer_config.json`'s `bos_token` and `eos_token` (a string, or an object with
-  a string `content`), absent or null: none. Their ids are looked up in the tokenizer. Whether
-  `encode` adds them is the tokenizer's post-processor (`add_special_tokens = true`).
+  a string `content`), absent or null: none. Their ids are looked up in the tokenizer; a text that
+  isn't a token of `tokenizer.json` is `unsupported_tokenizer`, as is an `eos_token_id` (§2.3.4) of
+  the wrong JSON type. Whether `encode` adds them is the tokenizer's post-processor
+  (`add_special_tokens = true`): the tokenizer adds BOS (EOS) if the post-processor's output for an
+  empty input starts (ends) with the configured BOS (EOS) id.
+- `tokenizer.json`'s `truncation` and `padding` are switched off: a prompt is never cut or padded
+  silently (none of M3's families sets them).
+- **Consistency checks**, each `unsupported_tokenizer`: an `unk_token` that isn't in the model
+  vocabulary; a post-processor that adds an id ≥ `n_vocab`; added-token ids that `tokenizers`
+  would renumber (it moves added tokens after the vocabulary and only warns, which would change
+  `n_vocab` against the definition's `@tokenizer.vocab_size` and the graph's logits). Every
+  `encode` result is also checked against `n_vocab`.
 - Special (control-like) tokens are the added tokens with `special: true`, and the EOG tokens.
 
 `tokenizer.json` is the single source of truth (owner decision for M3, #140). transformers' own
@@ -254,18 +267,38 @@ also what llama.cpp gives for Phi-3's GGUF; the other M3 families agree exactly 
 #### 2.3.3 Limits
 
 Before building, the vocabulary, merges and added tokens are counted against the limits above; a
-violation is `unsupported_tokenizer`. Token ids handed to the graph are below `n_vocab`, which the
+violation is `unsupported_tokenizer`. The 4,194,304-merge limit applies to the merges a `llama`
+tokenizer derives from its scores as well. Deriving them costs, for each split of a normal token,
+hashing both parts, so a hostile vocabulary could make it quadratic; two more limits, checked
+before the work and the allocation they bound, are also `unsupported_tokenizer`:
+- **derivation work**: the sum over the normal tokens of the square of their byte length is at
+  most `2^28` (Gemma 2: about 17.6 million);
+- **derived merge text**: the merges' text (both parts of every derived merge) is at most 64 MiB
+  (Gemma 2: about 4.6 MB). Token ids handed to the graph are below `n_vocab`, which the
 graph's logits dim covers (polyp-format.md §11.2).
 
 #### 2.3.4 End of generation
 
 The **EOG set** is the ids that end generation:
-- `gguf`: `eos_token_id`, `eot_token_id` and `eom_token_id` when present, and every token whose text
-  is one of `<|eot_id|>`, `<|eom_id|>`, `<|im_end|>`, `<|end|>`, `<end_of_turn>`, `<|endoftext|>`,
-  `<|end_of_text|>`, `</s>`, `<eos>` (the subset of llama.cpp's name list that M3's families
-  use). This matters: community GGUF files of Llama-3-8B-Instruct set `eos_token_id` to either
-  `128001` (`<|end_of_text|>`) or `128009` (`<|eot_id|>`); with the names, both stop at the end of a
-  chat turn.
+- `gguf`: `eos_token_id`, `eot_token_id` and `eom_token_id` when present; the **FIM pad, repo and
+  file-separator tokens**; and the token of each of the names `<|eot_id|>`, `<|eom_id|>`,
+  `<|im_end|>`, `<|end|>`, `<end_of_turn>`, `<|endoftext|>`, `<|end_of_text|>`, `</s>`, `<eos>` (the
+  subset of llama.cpp's name list that M3's families use; each name maps to the last id with that
+  text, like every lookup of §2.3.1). This matters: community GGUF files of Llama-3-8B-Instruct set
+  `eos_token_id` to either `128001` (`<|end_of_text|>`) or `128009` (`<|eot_id|>`); with the names,
+  both stop at the end of a chat turn.
+  - The three FIM tokens are llama.cpp's (`llama_vocab::impl::load` at the D4 commit). Each comes
+    from its metadata key (`tokenizer.ggml.fim_pad_token_id`, `fim_rep_token_id`,
+    `fim_sep_token_id`) when present and valid; otherwise it is the token of the first name of its
+    list that is a token: pad `<|fim_pad|>`, `<fim-pad>`, `<fim_pad>`, `<PAD>`, `[PAD]`; repo
+    `<|fim_repo|>`, `<|repo_name|>`, `<fim-repo>`, `<REPO>`, `<reponame>`; file separator
+    `<|file_sep|>`, `<|plamo:file_separator|>`. A token found by name becomes a control token (so
+    it is special and control-like, §2.3.1).
+  - llama.cpp scans its text-to-id hash map, whose iteration order the C++ standard leaves
+    unspecified, so when a vocabulary holds two names of one list its choice isn't defined;
+    Polypous takes the list order. The two agree whenever a vocabulary has at most one name of each
+    list, which holds for M3's models.
+  - Qwen2.5's GGUF EOG set is therefore `[128247, 151643, 151645, 151662, 151663, 151664]`.
 - `hf_json`: the ids of `generation_config.json`'s `eos_token_id`, `config.json`'s `eos_token_id`
   (each an integer or an array of integers) and the EOS token of `tokenizer_config.json`.
 
