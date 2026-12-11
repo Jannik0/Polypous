@@ -165,7 +165,7 @@ be identical to its `llama_tokenize(text, add_special, parse_special = true)`. M
 | `tokenizer.ggml.token_type` | `ARRAY[INT32]` | no | Per token: 1 normal, 2 unknown, 3 control, 4 user-defined, 5 unused, 6 byte; other values undefined. At least `n_vocab` entries (extra ones ignored). Absent: all normal |
 | `tokenizer.ggml.scores` | `ARRAY[FLOAT32]` or `ARRAY[INT32]` (converted to `f32`) | `llama` | Per token, at least `n_vocab` entries |
 | `tokenizer.ggml.merges` | `ARRAY[STRING]` | `gpt2` | ≤ 4,194,304 merges, each `left right` (split at the first space at index ≥ 1) |
-| `tokenizer.ggml.bos_token_id`, `eos_token_id`, `eot_token_id`, `eom_token_id`, `unknown_token_id` | integer | no | Ids; one ≥ `n_vocab` is ignored with a warning |
+| `tokenizer.ggml.bos_token_id`, `eos_token_id`, `eot_token_id`, `eom_token_id`, `unknown_token_id`, `fim_pre_token_id`, `fim_suf_token_id`, `fim_mid_token_id` (or the older `prefix_token_id`, `suffix_token_id`, `middle_token_id`), `fim_pad_token_id`, `fim_rep_token_id`, `fim_sep_token_id` | integer | no | Ids; one ≥ `n_vocab` is ignored with a warning. A value that isn't an integer is `unsupported_tokenizer` (also a non-`BOOL` `add_*` key) |
 | `tokenizer.ggml.add_bos_token`, `add_eos_token` | `BOOL` | no | Defaults below |
 | `tokenizer.ggml.add_space_prefix` | `BOOL` | no | `llama` only; default `true` |
 | `tokenizer.ggml.metaspace.prepend_scheme` | `STRING` | no | `llama` only: `first`, or anything else (`always`, `never`, absent) meaning "not `first`" |
@@ -174,9 +174,28 @@ be identical to its `llama_tokenize(text, add_special, parse_special = true)`. M
 The lengths of these arrays are checked from the header before they are read.
 
 **Tokens.** Token `i` has text `tokens[i]` (an empty text becomes `[EMPTY_i]`, as in llama.cpp)
-and type `token_type[i]`. Looking up a text gives the **last** id with that text. **Special
-tokens** are the control, user-defined and unknown tokens, and every token of the EOG set (§2.3.4);
-control, unknown and EOG tokens are **control-like** (empty piece, §2.3.5).
+and type `token_type[i]` (a byte token is type 6 with a `<0xXX>` text; a type outside 1–6 is
+undefined: not special and not part of merges). Looking up a text gives the **last** id with that
+text. **Forced control:** as llama.cpp does when it loads a vocabulary, the tokens it finds **by
+name** become control tokens whatever their file type: the end-of-generation names and the FIM pad,
+repo and file-separator tokens of §2.3.4, and the FIM prefix, suffix and middle tokens below. Tokens
+given by a metadata key keep their file type. **Special tokens** are the control (file type or
+forced), user-defined and unknown tokens; control and unknown tokens are **control-like** (empty
+piece, §2.3.5).
+
+**FIM prefix, suffix and middle tokens** (llama.cpp's `llama_vocab::impl::load` at the D4 commit;
+they become control, not EOG, which changes their pieces and their matching with
+`parse_special_in_content: false`, for example in Qwen2.5). Each comes from its metadata key when
+present and valid (`tokenizer.ggml.fim_pre_token_id`, `fim_suf_token_id`, `fim_mid_token_id`, or
+the older `prefix_token_id`, `suffix_token_id`, `middle_token_id`), and is then not forced;
+otherwise it is the token of the first name of its list that is a token, in list order (§2.3.4
+says why not llama.cpp's hash order):
+- prefix: `<|fim_prefix|>`, `<fim-prefix>`, `<fim_prefix>`, `<｜fim▁begin｜>`, `<PRE>`, `▁<PRE>`,
+  `<|code_prefix|>`, `<|prefix|>`, `<|plamo:fim_prefix|>`;
+- suffix: `<|fim_suffix|>`, `<fim-suffix>`, `<fim_suffix>`, `<｜fim▁hole｜>`, `<SUF>`, `▁<SUF>`,
+  `<|code_suffix|>`, `<|suffix|>`, `<|plamo:fim_suffix|>`;
+- middle: `<|fim_middle|>`, `<fim-middle>`, `<fim_middle>`, `<｜fim▁end｜>`, `<MID>`, `▁<MID>`,
+  `<|code_middle|>`, `<|middle|>`, `<|plamo:fim_middle|>`.
 
 **`encode(text, add_special)`:**
 
@@ -184,14 +203,15 @@ control, unknown and EOG tokens are **control-like** (empty piece, §2.3.5).
    token, longest text first (ties: smaller id first), split every raw fragment at every
    non-overlapping occurrence of its text, left to right, into raw text, the token, raw text. Empty
    raw fragments are dropped. **Phi-3 rule** (llama.cpp's per-model attribute): if `general.name`
-   in lower case contains `phi-3` or `phi3`, every special token except `<unk>`, `<s>` and
+   lower-cased in ASCII (as llama.cpp) contains `phi-3` or `phi3`, every special token except `<unk>`, `<s>` and
    `<|endoftext|>` removes the ASCII whitespace (space, `\t`, `\n`, `\v`, `\f`, `\r`) at the
    start of the raw fragment that follows it.
 2. **BOS:** if `add_special` and the tokenizer adds BOS, the BOS id comes first.
 3. **Each fragment** in order: a special token gives its id; a raw fragment is tokenized by the
    model:
    - **`gpt2`**: a `tokenizers` BPE model with the vocabulary (text → id) and the merges in file
-     order (a merge whose parts or result is not a token is `unsupported_tokenizer`),
+     order (a merge whose parts or result is not a token is `unsupported_tokenizer`; a pair that
+     occurs again keeps the rank of its first occurrence, as llama.cpp's `bpe_ranks.emplace`),
      `ignore_merges` as below, no normalizer, and the pre-tokenizer `Sequence[Split(regex,
      Isolated), ByteLevel(add_prefix_space = false, use_regex = false)]`. Supported `pre` values:
 
@@ -209,7 +229,8 @@ control, unknown and EOG tokens are **control-like** (empty piece, §2.3.5).
      unknown id's text (default id 0), `fuse_unk = true`, and **merges derived from the scores**:
      for every normal token `t` and every split of `t` at a character boundary into two non-empty
      texts `a`, `b` that are both normal tokens, the merge `(a, b)`; merges ordered by the score of
-     `t` (highest first), then the id of `t`, then the length of `a` in characters. (This is the
+     `t` (highest first), then the id of `t`, then the length of `a` in characters, and a pair that
+     occurs again keeps its first rank. (This is the
      ordering SentencePiece's BPE applies; llama.cpp's bigram merge by highest score gives the same
      result.) *Prepend* starts as `add_space_prefix`; a raw fragment is prepended if *prepend* is
      true and, when the prepend scheme is `first`, the fragment doesn't already start with `▁`;
@@ -240,8 +261,18 @@ file with the `tokenizers` crate (≤ 64 MiB, polyp-format.md §6.2) and calls `
 - `n_vocab` is one more than the largest id of the model vocabulary and the added tokens; at most
   1,048,576 ids, 4,194,304 merges and 65,536 added tokens, checked after loading the file.
 - BOS/EOS texts: `tokenizer_config.json`'s `bos_token` and `eos_token` (a string, or an object with
-  a string `content`), absent or null: none. Their ids are looked up in the tokenizer. Whether
-  `encode` adds them is the tokenizer's post-processor (`add_special_tokens = true`).
+  a string `content`), absent or null: none. Their ids are looked up in the tokenizer; a text that
+  isn't a token of `tokenizer.json` is `unsupported_tokenizer`, as is an `eos_token_id` (§2.3.4) of
+  the wrong JSON type. Whether `encode` adds them is the tokenizer's post-processor
+  (`add_special_tokens = true`): the tokenizer adds BOS (EOS) if the post-processor's output for an
+  empty input starts (ends) with the configured BOS (EOS) id.
+- `tokenizer.json`'s `truncation` and `padding` are switched off: a prompt is never cut or padded
+  silently (none of M3's families sets them).
+- **Consistency checks**, each `unsupported_tokenizer`: an `unk_token` that isn't in the model
+  vocabulary; a post-processor that adds an id ≥ `n_vocab`; added-token ids that `tokenizers`
+  would renumber (it moves added tokens after the vocabulary and only warns, which would change
+  `n_vocab` against the definition's `@tokenizer.vocab_size` and the graph's logits). Every
+  `encode` result is also checked against `n_vocab`.
 - Special (control-like) tokens are the added tokens with `special: true`, and the EOG tokens.
 
 `tokenizer.json` is the single source of truth (owner decision for M3, #140). transformers' own
@@ -254,18 +285,38 @@ also what llama.cpp gives for Phi-3's GGUF; the other M3 families agree exactly 
 #### 2.3.3 Limits
 
 Before building, the vocabulary, merges and added tokens are counted against the limits above; a
-violation is `unsupported_tokenizer`. Token ids handed to the graph are below `n_vocab`, which the
+violation is `unsupported_tokenizer`. The 4,194,304-merge limit applies to the merges a `llama`
+tokenizer derives from its scores as well. Deriving them costs, for each split of a normal token,
+hashing both parts, so a hostile vocabulary could make it quadratic; two more limits, checked
+before the work and the allocation they bound, are also `unsupported_tokenizer`:
+- **derivation work**: the sum over the normal tokens of the square of their byte length is at
+  most `2^28` (Gemma 2: about 17.6 million);
+- **derived merge text**: the merges' text (both parts of every derived merge) is at most 64 MiB
+  (Gemma 2: about 4.6 MB). Token ids handed to the graph are below `n_vocab`, which the
 graph's logits dim covers (polyp-format.md §11.2).
 
 #### 2.3.4 End of generation
 
 The **EOG set** is the ids that end generation:
-- `gguf`: `eos_token_id`, `eot_token_id` and `eom_token_id` when present, and every token whose text
-  is one of `<|eot_id|>`, `<|eom_id|>`, `<|im_end|>`, `<|end|>`, `<end_of_turn>`, `<|endoftext|>`,
-  `<|end_of_text|>`, `</s>`, `<eos>` (the subset of llama.cpp's name list that M3's families
-  use). This matters: community GGUF files of Llama-3-8B-Instruct set `eos_token_id` to either
-  `128001` (`<|end_of_text|>`) or `128009` (`<|eot_id|>`); with the names, both stop at the end of a
-  chat turn.
+- `gguf`: `eos_token_id`, `eot_token_id` and `eom_token_id` when present (keeping their file
+  type); the **FIM pad, repo and file-separator tokens**; and the token of each of the names `<|eot_id|>`, `<|eom_id|>`,
+  `<|im_end|>`, `<|end|>`, `<end_of_turn>`, `<|endoftext|>`, `<|end_of_text|>`, `</s>`, `<eos>` (the
+  subset of llama.cpp's name list that M3's families use; each name maps to the last id with that
+  text, like every lookup of §2.3.1; each becomes a control token, §2.3.1). This matters: community GGUF files of Llama-3-8B-Instruct set
+  `eos_token_id` to either `128001` (`<|end_of_text|>`) or `128009` (`<|eot_id|>`); with the names,
+  both stop at the end of a chat turn.
+  - The three FIM tokens are llama.cpp's (`llama_vocab::impl::load` at the D4 commit). Each comes
+    from its metadata key (`tokenizer.ggml.fim_pad_token_id`, `fim_rep_token_id`,
+    `fim_sep_token_id`) when present and valid; otherwise it is the token of the first name of its
+    list that is a token: pad `<|fim_pad|>`, `<fim-pad>`, `<fim_pad>`, `<PAD>`, `[PAD]`; repo
+    `<|fim_repo|>`, `<|repo_name|>`, `<fim-repo>`, `<REPO>`, `<reponame>`; file separator
+    `<|file_sep|>`, `<|plamo:file_separator|>`. A token found by name becomes a control token (so
+    it is special and control-like, §2.3.1); one given by its key keeps its file type.
+  - llama.cpp scans its text-to-id hash map, whose iteration order the C++ standard leaves
+    unspecified, so when a vocabulary holds two names of one list its choice isn't defined;
+    Polypous takes the list order. The two agree whenever a vocabulary has at most one name of each
+    list, which holds for M3's models.
+  - Qwen2.5's GGUF EOG set is therefore `[128247, 151643, 151645, 151662, 151663, 151664]`.
 - `hf_json`: the ids of `generation_config.json`'s `eos_token_id`, `config.json`'s `eos_token_id`
   (each an integer or an array of integers) and the EOS token of `tokenizer_config.json`.
 
@@ -275,7 +326,8 @@ generation then stops only by `max_tokens`, a stop string or a full context.
 #### 2.3.5 Detokenization
 
 The output text is built from **pieces**, the bytes of each generated id:
-- control-like tokens (§2.3.1, §2.3.2): no bytes;
+- control-like tokens (§2.3.1, §2.3.2): no bytes; for `gguf` also unused tokens (type 5) and tokens
+  of an undefined type, as llama.cpp's `token_to_piece` gives nothing for them;
 - byte-level tokenizers (`gpt2`; `hf_json` with the `ByteLevel` decoder): each character of the
   token text maps to one byte through GPT-2's byte-to-character table, inverted; a character outside
   the table contributes its own UTF-8 bytes. User-defined (`gguf`) and non-special added tokens
@@ -283,12 +335,31 @@ The output text is built from **pieces**, the bytes of each generated id:
 - SentencePiece-style tokenizers (`llama`; `hf_json` with the `ByteFallback` decoder): a byte token
   `<0xXX>` gives the byte `XX`; any other token its text with `▁` replaced by a space.
 
-The **reply bytes** are the pieces of the generated ids, in order, without one leading space if the
-tokenizer strips it (`llama` with `add_space_prefix`; `hf_json` whose decoder ends with `Strip(" ",
-n, 0)`: `n` leading spaces). The **reply text** is the reply bytes decoded as UTF-8, each maximal
-invalid sequence replaced by U+FFFD (Rust's `String::from_utf8_lossy`), except that an incomplete
-sequence at the end is held back while generation continues (§2.6.5). This equals the references'
-decoding (transformers' `decode(skip_special_tokens=True)` of the reply) for valid UTF-8 output.
+The **reply bytes** are the pieces of the generated ids, in order, with leading spaces stripped
+from **single pieces** as the tokenizer does:
+- `gguf`: at most one leading space of a piece is stripped (llama.cpp's `lstrip = 1`), for the
+  **first generated id's piece** if `add_space_prefix` is set, and, if the prepend scheme is
+  `first`, for every piece up to and including the first id that isn't control-like (the
+  control-like ones before it have empty pieces, so this strips the first non-empty piece). A first
+  id whose piece is empty with `add_space_prefix` and another scheme strips nothing later. This is
+  llama.cpp's `llama_detokenize` at the D4 commit, whose rule it is, applied token by token.
+- `hf_json` whose decoder ends with `Strip(" ", n, 0)`: `n` leading spaces of the reply.
+
+**No space clean-up** is applied: llama.cpp's `llama_detokenize` with `clean_spaces` (set for
+byte-level BPE models such as Llama 3) also removes the space before `?`, `!`, `.`, `,` and some
+apostrophes, but that pass rewrites text already produced and can't stream; llama.cpp's own
+streaming doesn't apply it either. The **reply text** is the reply bytes decoded as UTF-8, each
+maximal invalid sequence replaced by U+FFFD (Rust's `String::from_utf8_lossy`), except that an
+incomplete sequence at the end is held back while generation continues (§2.6.5).
+
+**References:** `gguf`: llama.cpp's per-token pieces at the D4 commit, `llama_token_to_piece(id,
+buf, len, lstrip, special = false)` concatenated, with `lstrip` as above (owner decision for M3,
+#148). Its pieces follow the GGUF token types of §2.3.1 (forced control included), which can
+differ from the HF tokenizer's types for the same model (Phi-3's `<|user|>` and `<|assistant|>` are
+user-defined in GGUF and special in HF; `</s>` is control in Phi-3's GGUF and an EOG name for
+Qwen2.5 and Gemma 2), so a GGUF reply text is not compared with transformers. `hf_json`:
+transformers' `decode(skip_special_tokens=True)` of the reply, equal for valid UTF-8 output (it
+applies no clean-up to M3's families either: the Llama 3 HF fixture keeps " .").
 
 ### 2.4 Chat template
 
@@ -541,7 +612,8 @@ versions pinned in `tools/reference`:
   runs, control characters, special tokens next to text and whitespace), for the vocabularies of
   the M3 models' GGUF files. `hf_json`: ids identical to Python `tokenizers` on the same corpus for
   the M3 models' `tokenizer.json`. Detokenization: the reply text of every corpus case equals
-  transformers' `decode(skip_special_tokens=True)`.
+  llama.cpp's per-token pieces (§2.3.5, `llama_token_to_piece` with the first-piece `lstrip`, no
+  clean-up) for `gguf`, and transformers' `decode(skip_special_tokens=True)` for `hf_json`.
 - **Chat templates:** rendered text identical to transformers' `apply_chat_template(tokenize=False)`
   for each M3 family's template (from GGUF and from `tokenizer_config.json`) on single-user,
   system-and-user and multi-turn conversations, with and without the generation prompt, and the

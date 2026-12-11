@@ -5,7 +5,7 @@
   "source": "gguf",
   "description": "Meta-Llama-3-8B-Instruct: byte-level BPE (gpt2, pre llama-bpe)",
   "vocabulary": {"entry":"tokenizer-llama3-model.gguf","sha256":"8ba9baf3a7345f705a11878397500fb25174034f0fd784e83aa4a96aaa47735f","model_file":{"repo":"bartowski/Meta-Llama-3-8B-Instruct-GGUF","revision":"4ebc4aa83d60a5d6f9e1e1e9272a4d6306d770c1","file":"Meta-Llama-3-8B-Instruct-Q4_K_M.gguf","sha256":"8ba9baf3a7345f705a11878397500fb25174034f0fd784e83aa4a96aaa47735f","size":4920734272},"construction":"the model file itself; the generator gives llama.cpp a vocabulary-only copy of its metadata (byte for byte, no tensors), which reads the same tokenizer"},
-  "reference": "llama.cpp 75bfc7d: llama_tokenize(vocab, text, add_special, parse_special=true) on a vocabulary-only load; decoded: transformers 5.24.1 AutoTokenizer.decode(ids, skip_special_tokens=True) with the family's HF tokenizer",
+  "reference": "llama.cpp 75bfc7d: llama_tokenize(vocab, text, add_special, parse_special=true) on a vocabulary-only load; decoded: llama_token_to_piece(vocab, id, lstrip, special=false) of each id on the same load, concatenated (lstrip = 1 for the first id's piece only when the vocabulary strips a leading space; no clean_spaces), as UTF-8 with U+FFFD for invalid sequences",
   "n_vocab": 128256,
   "bos": {"id":128000,"text":"<|begin_of_text|>"},
   "eos": {"id":128001,"text":"<|end_of_text|>"},
@@ -13,7 +13,7 @@
   "add_eos": false,
   "eog": [128001,128009],
   "llama_cpp": {"commit":"75bfc7de2e3ef91254aae7dac51a382465b66e76","cmake_flags":["-DCMAKE_BUILD_TYPE=Release","-DBUILD_SHARED_LIBS=OFF","-DGGML_NATIVE=OFF","-DGGML_SSE42=ON","-DGGML_AVX=ON","-DGGML_AVX2=ON","-DGGML_FMA=ON","-DGGML_F16C=ON","-DGGML_BMI2=ON","-DGGML_AVX512=OFF","-DGGML_AVX_VNNI=OFF","-DGGML_CUDA=OFF","-DGGML_VULKAN=OFF","-DGGML_METAL=OFF","-DLLAMA_CURL=OFF","-DLLAMA_BUILD_TESTS=OFF","-DLLAMA_BUILD_SERVER=OFF"],"program":"tools/reference/llamacpp_tokenize.cpp, compiled with `c++ -O2 -std=c++17` against the static libraries src/libllama.a, ggml/src/libggml.a, ggml/src/libggml-cpu.a, ggml/src/libggml-base.a (`-fopenmp -lpthread -ldl`); vocabulary-only load"},
-  "notes": "ids: add_special=false; ids_add_special: true. Special tokens are parsed in both. decoded: the HF tokenizer's decode of ids (the same vocabulary).",
+  "notes": "ids: add_special=false; ids_add_special: true. Special tokens are parsed in both. decoded: llama.cpp's detokenization of ids (pipelines.md 2.3.5).",
   "cases": [
     {"case":"empty","ids":[],"ids_add_special":[128000],"decoded":""},
     {"case":"ascii_sentence","ids":[9906,1917],"ids_add_special":[128000,9906,1917],"decoded":"Hello world"},
