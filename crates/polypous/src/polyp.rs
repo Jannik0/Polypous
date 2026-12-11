@@ -581,7 +581,9 @@ pub(crate) fn definition_error(
 }
 
 fn run(bytes: &[u8], options: &PolypValidateOptions) -> Result<PolypValidationReport, Error> {
-    let report = polypous_polyp::validate::validate(bytes, &options.to_polyp(), None)
+    // With a model, the tokenizer is built (pipelines.md §2.3, polyp-format.md §12 step 6).
+    let hook = polypous_pipelines::TokenizerHook;
+    let report = polypous_polyp::validate::validate(bytes, &options.to_polyp(), Some(&hook))
         .map_err(source_error)?;
     Ok(PolypValidationReport::from_polyp(&report))
 }
