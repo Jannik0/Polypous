@@ -141,6 +141,10 @@ struct Common {
     pieces: Pieces,
     /// Leading spaces removed from the reply bytes (§2.3.5).
     strip_leading_spaces: usize,
+    /// `gguf`: only from the first generated id's piece (llama.cpp streaming its pieces); a first
+    /// id with an empty piece strips nothing. `hf_json`: from the start of the reply, across
+    /// empty pieces (the `Strip` decoder on the fused text).
+    strip_first_piece_only: bool,
     /// Warnings found while building (ignored ids, an empty EOG set), also logged.
     warnings: Vec<String>,
 }
@@ -381,8 +385,9 @@ impl Tokenizer {
         self.inner.common.pieces.get(id)
     }
 
-    /// How many leading spaces the reply drops (§2.3.5): 1 for `llama` with `add_space_prefix`,
-    /// `n` for an `hf_json` decoder ending with `Strip(" ", n, 0)`, else 0.
+    /// How many leading spaces the reply drops (§2.3.5): for `llama` with `add_space_prefix` or the
+    /// prepend scheme `first`, at most 1 from the first generated id's piece; `n` for an `hf_json`
+    /// decoder ending with `Strip(" ", n, 0)`; else 0.
     pub fn strip_leading_spaces(&self) -> usize {
         self.inner.common.strip_leading_spaces
     }
@@ -410,6 +415,7 @@ impl Tokenizer {
             bytes: Vec::new(),
             released: 0,
             strip_left: self.inner.common.strip_leading_spaces,
+            first: true,
             pending: String::new(),
         }
     }
@@ -431,12 +437,18 @@ pub struct Detokenizer {
     released: usize,
     /// Leading spaces still to strip (they are only stripped at the very start of the reply).
     strip_left: usize,
+    /// No id pushed yet.
+    first: bool,
     /// Scratch for `push`.
     pending: String,
 }
 
 impl Detokenizer {
     fn push_bytes(&mut self, id: u32) {
+        let first = std::mem::replace(&mut self.first, false);
+        if !first && self.tokenizer.inner.common.strip_first_piece_only {
+            self.strip_left = 0;
+        }
         let Some(piece) = self.tokenizer.piece(id) else {
             return;
         };

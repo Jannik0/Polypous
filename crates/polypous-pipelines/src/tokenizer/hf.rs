@@ -424,6 +424,7 @@ pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
         control,
         pieces,
         strip_leading_spaces: strip,
+        strip_first_piece_only: false,
         warnings,
     };
     let engine = HfTokenizer {

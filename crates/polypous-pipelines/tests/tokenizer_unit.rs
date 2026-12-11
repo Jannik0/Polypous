@@ -224,10 +224,24 @@ fn llama_eog_pieces_and_decoding() {
     assert_eq!(t.bos().unwrap().text, "<s>");
     assert_eq!(t.eos().unwrap().id, 2);
     assert!(t.adds_bos() && !t.adds_eos());
-    // One leading space is stripped, also after control tokens with empty pieces.
-    assert_eq!(t.decode(&t.encode("ab ab", true).unwrap()), "ab ab");
-    assert_eq!(t.decode(&[1, spm_id("▁"), spm_id("▁ab")]), " ab");
+    // One leading space is stripped from the first id's piece only (llama.cpp streaming pieces):
+    // a first control token (empty piece) means nothing is stripped.
+    assert_eq!(t.decode(&t.encode("ab ab", false).unwrap()), "ab ab");
+    assert_eq!(t.decode(&t.encode("ab ab", true).unwrap()), " ab ab");
+    assert_eq!(t.decode(&[spm_id("▁"), spm_id("▁ab")]), " ab");
     assert_eq!(t.decode(&[spm_id("ab")]), "ab");
+    // The prepend scheme `first` strips too, even without add_space_prefix.
+    let first = spm()
+        .set("tokenizer.ggml.add_space_prefix", V::Bool(false))
+        .set("tokenizer.ggml.metaspace.prepend_scheme", s("first"))
+        .build()
+        .unwrap();
+    assert_eq!(first.decode(&[spm_id("▁ab")]), "ab");
+    let neither = spm()
+        .set("tokenizer.ggml.add_space_prefix", V::Bool(false))
+        .build()
+        .unwrap();
+    assert_eq!(neither.decode(&[spm_id("▁ab")]), " ab");
     // EOS added when asked.
     let t = spm()
         .set("tokenizer.ggml.add_eos_token", V::Bool(true))
@@ -265,12 +279,14 @@ fn detokenizer_holds_back_incomplete_utf8() {
     // The whole-reply decoding agrees.
     let ids = [spm_id("a"), e2, x82, xac, x82, e2, sp, e2, x82];
     assert_eq!(t.decode(&ids), "a€\u{FFFD}\u{FFFD} \u{FFFD}");
-    // The leading-space strip happens once, at the start of the reply, even across control
-    // tokens; an id ≥ n_vocab adds nothing.
+    // The leading-space strip applies to the first id's piece only; an id ≥ n_vocab adds
+    // nothing.
+    let mut d = t.detokenizer();
+    assert_eq!(d.push(spm_id("▁ab")), "ab");
+    assert_eq!(d.push(5000), "");
+    assert_eq!(d.push(spm_id("▁ab")), " ab");
     let mut d = t.detokenizer();
     assert_eq!(d.push(1), "");
-    assert_eq!(d.push(5000), "");
-    assert_eq!(d.push(spm_id("▁ab")), "ab");
     assert_eq!(d.push(spm_id("▁ab")), " ab");
 }
 
@@ -708,6 +724,8 @@ fn fim_pad_repo_and_file_separator_join_the_eog_set() {
     let t = m.build().unwrap();
     assert_eq!(t.eog(), [260, 261, 263, 265, 266]);
     assert!(t.is_control(263) && !t.is_control(264));
+    // A name-detected EOG token of normal type is forced to control (`<|eot_id|>`, 261).
+    assert!(t.is_control(261));
     assert_eq!(t.piece(263), Some(&b""[..]));
     // The metadata key wins; an out-of-range key falls back to the names, with a warning.
     let t = m
@@ -716,10 +734,65 @@ fn fim_pad_repo_and_file_separator_join_the_eog_set() {
         .build()
         .unwrap();
     assert_eq!(t.eog(), [260, 261, 264, 265, 266]);
+    // Ids given by a key keep the file's type: `<PAD>` (user-defined) is EOG, not control-like,
+    // and the name-detected `<|fim_pad|>` keeps its user-defined type.
+    assert!(!t.is_control(264) && !t.is_control(263));
+    assert_eq!(t.piece(264), Some(&b"<PAD>"[..]));
     let t = m
         .set("tokenizer.ggml.fim_sep_token_id", V::U32(9999))
         .build()
         .unwrap();
     assert_eq!(t.eog(), [260, 261, 263, 265, 266]);
     assert!(t.warnings().iter().any(|w| w.contains("fim_sep_token_id")));
+}
+
+#[test]
+fn key_given_ids_keep_their_type_and_fim_prefix_tokens_become_control() {
+    // `eos_token_id` naming a normal token: EOG, but not control-like (no forced type).
+    let t = bpe()
+        .set("tokenizer.ggml.eos_token_id", V::U32(97))
+        .build()
+        .unwrap();
+    assert!(t.is_eog(97) && !t.is_control(97));
+    assert_eq!(t.piece(97), Some(&b"a"[..]));
+    assert_eq!(t.encode("a", false).unwrap(), [97]);
+    // FIM prefix/suffix/middle tokens detected by name: control, not EOG; with a key (the
+    // deprecated one wins), the name-detected token keeps its type.
+    let base = bpe();
+    let Some((_, V::Strs(mut toks))) = base
+        .0
+        .iter()
+        .find(|(k, _)| k == "tokenizer.ggml.tokens")
+        .cloned()
+    else {
+        unreachable!()
+    };
+    toks.extend(
+        ["<|fim_prefix|>", "<PRE>", "<|fim_middle|>"]
+            .iter()
+            .map(|t| t.to_string()),
+    );
+    let mut types = vec![1; 256];
+    types.extend([1, 1, 1, 3, 3, 1, 4, 4, 4, 1]);
+    let m = base
+        .set("tokenizer.ggml.tokens", V::Strs(toks))
+        .set("tokenizer.ggml.token_type", V::I32s(types));
+    let t = m.build().unwrap();
+    assert!(t.is_control(263) && !t.is_control(264) && t.is_control(265));
+    assert!(!t.is_eog(263) && !t.is_eog(265));
+    assert_eq!(t.piece(263), Some(&b""[..]));
+    // `<|fim_middle|>` (normal type) is now special: split out of raw text.
+    assert_eq!(t.encode("a<|fim_middle|>", false).unwrap(), [97, 265]);
+    let t = m
+        .clone()
+        .set("tokenizer.ggml.fim_pre_token_id", V::U32(97))
+        .build()
+        .unwrap();
+    assert!(!t.is_control(263) && !t.is_control(97));
+    let t = m
+        .set("tokenizer.ggml.fim_pre_token_id", V::U32(9999))
+        .set("tokenizer.ggml.prefix_token_id", V::U32(264))
+        .build()
+        .unwrap();
+    assert!(!t.is_control(263) && !t.is_control(264));
 }

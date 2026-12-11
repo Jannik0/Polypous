@@ -73,6 +73,57 @@ const FIM_EOG: [(&str, &[&str]); 3] = [
     ),
 ];
 
+/// llama.cpp's fill-in-the-middle prefix, suffix and middle tokens: forced to control type when
+/// detected by name, but not end-of-generation tokens (owner decision on #148). Each has its key,
+/// a deprecated key that wins when both are valid (llama.cpp reads it later), and its names.
+const FIM_CONTROL: [(&str, &str, &[&str]); 3] = [
+    (
+        "tokenizer.ggml.fim_pre_token_id",
+        "tokenizer.ggml.prefix_token_id",
+        &[
+            "<|fim_prefix|>",
+            "<fim-prefix>",
+            "<fim_prefix>",
+            "<｜fim▁begin｜>",
+            "<PRE>",
+            "▁<PRE>",
+            "<|code_prefix|>",
+            "<|prefix|>",
+            "<|plamo:fim_prefix|>",
+        ],
+    ),
+    (
+        "tokenizer.ggml.fim_suf_token_id",
+        "tokenizer.ggml.suffix_token_id",
+        &[
+            "<|fim_suffix|>",
+            "<fim-suffix>",
+            "<fim_suffix>",
+            "<｜fim▁hole｜>",
+            "<SUF>",
+            "▁<SUF>",
+            "<|code_suffix|>",
+            "<|suffix|>",
+            "<|plamo:fim_suffix|>",
+        ],
+    ),
+    (
+        "tokenizer.ggml.fim_mid_token_id",
+        "tokenizer.ggml.middle_token_id",
+        &[
+            "<|fim_middle|>",
+            "<fim-middle>",
+            "<fim_middle>",
+            "<｜fim▁end｜>",
+            "<MID>",
+            "▁<MID>",
+            "<|code_middle|>",
+            "<|middle|>",
+            "<|plamo:fim_middle|>",
+        ],
+    ),
+];
+
 /// Special tokens that keep the whitespace after them under the Phi-3 rule (§2.3.1 step 1).
 const PHI3_NO_STRIP: [&str; 3] = ["<unk>", "<s>", "<|endoftext|>"];
 
@@ -387,6 +438,9 @@ pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
     });
 
     // EOG set (§2.3.4).
+    // Tokens detected by name are forced to control type; ids given by a key keep the type the
+    // file gives them (owner decision on #148, as llama.cpp at the D4 commit).
+    let mut forced: Vec<u32> = Vec::new();
     let mut eog: Vec<i128> = [eos, eot, eom]
         .into_iter()
         .flatten()
@@ -395,20 +449,36 @@ pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
     for name in EOG_NAMES {
         if let Some(&id) = lookup.get(name) {
             eog.push(i128::from(id));
+            forced.push(id);
         }
     }
     for (key, names) in FIM_EOG {
         let id = match get_id(file, key, n_vocab, &mut warnings)? {
             Some(id) => Some(id),
-            None => names.iter().find_map(|n| lookup.get(n).copied()),
+            None => {
+                let id = names.iter().find_map(|n| lookup.get(n).copied());
+                forced.extend(id);
+                id
+            }
         };
         if let Some(id) = id {
             eog.push(i128::from(id));
         }
     }
+    for (key, deprecated, names) in FIM_CONTROL {
+        let by_key = get_id(file, key, n_vocab, &mut warnings)?;
+        let by_deprecated = get_id(file, deprecated, n_vocab, &mut warnings)?;
+        if by_deprecated.or(by_key).is_none() {
+            forced.extend(names.iter().find_map(|n| lookup.get(n).copied()));
+        }
+    }
     let eog = finish_eog(eog, n_vocab as u32, &mut warnings);
 
-    // Control-like and special tokens.
+    // Control-like tokens (control, by the file or forced, and unknown) and special tokens
+    // (control-like and user-defined).
+    for id in forced {
+        ttypes[id as usize] = TokenType::Control;
+    }
     let mut control = vec![false; n_vocab];
     let mut special = vec![false; n_vocab];
     for (i, t) in ttypes.iter().enumerate() {
@@ -420,10 +490,6 @@ pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
             TokenType::UserDefined => special[i] = true,
             _ => {}
         }
-    }
-    for &id in &eog {
-        control[id as usize] = true;
-        special[id as usize] = true;
     }
     let mut specials: Vec<SplitToken> = (0..n_vocab)
         .filter(|&i| special[i])
@@ -537,7 +603,10 @@ pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
         eog,
         control,
         pieces,
-        strip_leading_spaces: usize::from(model == Model::Llama && add_space_prefix),
+        strip_leading_spaces: usize::from(
+            model == Model::Llama && (add_space_prefix || prepend_first),
+        ),
+        strip_first_piece_only: true,
         warnings,
     };
     let engine = GgufTokenizer {
