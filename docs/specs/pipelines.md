@@ -165,7 +165,7 @@ be identical to its `llama_tokenize(text, add_special, parse_special = true)`. M
 | `tokenizer.ggml.token_type` | `ARRAY[INT32]` | no | Per token: 1 normal, 2 unknown, 3 control, 4 user-defined, 5 unused, 6 byte; other values undefined. At least `n_vocab` entries (extra ones ignored). Absent: all normal |
 | `tokenizer.ggml.scores` | `ARRAY[FLOAT32]` or `ARRAY[INT32]` (converted to `f32`) | `llama` | Per token, at least `n_vocab` entries |
 | `tokenizer.ggml.merges` | `ARRAY[STRING]` | `gpt2` | ≤ 4,194,304 merges, each `left right` (split at the first space at index ≥ 1) |
-| `tokenizer.ggml.bos_token_id`, `eos_token_id`, `eot_token_id`, `eom_token_id`, `unknown_token_id`, `fim_pad_token_id`, `fim_rep_token_id`, `fim_sep_token_id` | integer | no | Ids; one ≥ `n_vocab` is ignored with a warning. A value that isn't an integer is `unsupported_tokenizer` (also a non-`BOOL` `add_*` key) |
+| `tokenizer.ggml.bos_token_id`, `eos_token_id`, `eot_token_id`, `eom_token_id`, `unknown_token_id`, `fim_pre_token_id`, `fim_suf_token_id`, `fim_mid_token_id` (or the older `prefix_token_id`, `suffix_token_id`, `middle_token_id`), `fim_pad_token_id`, `fim_rep_token_id`, `fim_sep_token_id` | integer | no | Ids; one ≥ `n_vocab` is ignored with a warning. A value that isn't an integer is `unsupported_tokenizer` (also a non-`BOOL` `add_*` key) |
 | `tokenizer.ggml.add_bos_token`, `add_eos_token` | `BOOL` | no | Defaults below |
 | `tokenizer.ggml.add_space_prefix` | `BOOL` | no | `llama` only; default `true` |
 | `tokenizer.ggml.metaspace.prepend_scheme` | `STRING` | no | `llama` only: `first`, or anything else (`always`, `never`, absent) meaning "not `first`" |
@@ -176,8 +176,26 @@ The lengths of these arrays are checked from the header before they are read.
 **Tokens.** Token `i` has text `tokens[i]` (an empty text becomes `[EMPTY_i]`, as in llama.cpp)
 and type `token_type[i]` (a byte token is type 6 with a `<0xXX>` text; a type outside 1–6 is
 undefined: not special and not part of merges). Looking up a text gives the **last** id with that
-text. **Special tokens** are the control, user-defined and unknown tokens, and every token of the
-EOG set (§2.3.4); control, unknown and EOG tokens are **control-like** (empty piece, §2.3.5).
+text. **Forced control:** as llama.cpp does when it loads a vocabulary, the tokens it finds **by
+name** become control tokens whatever their file type: the end-of-generation names and the FIM pad,
+repo and file-separator tokens of §2.3.4, and the FIM prefix, suffix and middle tokens below. Tokens
+given by a metadata key keep their file type. **Special tokens** are the control (file type or
+forced), user-defined and unknown tokens; control and unknown tokens are **control-like** (empty
+piece, §2.3.5).
+
+**FIM prefix, suffix and middle tokens** (llama.cpp's `llama_vocab::impl::load` at the D4 commit;
+they become control, not EOG, which changes their pieces and their matching with
+`parse_special_in_content: false`, for example in Qwen2.5). Each comes from its metadata key when
+present and valid (`tokenizer.ggml.fim_pre_token_id`, `fim_suf_token_id`, `fim_mid_token_id`, or
+the older `prefix_token_id`, `suffix_token_id`, `middle_token_id`), and is then not forced;
+otherwise it is the token of the first name of its list that is a token, in list order (§2.3.4
+says why not llama.cpp's hash order):
+- prefix: `<|fim_prefix|>`, `<fim-prefix>`, `<fim_prefix>`, `<｜fim▁begin｜>`, `<PRE>`, `▁<PRE>`,
+  `<|code_prefix|>`, `<|prefix|>`, `<|plamo:fim_prefix|>`;
+- suffix: `<|fim_suffix|>`, `<fim-suffix>`, `<fim_suffix>`, `<｜fim▁hole｜>`, `<SUF>`, `▁<SUF>`,
+  `<|code_suffix|>`, `<|suffix|>`, `<|plamo:fim_suffix|>`;
+- middle: `<|fim_middle|>`, `<fim-middle>`, `<fim_middle>`, `<｜fim▁end｜>`, `<MID>`, `▁<MID>`,
+  `<|code_middle|>`, `<|middle|>`, `<|plamo:fim_middle|>`.
 
 **`encode(text, add_special)`:**
 
@@ -280,11 +298,11 @@ graph's logits dim covers (polyp-format.md §11.2).
 #### 2.3.4 End of generation
 
 The **EOG set** is the ids that end generation:
-- `gguf`: `eos_token_id`, `eot_token_id` and `eom_token_id` when present; the **FIM pad, repo and
-  file-separator tokens**; and the token of each of the names `<|eot_id|>`, `<|eom_id|>`,
+- `gguf`: `eos_token_id`, `eot_token_id` and `eom_token_id` when present (keeping their file
+  type); the **FIM pad, repo and file-separator tokens**; and the token of each of the names `<|eot_id|>`, `<|eom_id|>`,
   `<|im_end|>`, `<|end|>`, `<end_of_turn>`, `<|endoftext|>`, `<|end_of_text|>`, `</s>`, `<eos>` (the
   subset of llama.cpp's name list that M3's families use; each name maps to the last id with that
-  text, like every lookup of §2.3.1). This matters: community GGUF files of Llama-3-8B-Instruct set
+  text, like every lookup of §2.3.1; each becomes a control token, §2.3.1). This matters: community GGUF files of Llama-3-8B-Instruct set
   `eos_token_id` to either `128001` (`<|end_of_text|>`) or `128009` (`<|eot_id|>`); with the names,
   both stop at the end of a chat turn.
   - The three FIM tokens are llama.cpp's (`llama_vocab::impl::load` at the D4 commit). Each comes
@@ -293,7 +311,7 @@ The **EOG set** is the ids that end generation:
     list that is a token: pad `<|fim_pad|>`, `<fim-pad>`, `<fim_pad>`, `<PAD>`, `[PAD]`; repo
     `<|fim_repo|>`, `<|repo_name|>`, `<fim-repo>`, `<REPO>`, `<reponame>`; file separator
     `<|file_sep|>`, `<|plamo:file_separator|>`. A token found by name becomes a control token (so
-    it is special and control-like, §2.3.1).
+    it is special and control-like, §2.3.1); one given by its key keeps its file type.
   - llama.cpp scans its text-to-id hash map, whose iteration order the C++ standard leaves
     unspecified, so when a vocabulary holds two names of one list its choice isn't defined;
     Polypous takes the list order. The two agree whenever a vocabulary has at most one name of each
