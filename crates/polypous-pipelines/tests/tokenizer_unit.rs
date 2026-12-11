@@ -237,6 +237,20 @@ fn llama_eog_pieces_and_decoding() {
         .build()
         .unwrap();
     assert_eq!(first.decode(&[spm_id("▁ab")]), "ab");
+    // With `first`, every piece up to and including the first id that isn't control-like is
+    // stripped (llama.cpp's remove_first_space): a leading control token doesn't end it, and
+    // later pieces keep their space.
+    assert_eq!(first.decode(&[1, spm_id("▁ab"), spm_id("▁ab")]), "ab ab");
+    let both = spm()
+        .set("tokenizer.ggml.metaspace.prepend_scheme", s("first"))
+        .build()
+        .unwrap();
+    assert_eq!(both.decode(&[1, spm_id("▁ab")]), "ab");
+    assert_eq!(both.decode(&[spm_id("▁"), spm_id("▁ab")]), " ab");
+    let mut d = first.detokenizer();
+    assert_eq!(d.push(2), "");
+    assert_eq!(d.push(spm_id("▁ab")), "ab");
+    assert_eq!(d.push(spm_id("▁ab")), " ab");
     let neither = spm()
         .set("tokenizer.ggml.add_space_prefix", V::Bool(false))
         .build()
@@ -795,4 +809,19 @@ fn key_given_ids_keep_their_type_and_fim_prefix_tokens_become_control() {
         .build()
         .unwrap();
     assert!(!t.is_control(263) && !t.is_control(264));
+}
+
+#[test]
+fn unused_and_undefined_type_tokens_have_empty_pieces() {
+    let mut types: Vec<i32> = vec![2, 3, 3, 6, 6, 6, 6, 1, 1, 1, 1, 1, 1, 1, 1, 3, 4, 4];
+    types[8] = 5; // `a`: unused
+    types[9] = 9; // `b`: undefined
+    let t = spm()
+        .set("tokenizer.ggml.token_type", V::I32s(types))
+        .build()
+        .unwrap();
+    assert_eq!(t.piece(spm_id("a")), Some(&b""[..]));
+    assert_eq!(t.piece(spm_id("b")), Some(&b""[..]));
+    assert!(!t.is_control(spm_id("a")) && !t.is_control(spm_id("b")));
+    assert_eq!(t.piece(spm_id("c")), Some(&b"c"[..]));
 }

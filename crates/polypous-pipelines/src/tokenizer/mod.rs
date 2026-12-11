@@ -126,6 +126,23 @@ impl Pieces {
     }
 }
 
+/// The leading-space strip of the reply (§2.3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Strip {
+    /// Nothing is stripped.
+    None,
+    /// `hf_json` with `Strip(" ", n, 0)`: `n` leading spaces of the reply (the decoder works on
+    /// the fused text, so empty pieces don't end it).
+    Reply(usize),
+    /// `gguf` `llama` (llama.cpp's `lstrip = 1` per piece): one leading space of the first id's
+    /// piece (`add_space_prefix`), and with the prepend scheme `first` of every piece up to and
+    /// including the first id that isn't control-like.
+    Pieces {
+        first_id: bool,
+        until_not_control: bool,
+    },
+}
+
 /// What every tokenizer provides (§2.3), whatever its source.
 #[derive(Debug)]
 struct Common {
@@ -139,12 +156,8 @@ struct Common {
     /// Per id: control-like (empty piece, not matched with special parsing off).
     control: Vec<bool>,
     pieces: Pieces,
-    /// Leading spaces removed from the reply bytes (§2.3.5).
-    strip_leading_spaces: usize,
-    /// `gguf`: only from the first generated id's piece (llama.cpp streaming its pieces); a first
-    /// id with an empty piece strips nothing. `hf_json`: from the start of the reply, across
-    /// empty pieces (the `Strip` decoder on the fused text).
-    strip_first_piece_only: bool,
+    /// Which leading spaces the reply drops (§2.3.5).
+    strip: Strip,
     /// Warnings found while building (ignored ids, an empty EOG set), also logged.
     warnings: Vec<String>,
 }
@@ -385,11 +398,16 @@ impl Tokenizer {
         self.inner.common.pieces.get(id)
     }
 
-    /// How many leading spaces the reply drops (§2.3.5): for `llama` with `add_space_prefix` or the
-    /// prepend scheme `first`, at most 1 from the first generated id's piece; `n` for an `hf_json`
-    /// decoder ending with `Strip(" ", n, 0)`; else 0.
+    /// How many leading spaces the reply drops at most (§2.3.5): 1 for `llama` with
+    /// `add_space_prefix` or the prepend scheme `first` (from the first id's piece, or with `first`
+    /// from the first piece of an id that isn't control-like); `n` for an `hf_json` decoder ending
+    /// with `Strip(" ", n, 0)`; else 0.
     pub fn strip_leading_spaces(&self) -> usize {
-        self.inner.common.strip_leading_spaces
+        match self.inner.common.strip {
+            Strip::None => 0,
+            Strip::Reply(n) => n,
+            Strip::Pieces { .. } => 1,
+        }
     }
 
     /// The reply bytes of `ids` (§2.3.5): their pieces in order, without the leading spaces the
@@ -414,8 +432,12 @@ impl Tokenizer {
             tokenizer: self.clone(),
             bytes: Vec::new(),
             released: 0,
-            strip_left: self.inner.common.strip_leading_spaces,
-            first: true,
+            strip_left: match self.inner.common.strip {
+                Strip::Reply(n) => n,
+                _ => 0,
+            },
+            pushed: 0,
+            seen_not_control: false,
             pending: String::new(),
         }
     }
@@ -435,24 +457,34 @@ pub struct Detokenizer {
     bytes: Vec<u8>,
     /// How many of `bytes` were released as text.
     released: usize,
-    /// Leading spaces still to strip (they are only stripped at the very start of the reply).
+    /// `Strip::Reply`: leading spaces still to strip at the start of the reply.
     strip_left: usize,
-    /// No id pushed yet.
-    first: bool,
+    /// Ids pushed so far (below `n_vocab`).
+    pushed: usize,
+    /// Whether an id that isn't control-like was pushed.
+    seen_not_control: bool,
     /// Scratch for `push`.
     pending: String,
 }
 
 impl Detokenizer {
     fn push_bytes(&mut self, id: u32) {
-        let first = std::mem::replace(&mut self.first, false);
-        if !first && self.tokenizer.inner.common.strip_first_piece_only {
-            self.strip_left = 0;
-        }
-        let Some(piece) = self.tokenizer.piece(id) else {
+        let Some(mut piece) = self.tokenizer.piece(id) else {
             return;
         };
-        let mut piece = piece;
+        if let Strip::Pieces {
+            first_id,
+            until_not_control,
+        } = self.tokenizer.inner.common.strip
+        {
+            let strip =
+                (first_id && self.pushed == 0) || (until_not_control && !self.seen_not_control);
+            if strip && let Some((b' ', rest)) = piece.split_first() {
+                piece = rest;
+            }
+            self.pushed += 1;
+            self.seen_not_control |= !self.tokenizer.is_control(id);
+        }
         while self.strip_left > 0 {
             match piece.split_first() {
                 Some((b' ', rest)) => {

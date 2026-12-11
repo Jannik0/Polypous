@@ -17,8 +17,8 @@ use tokenizers::{Encoding, OffsetReferential, OffsetType, Token, Tokenizer as Tk
 use super::bytelevel::CharToByte;
 use super::json::{parse_object, scan_tokenizer_json};
 use super::{
-    Common, Engine, Fragment, MAX_ADDED_TOKENS, MAX_MERGES, MAX_VOCAB, SpecialToken, Tokenizer,
-    TokenizerError, build_pieces, byte_token, finish_eog,
+    Common, Engine, Fragment, MAX_ADDED_TOKENS, MAX_MERGES, MAX_VOCAB, SpecialToken, Strip,
+    Tokenizer, TokenizerError, build_pieces, byte_token, finish_eog,
 };
 
 /// `tokenizer.json`'s size limit (polyp-format.md §6.2).
@@ -423,8 +423,11 @@ pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
         eog,
         control,
         pieces,
-        strip_leading_spaces: strip,
-        strip_first_piece_only: false,
+        strip: if strip == 0 {
+            Strip::None
+        } else {
+            Strip::Reply(strip)
+        },
         warnings,
     };
     let engine = HfTokenizer {

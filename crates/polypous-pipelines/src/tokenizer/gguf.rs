@@ -16,8 +16,8 @@ use tokenizers::{SplitDelimiterBehavior, Tokenizer as HfTokenizer};
 
 use super::bytelevel::CharToByte;
 use super::{
-    Common, Engine, Fragment, MAX_MERGES, MAX_TOKEN_BYTES, MAX_VOCAB, SpecialToken, Tokenizer,
-    TokenizerError, build_pieces, byte_token, finish_eog,
+    Common, Engine, Fragment, MAX_MERGES, MAX_TOKEN_BYTES, MAX_VOCAB, SpecialToken, Strip,
+    Tokenizer, TokenizerError, build_pieces, byte_token, finish_eog,
 };
 
 /// The Llama 3 pre-tokenizer regex (§2.3.1 table), as in the models' `tokenizer.json`.
@@ -572,7 +572,9 @@ pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
     // Pieces (§2.3.5).
     let inv = CharToByte::new();
     let pieces = build_pieces(n_vocab, |i, out| {
-        if control[i] {
+        // Control-like, unused and undefined-type tokens give no bytes (llama.cpp's
+        // `token_to_piece` gives nothing for the last two either).
+        if control[i] || matches!(ttypes[i], TokenType::Unused | TokenType::Undefined) {
             return;
         }
         let t = &texts[i];
@@ -603,10 +605,14 @@ pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
         eog,
         control,
         pieces,
-        strip_leading_spaces: usize::from(
-            model == Model::Llama && (add_space_prefix || prepend_first),
-        ),
-        strip_first_piece_only: true,
+        strip: if model == Model::Llama && (add_space_prefix || prepend_first) {
+            Strip::Pieces {
+                first_id: add_space_prefix,
+                until_not_control: prepend_first,
+            }
+        } else {
+            Strip::None
+        },
         warnings,
     };
     let engine = GgufTokenizer {
