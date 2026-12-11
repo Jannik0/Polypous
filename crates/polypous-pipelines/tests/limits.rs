@@ -2,7 +2,8 @@
 //! the limit and one past it. Limits are checked before the large values are read or built.
 //!
 //! The derived-merge count of a `llama` vocabulary at 4,194,304 builds a large tokenizer and is
-//! `#[ignore]`: `cargo test --release -p polypous-pipelines --test limits -- --ignored`.
+//! `#[ignore]` (named `long_limit_*`, which the lavapipe job skips):
+//! `cargo test --release -p polypous-pipelines --test limits -- --ignored`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
 
@@ -162,7 +163,7 @@ fn merge_count_vocab(extra: usize) -> (Vec<String>, u64) {
 
 #[test]
 #[ignore = "long: builds a tokenizer with 4,194,304 derived merges"]
-fn llama_derived_merge_count() {
+fn long_limit_llama_derived_merge_count() {
     let (_, base) = merge_count_vocab(0);
     let extra = ((MAX_MERGES as u64 - base) / 9) as usize;
     let (toks, merges) = merge_count_vocab(extra);

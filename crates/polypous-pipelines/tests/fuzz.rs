@@ -3,7 +3,8 @@
 //! working tokenizer, never a panic; a built tokenizer encodes and decodes random input without
 //! panicking (`docs/specs/pipelines.md` §2.3, CLAUDE.md "No panics on untrusted input").
 //!
-//! Deterministic (fixed seeds, own PRNG). The short loops run in CI; the long ones are `#[ignore]`:
+//! Deterministic (fixed seeds, own PRNG). The short loops run in CI; the long ones are `#[ignore]`
+//! (named `long_fuzz_*`, which the lavapipe job skips):
 //! `cargo test --release -p polypous-pipelines --test fuzz -- --ignored`.
 //!
 //! Panics are caught and become errors (`panic in the tokenizer: …`, pipelines.md §2.3), so a panic
@@ -133,6 +134,11 @@ thread_local! {
     static PANICS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Whether a panic location is a file of the `tokenizers` crate (either path separator).
+fn in_tokenizers_crate(loc: &str) -> bool {
+    loc.replace('\\', "/").contains("/tokenizers-")
+}
+
 fn install_panic_hook() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -147,7 +153,7 @@ fn install_panic_hook() {
                 .map(|s| (*s).to_string())
                 .or_else(|| info.payload().downcast_ref::<String>().cloned())
                 .unwrap_or_default();
-            if loc.contains("/tokenizers-") {
+            if in_tokenizers_crate(&loc) {
                 PANICS.with(|p| p.borrow_mut().push((loc, msg)));
             } else {
                 // Not the crate's: let the default hook print it (and the loop fail).
@@ -182,7 +188,7 @@ impl Tally {
             Err(_) => self.refused += 1,
         }
         for (loc, msg) in PANICS.with(|p| std::mem::take(&mut *p.borrow_mut())) {
-            if loc.contains("/tokenizers-") {
+            if in_tokenizers_crate(&loc) {
                 self.crate_panics.push(format!("{what}: {msg} at {loc}"));
             } else {
                 self.panics.push(format!("{what}: panic at {loc}: {msg}"));
@@ -590,12 +596,12 @@ fn tokenizer_json_short() {
 
 #[test]
 #[ignore = "long fuzz run"]
-fn gguf_metadata_long() {
+fn long_fuzz_gguf_metadata() {
     fuzz_gguf(100_000, 0x10_0148);
 }
 
 #[test]
 #[ignore = "long fuzz run"]
-fn tokenizer_json_long() {
+fn long_fuzz_tokenizer_json() {
     fuzz_hf(30_000, 0x10_0149);
 }

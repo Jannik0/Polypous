@@ -66,7 +66,28 @@ jobs:
           rustup toolchain install
           rustc --version && cargo --version
 
+      # Also keeps the fetched tokenizer vocabularies (fixtures/cache) between runs. A stale copy
+      # is harmless: fetch_fixtures.py checks every cached file's SHA-256 against the manifest and
+      # downloads it again if it differs.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-directories: fixtures/cache
+
+      # Tokenizer vocabularies for the reference tests of polypous-pipelines (docs/testing-strategy.md
+      # §3.14; owner decision on PR 186): the small entries that need no token. These are llama.cpp's
+      # four test vocabularies, the HF files and the hosted vocabulary-only GGUF files of
+      # Mistral v0.3, Phi-3 and Qwen2.5, and the tiny model's tokenizer files with its Q4_K_M GGUF
+      # (the tiny `gguf` fixture's vocabulary), about 35 MB. Not fetched: the gated Llama 3 and
+      # Gemma 2 HF files (no token in CI) and their model GGUF files (4.9 GB, 1.7 GB). Their tests
+      # skip and run locally.
+      - name: Fetch tokenizer vocabularies
+        run: |
+          py=$(command -v python3 || command -v python)
+          "$py" tools/reference/fetch_fixtures.py \
+            ggml-vocab-llama-bpe ggml-vocab-llama-spm ggml-vocab-qwen2 ggml-vocab-phi-3 \
+            'tokenizer-mistral_v03-*' 'tokenizer-phi3-*' 'tokenizer-qwen25-*' \
+            llm-tiny-llama_mha-tokenizer.json llm-tiny-llama_mha-tokenizer_config.json \
+            llm-tiny-llama_mha-q4_k_m.gguf
 
       - name: Select CPU feature set
         id: features
@@ -166,12 +187,14 @@ jobs:
       # `#[ignore = "mnist"]` tests (testing-strategy.md §3.8): they need the downloaded MNIST
       # data and minutes of CPU training, and run in the M2 exit check instead. `--skip long_fuzz`
       # leaves out `polypous-polyp`'s `#[ignore = "long fuzz run"]` test, which takes minutes and
-      # runs by hand (its short version runs in every job).
+      # runs by hand (its short version runs in every job); it also leaves out polypous-pipelines'
+      # `long_fuzz_*` tokenizer loops. `--skip long_limit_` leaves out its largest limit test, which
+      # builds a tokenizer with 4,194,304 merges.
       - name: cargo test --features polypous-cli/vulkan
         if: steps.features.outputs.available == 'true'
         env:
           POLYPOUS_TEST_SOFTWARE_VULKAN: "1"
-        run: cargo test --workspace --locked ${{ steps.features.outputs.args }} -- --include-ignored --skip mnist --skip long_fuzz --nocapture
+        run: cargo test --workspace --locked ${{ steps.features.outputs.args }} -- --include-ignored --skip mnist --skip long_fuzz --skip long_limit_ --nocapture
 
       - name: Skip Vulkan tests (feature not available yet)
         if: steps.features.outputs.available != 'true'

@@ -7,6 +7,21 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The tokenizer component of text generation in `polypous-pipelines` (#148, pipelines.md §2.3):
+  `Tokenizer` built from a GGUF file's `tokenizer.ggml.*` metadata (`gpt2` byte-level BPE with
+  the `llama-bpe`/`llama3`/`llama-v3` and `qwen2` pre-tokenizers; `llama` SentencePiece-style BPE
+  with byte fallback and merges derived from the scores; the Phi-3 rule and the `▁` prefix logic
+  of llama.cpp) or from an HF directory's `tokenizer.json` with `tokenizer_config.json`,
+  `generation_config.json` and `config.json` (`auto` picks by source). It gives `n_vocab`,
+  `encode` with special tokens parsed, BOS/EOS and whether they are added, the EOG set, the byte
+  piece of each id, the reply text, an incremental `Detokenizer` that holds back an incomplete
+  UTF-8 sequence, and `split_special`/`encode_fragments` for tokenizing fragments with
+  special-token parsing off (§2.2.1). It is built on the `tokenizers` crate (0.23.2, default
+  features off, `fancy-regex`; no C code), and panics inside it become errors. The limits on
+  vocabulary, merges, added tokens, token length and file sizes are checked before anything large
+  is read or built. Token ids equal llama.cpp's and Python `tokenizers`' on the T7 fixtures.
+- `polyp validate --weights` and `polypous::polyp::validate` build the definition's tokenizer and
+  report `unsupported_tokenizer` when it can't be used (polyp-format.md §12 step 6).
 - `.polyp` architecture definitions in `polypous-polyp` (#147, polyp-format.md): parsing under
   every limit of §3.3 with every error collected as a diagnostic with its JSON pointer (§3.4);
   the expression language with static type checking of every expression and template string and
