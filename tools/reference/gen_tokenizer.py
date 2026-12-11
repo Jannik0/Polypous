@@ -98,6 +98,13 @@ CMAKE_FLAGS = (
 )
 LIBS = ("src/libllama.a", "ggml/src/libggml.a", "ggml/src/libggml-cpu.a", "ggml/src/libggml-base.a")
 PROGRAM = "llamacpp_tokenize"
+# How the gguf `decoded` is made from llama.cpp (testing-strategy.md §3.14):
+# "detokenize": llama_detokenize(ids, remove_special = false, unparse_special = false), which
+#   strips the leading space from the first id's piece only and applies the vocabulary's
+#   clean_spaces;
+# "pieces": llama_token_to_piece(id, lstrip, special = false) concatenated, lstrip = 1 for the
+#   first id when the vocabulary strips a leading space (llama.cpp's streaming), no clean-up.
+GGUF_DECODE = "detokenize"
 PROGRAM_SOURCE = os.path.join(HERE, "llamacpp_tokenize.cpp")
 # llama.cpp's tokenizer test inputs (identical for the four vocabularies pipelines.md §2.9 names)
 # and their expected ids (`add_special = false`, `parse_special = false`, as tests/test-tokenizer-0.cpp).
@@ -1225,7 +1232,10 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
                 strip = gguf_strips_leading_space(src.gguf_bytes[f.name])
                 disagree, hf_differ = [], []
                 for c, raw, ps in zip(cases, texts, pieces):
-                    c["decoded"] = raw.decode("utf-8", "replace")
+                    streamed = gguf_streamed(ps, strip)
+                    if streamed != raw:
+                        report.add(f"{f.name}/gguf: detokenize and pieces differ on {c['case']}: {raw!r} vs {streamed!r}")
+                    c["decoded"] = (raw if GGUF_DECODE == "detokenize" else streamed).decode("utf-8", "replace")
                     spec = b"".join(ps)
                     if strip and spec.startswith(b" "):
                         spec = spec[1:]
@@ -1283,6 +1293,15 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
         write_bytes(os.path.join(out, "builtins.json"), fixture_text(builtins_doc(renders, chats, versions)).encode("utf-8"))
         n_files += 1
     return n_files, src
+
+
+def gguf_streamed(pieces: list[bytes], strip: bool) -> bytes:
+    """The pieces concatenated, the first one with up to one leading space removed when the
+    vocabulary strips it (llama_token_to_piece's lstrip = 1 for the first id only)."""
+    if not pieces:
+        return b""
+    first = pieces[0][1:] if strip and pieces[0].startswith(b" ") else pieces[0]
+    return first + b"".join(pieces[1:])
 
 
 def gguf_strips_leading_space(gguf: bytes) -> bool:
