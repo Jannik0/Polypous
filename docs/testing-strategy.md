@@ -1208,7 +1208,8 @@ skip_special_tokens=True)`; for `gguf` llama.cpp's pieces on the same vocabulary
 by token as its streaming does (owner decision on #148: the GGUF token types, not HF's, decide which
 pieces are empty): `llama_token_to_piece(vocab, id, lstrip, special = false)` of each id,
 concatenated, with `lstrip = 1` for the first generated id's piece only when the vocabulary strips
-a leading space (`llama` with `add_space_prefix`), and no `clean_spaces`; the bytes as UTF-8 with
+a leading space (`llama` with `add_space_prefix`; no fixture vocabulary sets the prepend scheme
+`first`, and pipelines.md §2.3.5 gives the general rule), and no `clean_spaces`; the bytes as UTF-8 with
 U+FFFD for each invalid sequence. Not for the `llamacpp_*` vocabularies. `gguf` `decoded` differs
 from transformers' decode of the same ids in 10 cases: Phi-3's `<|user|>`/`<|assistant|>`
 (user-defined in the GGUF) and `</s>` (control in the GGUF), `</s>` as an EOG token of Qwen2.5 and
