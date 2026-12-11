@@ -11,12 +11,18 @@
 // process per vocabulary does all of it.
 //
 // Usage: llamacpp_tokenize VOCAB.gguf REQUESTS.json OUT.json
-//   REQUESTS.json: {"requests": [{"text": "...", "add_special": bool, "parse_special": bool}, ...]}
+//   REQUESTS.json: {"requests": [{"text": "...", "add_special": bool, "parse_special": bool}
+//                                 or {"detokenize": [id, ...]} or {"pieces": [id, ...]}, ...]}
 //   OUT.json: {"n_vocab", "bos", "eos", "eot", "add_bos", "add_eos",
 //              "special": [{"id", "text", "attr"}, ...]   tokens whose attribute has CONTROL,
 //                                                          USER_DEFINED or UNKNOWN, in id order,
 //              "eog": [id, ...],
-//              "results": [[id, ...], ...]}                 one per request, in order.
+//              "results": [...]}                            one per request, in order: the ids of a
+//                                                          tokenize request; for "detokenize" the bytes
+//                                                          of llama_detokenize(ids, remove_special =
+//                                                          false, unparse_special = false) as hex; for
+//                                                          "pieces" each id's llama_token_to_piece(id,
+//                                                          lstrip = 0, special = false) as hex.
 // Texts are UTF-8; the JSON reader rejects invalid UTF-8, which no request contains.
 
 #include "llama.h"
@@ -37,6 +43,39 @@ static void quiet_log(enum ggml_log_level level, const char * text, void *) {
     if (level == GGML_LOG_LEVEL_ERROR) {
         fputs(text, stderr);
     }
+}
+
+static std::string hex(const char * p, size_t n) {
+    static const char * digits = "0123456789abcdef";
+    std::string out;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = static_cast<unsigned char>(p[i]);
+        out.push_back(digits[c >> 4]);
+        out.push_back(digits[c & 15]);
+    }
+    return out;
+}
+
+static std::string detokenize(const llama_vocab * vocab, const std::vector<llama_token> & ids) {
+    std::vector<char> buf(16 * ids.size() + 16);
+    int32_t n = llama_detokenize(vocab, ids.data(), static_cast<int32_t>(ids.size()), buf.data(),
+                                 static_cast<int32_t>(buf.size()), false, false);
+    if (n < 0) {
+        buf.resize(static_cast<size_t>(-n));
+        n = llama_detokenize(vocab, ids.data(), static_cast<int32_t>(ids.size()), buf.data(),
+                             static_cast<int32_t>(buf.size()), false, false);
+    }
+    return hex(buf.data(), static_cast<size_t>(n));
+}
+
+static std::string piece(const llama_vocab * vocab, llama_token id) {
+    std::vector<char> buf(256);
+    int32_t n = llama_token_to_piece(vocab, id, buf.data(), static_cast<int32_t>(buf.size()), 0, false);
+    if (n < 0) {
+        buf.resize(static_cast<size_t>(-n));
+        n = llama_token_to_piece(vocab, id, buf.data(), static_cast<int32_t>(buf.size()), 0, false);
+    }
+    return hex(buf.data(), static_cast<size_t>(n));
 }
 
 static bool tokenize(const llama_vocab * vocab, const std::string & text, bool add_special, bool parse_special,
@@ -110,6 +149,18 @@ int main(int argc, char ** argv) {
     json results = json::array();
     std::vector<llama_token> ids;
     for (const auto & r : requests.at("requests")) {
+        if (r.contains("detokenize")) {
+            results.push_back(detokenize(vocab, r.at("detokenize").get<std::vector<llama_token>>()));
+            continue;
+        }
+        if (r.contains("pieces")) {
+            json ps = json::array();
+            for (const auto id : r.at("pieces").get<std::vector<llama_token>>()) {
+                ps.push_back(piece(vocab, id));
+            }
+            results.push_back(ps);
+            continue;
+        }
         const std::string text = r.at("text").get<std::string>();
         if (!tokenize(vocab, text, r.at("add_special").get<bool>(), r.at("parse_special").get<bool>(), ids)) {
             fprintf(stderr, "error: llama_tokenize failed on a request of %zu bytes\n", text.size());

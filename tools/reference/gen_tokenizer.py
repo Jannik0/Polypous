@@ -700,6 +700,15 @@ class LlamaVocab:
         res = self._run([{"text": t, "add_special": a, "parse_special": p} for t, a, p in requests])["results"]
         return [list(r) for r in res]
 
+    def detokenize_many(self, ids: list[list[int]]) -> tuple[list[bytes], list[list[bytes]]]:
+        """llama.cpp's llama_detokenize(ids, remove_special = false, unparse_special = false) of each
+        list, and each id's piece (llama_token_to_piece(id, lstrip = 0, special = false))."""
+        if not ids:
+            return [], []
+        res = self._run([{"detokenize": x} for x in ids] + [{"pieces": x} for x in ids])["results"]
+        n = len(ids)
+        return [bytes.fromhex(h) for h in res[:n]], [[bytes.fromhex(h) for h in r] for r in res[n:]]
+
     def text_of(self, token_id: int | None) -> str | None:
         return None if token_id is None or token_id < 0 else self.text.get(token_id)
 
@@ -1209,15 +1218,33 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
                 cases = []
                 for i, c in enumerate(corpus):
                     ids, ids_s = res[2 * i], res[2 * i + 1]
-                    cases.append({"case": c["name"], "ids": ids, "ids_add_special": ids_s, "decoded": hf.decode(ids)})
+                    cases.append({"case": c["name"], "ids": ids, "ids_add_special": ids_s})
+                # decoded: llama.cpp's detokenizer (the gguf reference of pipelines.md 2.3.5),
+                # checked against 2.3.5's rule on llama.cpp's own pieces.
+                texts, pieces = v.detokenize_many([c["ids"] for c in cases])
+                strip = gguf_strips_leading_space(src.gguf_bytes[f.name])
+                disagree, hf_differ = [], []
+                for c, raw, ps in zip(cases, texts, pieces):
+                    c["decoded"] = raw.decode("utf-8", "replace")
+                    spec = b"".join(ps)
+                    if strip and spec.startswith(b" "):
+                        spec = spec[1:]
+                    if spec != raw:
+                        disagree.append(f"{c['case']} (llama.cpp {raw!r}, 2.3.5 {spec!r})")
+                    if c["decoded"] != hf.decode(c["ids"]):
+                        hf_differ.append(c["case"])
+                report.add(f"{f.name}/gguf: llama.cpp's detokenizer and pipelines.md 2.3.5's rule disagree on "
+                           f"{len(disagree)} cases: {'; '.join(disagree)}")
+                report.add(f"{f.name}/gguf: decoded differs from the HF tokenizer's decode on {len(hf_differ)} cases: "
+                           f"{', '.join(hf_differ)}")
                 cross_check_corpus(report, f.name, corpus, cases, hf)
                 doc = tokenizer_doc(f.name, "gguf", f.description, dict(src.vocab_record[f.name]),
                                     f"llama.cpp {LLAMA_CPP_COMMIT[:7]}: llama_tokenize(vocab, text, add_special, parse_special=true) "
-                                    f"on a vocabulary-only load; decoded: transformers {versions['transformers']} "
-                                    f"AutoTokenizer.decode(ids, skip_special_tokens=True) with the family's HF tokenizer",
+                                    "on a vocabulary-only load; decoded: llama_detokenize(vocab, ids, remove_special=false, "
+                                    "unparse_special=false) on the same load, as UTF-8 with U+FFFD for invalid sequences",
                                     {**gguf_facts(v), "llama_cpp": build}, cases,
                                     "ids: add_special=false; ids_add_special: true. Special tokens are parsed in both. decoded: "
-                                    "the HF tokenizer's decode of ids (the same vocabulary).", versions)
+                                    "llama.cpp's detokenization of ids (pipelines.md 2.3.5).", versions)
                 write_bytes(os.path.join(out, f.name, "gguf.json"), fixture_text(doc).encode("utf-8"))
                 n_files += 1
             if not f.chat:
@@ -1256,6 +1283,15 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
         write_bytes(os.path.join(out, "builtins.json"), fixture_text(builtins_doc(renders, chats, versions)).encode("utf-8"))
         n_files += 1
     return n_files, src
+
+
+def gguf_strips_leading_space(gguf: bytes) -> bool:
+    """pipelines.md 2.3.5: the reply bytes lose one leading space for `llama` with add_space_prefix
+    (default true)."""
+    if metadata_value(gguf, "tokenizer.ggml.model") != "llama":
+        return False
+    v = metadata_value(gguf, "tokenizer.ggml.add_space_prefix")
+    return True if v is None else bool(v)
 
 
 def check_metaspace(gguf: bytes, family: str) -> None:
