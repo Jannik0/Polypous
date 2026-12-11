@@ -682,3 +682,44 @@ fn tokenizer_is_send_sync_and_clone() {
     let h = std::thread::spawn(move || t2.encode("ab ab", false).unwrap());
     assert_eq!(h.join().unwrap(), t.encode("ab ab", false).unwrap());
 }
+
+#[test]
+fn fim_pad_repo_and_file_separator_join_the_eog_set() {
+    let base = bpe();
+    let Some((_, V::Strs(mut toks))) = base
+        .0
+        .iter()
+        .find(|(k, _)| k == "tokenizer.ggml.tokens")
+        .cloned()
+    else {
+        unreachable!()
+    };
+    toks.extend(
+        ["<|fim_pad|>", "<PAD>", "<|repo_name|>", "<|file_sep|>"]
+            .iter()
+            .map(|t| t.to_string()),
+    );
+    let mut types = vec![1; 256];
+    types.extend([1, 1, 1, 3, 3, 1, 4, 4, 4, 4, 4]);
+    let m = base
+        .set("tokenizer.ggml.tokens", V::Strs(toks))
+        .set("tokenizer.ggml.token_type", V::I32s(types));
+    // By name: the first name of llama.cpp's list that is a token.
+    let t = m.build().unwrap();
+    assert_eq!(t.eog(), [260, 261, 263, 265, 266]);
+    assert!(t.is_control(263) && !t.is_control(264));
+    assert_eq!(t.piece(263), Some(&b""[..]));
+    // The metadata key wins; an out-of-range key falls back to the names, with a warning.
+    let t = m
+        .clone()
+        .set("tokenizer.ggml.fim_pad_token_id", V::U32(264))
+        .build()
+        .unwrap();
+    assert_eq!(t.eog(), [260, 261, 264, 265, 266]);
+    let t = m
+        .set("tokenizer.ggml.fim_sep_token_id", V::U32(9999))
+        .build()
+        .unwrap();
+    assert_eq!(t.eog(), [260, 261, 263, 265, 266]);
+    assert!(t.warnings().iter().any(|w| w.contains("fim_sep_token_id")));
+}

@@ -47,6 +47,32 @@ const EOG_NAMES: [&str; 9] = [
     "<eos>",
 ];
 
+/// llama.cpp's fill-in-the-middle pad, repository and file-separator tokens (owner decision on
+/// #148: they join the EOG set, as at the D4 commit, `llama_vocab::impl::load`): the metadata key,
+/// and when it is absent (or not a valid id), the texts that are looked up instead. llama.cpp takes
+/// the first text it meets while iterating an unordered map; Polypous takes the first text of the
+/// list that is a token (the same whenever a vocabulary has only one of them).
+const FIM_EOG: [(&str, &[&str]); 3] = [
+    (
+        "tokenizer.ggml.fim_pad_token_id",
+        &["<|fim_pad|>", "<fim-pad>", "<fim_pad>", "<PAD>", "[PAD]"],
+    ),
+    (
+        "tokenizer.ggml.fim_rep_token_id",
+        &[
+            "<|fim_repo|>",
+            "<|repo_name|>",
+            "<fim-repo>",
+            "<REPO>",
+            "<reponame>",
+        ],
+    ),
+    (
+        "tokenizer.ggml.fim_sep_token_id",
+        &["<|file_sep|>", "<|plamo:file_separator|>"],
+    ),
+];
+
 /// Special tokens that keep the whitespace after them under the Phi-3 rule (§2.3.1 step 1).
 const PHI3_NO_STRIP: [&str; 3] = ["<unk>", "<s>", "<|endoftext|>"];
 
@@ -368,6 +394,15 @@ pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
         .collect();
     for name in EOG_NAMES {
         if let Some(&id) = lookup.get(name) {
+            eog.push(i128::from(id));
+        }
+    }
+    for (key, names) in FIM_EOG {
+        let id = match get_id(file, key, n_vocab, &mut warnings)? {
+            Some(id) => Some(id),
+            None => names.iter().find_map(|n| lookup.get(n).copied()),
+        };
+        if let Some(id) = id {
             eog.push(i128::from(id));
         }
     }
