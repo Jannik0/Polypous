@@ -7,7 +7,8 @@ Planned (see [roadmap](../docs/roadmap.md)):
 
 | File | Families | Milestone |
 |---|---|---|
-| `llama.polyp` | Llama 2/3, Mistral | M3 |
+| `llama.polyp` | Llama 2/3 (also Mistral GGUF files, which the converter writes as `llama`) | M3 |
+| `mistral.polyp` | Mistral (HF; GGUF when selected explicitly) | M3 |
 | `qwen2.polyp` | Qwen2 / Qwen2.5 | M3 |
 | `gemma2.polyp` | Gemma 2 | M3 |
 | `phi3.polyp` | Phi-3 | M3 |
