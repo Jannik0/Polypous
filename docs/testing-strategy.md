@@ -1303,7 +1303,8 @@ alternation and `system` errors of `mistral` and `gemma`, and Phi-3's dropped sy
 
 **How a consumer test compares** (exactly; there is no tolerance):
 - *Tokenizer* (`<family>/<source>.json`, #148): build the source's tokenizer from the `vocabulary`
-  entry (`gguf`: the GGUF file; `hf`: the directory of the two HF files); for every corpus case,
+  entry (`gguf`: the GGUF file, with the tokenizer component of the definition that loads it, below;
+  `hf`: the directory of the two HF files); for every corpus case,
   `encode(text, false)` equals `ids` and `encode(text, true)` equals `ids_add_special`; `n_vocab`,
   `bos`, `eos`, `add_bos`, `add_eos` and (`gguf`) the EOG set equal the file's. Detokenization:
   the reply text (pipelines.md §2.3.5) of `ids` equals `decoded`.
@@ -1316,6 +1317,18 @@ alternation and `system` errors of `mistral` and `gemma`, and Phi-3's dropped sy
   `eos_token` from that chat file, renders `text` or raises `error`'s message.
 - The `llamacpp_*` files test the `gguf` construction on llama.cpp's own vocabularies (with the
   Polypous corpus too).
+- *The token lists of a `gguf` tokenizer* ([pipelines.md §2.3.6](specs/pipelines.md#236-token-lists-of-the-definition))
+  come from the tokenizer component of the definition that loads the vocabulary: `llama.polyp` for
+  `llama3`, `mistral_v03`, `tiny`, `llamacpp_llama_bpe` and `llamacpp_llama_spm`; `qwen2.polyp` for
+  `qwen25` and `llamacpp_qwen2`; `gemma2.polyp` for `gemma2`; `phi3.polyp` for `phi3` and
+  `llamacpp_phi_3`. The test reads them from `crates/polypous-pipelines/tests/data/tokenizer_components.json`
+  (test data, not a fixture: hand-written from pipelines.md §2.3.6's table as
+  `{"definitions": {file name: its components.tokenizer object}, "families": {fixture family: file
+  name}}`), each component parsed as the `.polyp`'s tokenizer component is. For every definition
+  that exists in `polyps/` (or as the test copy of `polypous-polyp`), a test checks that its
+  tokenizer component equals the copy, so the two can't drift; a family's fixture then tests its
+  definition's lists against llama.cpp. A vocabulary built without lists (no definition) has only
+  its metadata's EOG ids and token types.
 
 **Measured cross-checks** (evidence, `gen_tokenizer.py --report`; not tests of Polypous):
 - `hf` vs `gguf` ids on the corpus (`add_special = false`): identical for Llama 3, Gemma 2, Phi-3
@@ -1325,8 +1338,8 @@ alternation and `system` errors of `mistral` and `gemma`, and Phi-3's dropped sy
   before an existing `▁`; with a `Prepend("▁")` normalizer per fragment instead, `tokenizers`
   gives llama.cpp's ids on all 105. Qwen2.5 differs on 4 of 105: `nfd` and `combining_marks` (the HF normalizer composes
   to NFC, llama.cpp doesn't), and two cases with `</s>`, a plain vocabulary token (id 128247) that
-  llama.cpp puts in the EOG set by name and so splits as a control token (pipelines.md §2.3.4's list
-  does the same); without NFC, only those two remain.
+  llama.cpp puts in the EOG set by name and so splits as a control token (`qwen2.polyp`'s
+  `eog_tokens`, pipelines.md §2.3.6, do the same); without NFC, only those two remain.
 - transformers' tokenizer objects equal `tokenizer.json` on every case except Phi-3's (above): 25
   of 105 corpus cases and 156 of 166 chat prompts; decoding agrees.
 - transformers 5.24.1's own `apply_chat_template(..., sanitize_control_tokens=True)` treats
