@@ -194,6 +194,7 @@ counts before expanding (§9.4).
 | Array hyperparameters (`int[]`, `float[]`) | ≤ 65,536 elements | `metadata_type` |
 | Pipeline components | ≤ 16 | `too_many_items` |
 | Token texts per list of the tokenizer component (`eog_tokens`, each `fim_tokens` group, `strip_after_special.except`; §11.2) | ≤ 64 | `too_many_items` |
+| `pre_tokenizers` entries of the tokenizer component (§11.2); their keys; their patterns | ≤ 64; 1–256 bytes; 1–4,096 bytes, compiled within pipelines.md §2.3.9's limits (NFA ≤ 1 MiB each, nesting ≤ 64) | `too_many_items`; `string_too_long`; `string_too_long`, `invalid_component` |
 | An instantiated graph | the limits of graph-ir.md §4.3 | the Graph IR's codes (§9.4) |
 
 `too_many_items` reports the pointer of the list or object.
@@ -953,8 +954,9 @@ Values in `io`, `context`, `components` and `defaults` are JSON values of their 
 strings among them are template strings (§5.1), evaluated after the hyperparameters, so a number
 may also be written as a whole-string expression (`"${min(max_ctx, 4096)}"`). The exceptions are
 the `template` of an `inline` chat template and of a `from_model` chat template's `fallback`
-(pipelines.md §2.4), which are Jinja text, and the token texts of the tokenizer component
-(pipelines.md §2.3.6); they are taken verbatim. The task `graph`
+(pipelines.md §2.4), which are Jinja text, the token texts of the tokenizer component
+(pipelines.md §2.3.6) and its `pre_tokenizers` patterns (pipelines.md §2.3.8), in which `$` is a
+regex anchor; they are taken verbatim. The task `graph`
 has no other fields: the model is used through `Model::run` (public-api.md §1.3).
 
 A component is an object with `kind` (a component kind of the role, [pipelines.md §2](pipelines.md#2-task-text-generation);
@@ -995,7 +997,11 @@ The **tokenizer component** of kind `auto` or `gguf` may carry the family's toke
 end-of-generation tokens), `fim_tokens` (the FIM groups `pre`, `suf`, `mid`, `pad`, `rep`, `sep`,
 each a list of texts), `strip_after_special` (`{"except": [texts]}`), and `add_bos` and `add_eos`
 (bools, [pipelines.md §2.3.7](pipelines.md#237-bos-and-eos-defaults-of-the-definition), used when
-the file lacks `tokenizer.ggml.add_bos_token` / `add_eos_token`). They hold the per-family
+the file lacks `tokenizer.ggml.add_bos_token` / `add_eos_token`), and `pre_tokenizers` (a `gpt2`
+file's `tokenizer.ggml.pre` value → `{"pattern", "ignore_merges", "add_bos"}`,
+[pipelines.md §2.3.8](pipelines.md#238-pre-tokenizer-patterns-of-the-definition)). The patterns are
+compiled when the definition is validated: one outside the language of pipelines.md §2.3.9, or over
+its compile limits, is `invalid_component` naming the entry. They hold the per-family
 knowledge that llama.cpp compiles in, as data, so a new family needs no Polypous change; the model
 file's metadata stays the primary source. Their limits (§3.3) are checked when the definition is
 validated, without a model; an empty text, a `fim_tokens` group other than those six, or a list on

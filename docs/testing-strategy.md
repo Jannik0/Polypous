@@ -1370,6 +1370,19 @@ definition the file names. Until it is regenerated, the file holds the built-in 
   (`Ġ`, `<`, `|`, … instead of `Ġ<|`, …), so it differs from §2.2.1 (which tokenizes the restored
   fragment as a whole) wherever such a text touches other text; it is not used as a reference.
 
+**Long white space (to be added, ADR-0016 gap 1).** pipelines.md §2.9 expects a corpus case
+`long_whitespace`: 1,000,000 spaces followed by `x yz` (register finding M3-9: `tokenizers`
+mis-splits it today). Its text is about 1 MB and its ids are long runs of one space token, so it
+doesn't fit the corpus's one-line layout and the size budget as an ordinary case. The generator's
+owner (the #140 follow-up) adds it with the text given as a construction (for example
+`{"repeat": " ", "count": 1000000, "suffix": "x yz"}`, expanded by the generator and the consumer
+test alike) and its `ids` and `ids_add_special` run-length encoded (`[[id, count], …]`), from the
+same references (llama.cpp for `gguf`, Python `tokenizers` for `hf`; the generator stops if a
+reference errors or its pieces differ from pipelines.md §2.3.9's), and `decoded` as the length of
+the decoded text plus its last 16 characters. `check_fixtures.py` learns the two encodings.
+Fixtures and generator are unchanged until then; the splitter's unit test (pipelines.md §2.9)
+checks the three pieces meanwhile.
+
 **Generating and checking.**
 
 ```bash
