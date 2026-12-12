@@ -50,7 +50,7 @@ Planned Cargo workspace under `crates/`:
 | `polypous-quant` | Quantized tensor representation, GGUF block formats, dequantization, quantized matmul/matvec kernels (CubeCL for GPUs, SIMD Rust for CPU) | `backend`, `cubecl`, `rayon` |
 | `polypous-runtime` | Graph interpreter ([spec](specs/runtime.md)), executable plan compilation, placement planner, weight residency (resident / streamed), prefetching, KV/state management | `ir`, `backend`, `quant`, `formats` |
 | `polypous-train` | Training ([spec](specs/training.md)): config and its validation, the param store, initial values, datasets, losses, metrics, optimizers, schedules and gradient clipping (own code on `DynTensor` ops, no Burn, ADR-0014), the training loop, checkpoints, events | `ir`, `formats`, `runtime`, `backend` |
-| `polypous-pipelines` | Task pipelines and their built-in components (tokenizers, chat templates, samplers, mel spectrogram, diffusion schedulers, image codecs) | `runtime`, `polyp` |
+| `polypous-pipelines` | Task pipelines and their built-in components (tokenizers, chat templates, samplers, mel spectrogram, diffusion schedulers, image codecs) | `runtime`, `polyp`, `formats` (GGUF tokenizer metadata) |
 | `polypous` | Public facade: `Engine`, `Model`, `Session`, `Pipeline`, `Trainer`, events, errors | all of the above |
 | `polypous-cli` | `polyp` developer CLI: inspect files, validate `.polyp`, probe devices, plan placement, run pipelines, benchmark | `polypous` |
 | `polypous-capi` (M7) | Stable C ABI over the facade (handles, JSON configs, callbacks) | `polypous` |

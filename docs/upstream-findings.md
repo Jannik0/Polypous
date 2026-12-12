@@ -102,6 +102,12 @@ detail; this register is the numbered list behind them. How findings are handled
 | M3-3 | Mesa lavapipe (Ubuntu 25.2.x, llvmpipe with LLVM 20): CubeCL's `fma()` (SPIR-V `Fma`) is not fused; every result equals separate rounding. Vulkan allows that. The NVIDIA and Intel Vulkan drivers and CUDA fuse it | #129, PR 131 (`spike_q3_fma_contraction`: `explicit_fma_separate=65536` on lavapipe, `explicit_fma_fused=65536` on the three GPUs of the reference machine) | None needed: no kernel relies on fused rounding (ADR-0015) | Not reported (allowed by Vulkan; another project) | No |
 | M3-4 | Mesa lavapipe (Ubuntu 25.2.x): `maxStorageBufferRange` is 128 MiB, which caps every CubeCL buffer and every Burn tensor there (CubeCL's `max_page_size`); a larger allocation returns a handle, and CubeCL reports "can't allocate buffer of size: N" only at the next read. The reference machine's limits: `cuda:0` 1535.9 MiB, Vulkan RTX 3060 5994 MiB, Iris Xe 1024 MiB (M3-7) | #129, PR 131 (`spike_q4_buffer_limits`) | Sizes are checked against the device's largest buffer before allocating, and large quantized tensors are split into row chunks (ADR-0015, decision 4) | Not reported (Mesa's limit and CubeCL's deferred errors: design choices) | No |
 
+## Other libraries
+
+| ID | What | Found in | Workaround in Polypous | Upstream | Re-check |
+|---|---|---|---|---|---|
+| M3-8 | The `tokenizers` crate 0.23.2 panics while building a `BPE` model from a `tokenizer.json` whose `continuing_subword_prefix` is longer than a part of a merge: an integer underflow in debug builds, a slice index out of range in release builds | #148, PR 198 (the seeded `tokenizer.json` fuzz loop of `polypous-pipelines`: 2 of 1,000 cases in CI, 27 of 30,000 in the long run) | Every call into `tokenizers` runs under `catch_unwind`; a panic while building is `unsupported_tokenizer` (pipelines.md §2.3). M3's families don't set the field | Not reported (another project) | Yes: on a `tokenizers` update, whether the fuzz loop still catches panics |
+
 ## Build and supply chain
 
 | ID | What | Found in | Workaround in Polypous | Upstream | Re-check |
