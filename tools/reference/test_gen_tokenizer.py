@@ -6,8 +6,9 @@ Run with: python -m unittest discover -s tools/reference -v
 
 Everything here runs with the standard library only (in CI): the corpus and the chat cases
 against the committed fixtures, llama.cpp's special-token split (`llama_partition`), the
-placeholders of pipelines.md §2.2.1, the vocabulary-only GGUF writer, the fixture layout and the
-fixture check. The generator itself needs transformers, tokenizers, llama.cpp and network access,
+placeholders of pipelines.md §2.2.1, the vocabulary-only GGUF writer, the fixture layout, the long
+cases' encodings, the fallback texts of pipelines.md §2.4 and their test-data copy, and the fixture
+check. The generator itself needs transformers, tokenizers, llama.cpp and network access,
 and runs locally (`gen_tokenizer.py --llama-cpp ... --check`).
 """
 
@@ -84,6 +85,86 @@ class CorpusTest(unittest.TestCase):
                 path = os.path.join(fam, f"{source}.json")
                 if os.path.isfile(os.path.join(COMMITTED, path)):
                     self.assertEqual([c["case"] for c in load(path)["cases"]], names, path)
+
+
+class LongCasesTest(unittest.TestCase):
+    def test_committed_long_cases_are_the_generator_s(self) -> None:
+        self.assertEqual(load("corpus.json")["long_cases"], gt.long_corpus())
+        text = fixturelib.long_case_text(gt.LONG_CASES[0]["construction"])
+        self.assertEqual((len(text), text[:3], text[-5:]), (1000004, "   ", " x yz"))
+        self.assertEqual(gt.LONG_PIECES["long_whitespace"][-1][1], len(text))
+
+    def test_every_tokenizer_file_has_the_long_cases(self) -> None:
+        names = [c["name"] for c in load("corpus.json")["long_cases"]]
+        for fam in sorted(os.listdir(COMMITTED)):
+            for source in ("hf", "gguf"):
+                path = os.path.join(fam, f"{source}.json")
+                if os.path.isfile(os.path.join(COMMITTED, path)):
+                    self.assertEqual([c["case"] for c in load(path)["long_cases"]], names, path)
+
+    def test_run_lengths(self) -> None:
+        self.assertEqual(fixturelib.run_lengths([]), [])
+        self.assertEqual(fixturelib.run_lengths([5, 5, 5, 2, 5]), [[5, 3], [2, 1], [5, 1]])
+        self.assertEqual(fixturelib.expand_run_lengths([[5, 3], [2, 1]]), [5, 5, 5, 2])
+        self.assertEqual(fixturelib.decoded_summary("ab"), {"length": 2, "end": "ab"})
+        self.assertEqual(fixturelib.decoded_summary("x" * 20 + "\U0001f600"), {"length": 21, "end": "x" * 15 + "\U0001f600"})
+
+    def test_bad_constructions(self) -> None:
+        for bad in ({"repeat": "", "count": 1, "suffix": ""}, {"repeat": " ", "count": 0, "suffix": ""},
+                    {"repeat": " ", "count": True, "suffix": ""}, {"count": 1, "repeat": " ", "suffix": ""},
+                    {"repeat": " ", "count": fixturelib.LONG_MAX_CHARS + 1, "suffix": ""}):
+            with self.assertRaises(ValueError):
+                fixturelib.long_case_text(bad)
+
+    def test_the_regex_families_match_the_spec_s_patterns(self) -> None:
+        """The families whose pieces are checked are the ones of pipelines.md §2.3.8's table."""
+        self.assertEqual(set(gt.SPLIT_PRE), {"llama-bpe", "llama3", "llama-v3", "qwen2"})
+        self.assertEqual(set(gt.HF_SPLIT_FAMILIES), {"llama3", "qwen25", "tiny"})
+
+
+class FallbackTest(unittest.TestCase):
+    def spec(self) -> str:
+        with open(gt.SPEC_PIPELINES, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_the_spec_has_every_fallback(self) -> None:
+        texts = fixturelib.spec_fallback_templates(self.spec())
+        self.assertEqual(sorted(texts), sorted(gt.FALLBACK_CONVERSATIONS))
+        self.assertTrue(texts["llama.polyp"].startswith("{{ bos_token }}"))
+        self.assertIn("<|im_start|>", texts["qwen2.polyp"])
+        self.assertIn("raise_exception", texts["mistral.polyp"])
+
+    def test_the_test_data_copy_equals_the_spec(self) -> None:
+        with open(gt.CHAT_FALLBACKS, encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(fixturelib.chat_fallbacks_problems(self.spec(), data), [])
+        data["definitions"]["phi3.polyp"]["fallback"]["template"] += " "
+        self.assertTrue(fixturelib.chat_fallbacks_problems(self.spec(), data))
+        del data["definitions"]["phi3.polyp"]
+        self.assertTrue(fixturelib.chat_fallbacks_problems(self.spec(), data))
+
+    def test_the_fixture_was_made_with_the_spec_s_texts(self) -> None:
+        self.assertEqual(fixturelib.fallback_sources_problems(COMMITTED, gt.SPEC_PIPELINES, gt.CHAT_FALLBACKS), [])
+        spec = self.spec().replace("<|im_start|>assistant\\n", "<|im_start|>assistant \\n", 1)
+        self.assertNotEqual(spec, self.spec())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "pipelines.md")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(spec)
+            problems = fixturelib.fallback_sources_problems(COMMITTED, path, gt.CHAT_FALLBACKS)
+        self.assertTrue(any("qwen2.polyp" in p for p in problems), problems)
+
+    def test_a_missing_block_is_an_error(self) -> None:
+        with self.assertRaises(ValueError):
+            fixturelib.spec_fallback_templates(self.spec().replace("\nGemma:\n", "\nGemma 2:\n", 1))
+
+    def test_the_cases_cover_the_definitions(self) -> None:
+        doc = load("fallbacks.json")
+        self.assertEqual(len(doc["cases"]), 52)
+        self.assertEqual(doc["cases"][0]["definition"], "llama.polyp")
+        for d, convs in gt.FALLBACK_CONVERSATIONS.items():
+            names = [c["name"] for c in doc["cases"] if c["definition"] == d]
+            self.assertEqual(names, [f"{c}_{g}" for c in convs for g in ("gen", "nogen")], d)
 
 
 class ChatCasesTest(unittest.TestCase):
@@ -288,11 +369,33 @@ class FixtureCheckTest(unittest.TestCase):
         problems = self._broken(lambda r: self._rewrite(r, "tiny/hf.json", edit))
         self.assertTrue(any("n_vocab" in p for p in problems), problems)
 
-    def test_a_changed_builtin(self) -> None:
+    def test_a_changed_fallback_case(self) -> None:
         def edit(doc):
             doc["cases"][0]["text"] += " "
-        problems = self._broken(lambda r: self._rewrite(r, "builtins.json", edit))
+        problems = self._broken(lambda r: self._rewrite(r, "fallbacks.json", edit))
         self.assertTrue(any("differs from" in p for p in problems), problems)
+
+    def test_a_fallback_case_against_the_wrong_template(self) -> None:
+        def edit(doc):
+            doc["cases"][0]["source"] = "gguf"
+        problems = self._broken(lambda r: self._rewrite(r, "fallbacks.json", edit))
+        self.assertTrue(any("tested against" in p for p in problems), problems)
+
+    def test_a_bad_long_case(self) -> None:
+        def runs(doc):
+            doc["long_cases"][0]["ids"] = doc["long_cases"][0]["ids"][:1] * 2
+        problems = self._broken(lambda r: self._rewrite(r, "llama3/gguf.json", runs))
+        self.assertTrue(any("maximal" in p for p in problems), problems)
+
+        def summary(doc):
+            doc["long_cases"][0]["decoded"]["end"] = "x"
+        problems = self._broken(lambda r: self._rewrite(r, "phi3/hf.json", summary))
+        self.assertTrue(any("decoded must be" in p for p in problems), problems)
+
+        def missing(doc):
+            doc["long_cases"] = []
+        problems = self._broken(lambda r: self._rewrite(r, "tiny/hf.json", missing))
+        self.assertTrue(any("long_cases must be" in p for p in problems), problems)
 
     def test_a_noncharacter_case_with_plain_ids(self) -> None:
         def edit(doc):

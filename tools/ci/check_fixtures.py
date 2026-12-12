@@ -44,9 +44,11 @@
   keys, run name, and per prompt the token ids, logits, log-sum-exp and tokens with their shapes.
 - The tokenizer and chat-template fixtures under fixtures/small/tokenizer/ (§3.14, schema version 1):
   the corpus, each family's tokenizer files (keys and their order, the corpus cases in order, ids
-  below n_vocab) and chat files (keys, each case's text and ids in both content modes, or the
-  template's error; InvalidInput by default for a noncharacter in a content), the built-ins against
-  the chat cases they copy, the file layout; no other files.
+  below n_vocab, the long cases' run-length ids and decoded summary) and chat files (keys, each
+  case's text and ids in both content modes, or the template's error; InvalidInput by default for a
+  noncharacter in a content), the fallbacks against the chat cases they copy, the fallback texts
+  of pipelines.md 2.4 against crates/polypous-pipelines/tests/data/chat_fallbacks.json and the
+  SHA-256 in fallbacks.json, the file layout; no other files.
 - The sampler fixtures under fixtures/small/sampler/ (§3.15, schema version 1): each case's keys,
   its F32 logits against the safetensors header, session tokens and chosen ids below n_vocab,
   every run's parameters within pipelines.md §2.1's ranges, and validation.json; no other files.
@@ -69,6 +71,8 @@ import fixturelib  # noqa: E402
 import ggmllib  # noqa: E402
 
 U8 = {"U8": 1}
+SPEC_PIPELINES = os.path.join(REPO, "docs", "specs", "pipelines.md")
+CHAT_FALLBACKS = os.path.join(REPO, "crates", "polypous-pipelines", "tests", "data", "chat_fallbacks.json")
 
 
 def validate_quant_case(json_path: str) -> list[str]:
@@ -115,6 +119,7 @@ def check(root: str) -> list[str]:
         problems += fixturelib.validate_llama32_dir(os.path.join(root, "llama32_1b"))
     if any(rel.startswith("tokenizer/") for rel in files):
         problems += fixturelib.validate_tokenizer_dir(os.path.join(root, "tokenizer"))
+        problems += fixturelib.fallback_sources_problems(os.path.join(root, "tokenizer"), SPEC_PIPELINES, CHAT_FALLBACKS)
     if any(rel.startswith("sampler/") for rel in files):
         problems += fixturelib.validate_sampler_dir(os.path.join(root, "sampler"))
     for area, validate in (("models", fixturelib.validate_model_dir), ("training", fixturelib.validate_training_dir)):

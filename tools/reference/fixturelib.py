@@ -6,6 +6,7 @@ The layout and the sidecar schema are specified in docs/testing-strategy.md §3.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -1467,23 +1468,119 @@ def pin_torch_cpu_environment() -> list[str]:
 
 # ---------------------------------------------------------------------------------------------
 # Tokenizer and chat-template fixtures (docs/testing-strategy.md §3.14), in `fixtures/small/tokenizer/`:
-# corpus.json, builtins.json, and <family>/{hf,gguf,chat_hf,chat_gguf}.json.
+# corpus.json, fallbacks.json, and <family>/{hf,gguf,chat_hf,chat_gguf}.json.
 
 TOKENIZER_SCHEMA_VERSION = 1
 TOKENIZER_SOURCES = ("hf", "gguf")
-TOKENIZER_CORPUS_KEYS = ("schema_version", "description", "notes", "cases", "generator", "versions")
+TOKENIZER_CORPUS_KEYS = ("schema_version", "description", "notes", "cases", "long_cases", "generator", "versions")
 TOKENIZER_CORPUS_CASE_KEYS = ("name", "purpose", "text")
+TOKENIZER_LONG_CASE_KEYS = ("name", "purpose", "construction")
+LONG_CONSTRUCTION_KEYS = ("repeat", "count", "suffix")
+LONG_MAX_CHARS = 4 * 1024 * 1024  # an expanded long case is at most 4 Mi characters
 TOKENIZER_HEAD_KEYS = ("schema_version", "kind", "family", "source", "description", "vocabulary", "reference",
                        "n_vocab", "bos", "eos", "add_bos", "add_eos")
-TOKENIZER_TAIL_KEYS = ("notes", "cases", "generator", "versions")
+TOKENIZER_TAIL_KEYS = ("notes", "cases", "long_cases", "generator", "versions")
 CHAT_HEAD_KEYS = ("schema_version", "kind", "family", "source", "template", "bos_token", "eos_token", "prompt_rule",
                   "reference", "notes")
-BUILTINS_KEYS = ("schema_version", "kind", "description", "cases", "generator", "versions")
-BUILTIN_NAMES = ("llama3", "chatml", "mistral", "gemma", "phi3")
-# The model template each built-in of pipelines.md §2.4 is compared with: (built-in, family, source).
-BUILTIN_TEMPLATES = (("llama3", "llama3", "hf"), ("chatml", "qwen25", "hf"), ("mistral", "mistral_v03", "gguf"),
-                     ("gemma", "gemma2", "hf"), ("phi3", "phi3", "gguf"))
+CHAT_TAIL_KEYS = ("cases", "generator", "versions")
+FALLBACKS_KEYS = ("schema_version", "kind", "description", "templates", "cases", "generator", "versions")
+# The definitions whose fallback template (pipelines.md §2.4) is tested, and the model template each
+# one stands in for: (definition, family, source). The fallback texts come from pipelines.md §2.4.
+FALLBACK_TEMPLATES = (("llama.polyp", "llama3", "hf"), ("qwen2.polyp", "qwen25", "hf"),
+                      ("mistral.polyp", "mistral_v03", "gguf"), ("gemma2.polyp", "gemma2", "hf"),
+                      ("phi3.polyp", "phi3", "gguf"))
 TOKENIZER_VERSION_KEYS = ("python", "transformers", "tokenizers", "jinja2")
+
+
+def long_case_text(construction: Any) -> str:
+    """The text of a long corpus case (§3.14): `repeat` `count` times, then `suffix`. Raises
+    ValueError for a construction that isn't one."""
+    if not isinstance(construction, dict) or tuple(construction) != LONG_CONSTRUCTION_KEYS:
+        raise ValueError(f"a construction is {{{', '.join(LONG_CONSTRUCTION_KEYS)}}}")
+    rep, count, suffix = construction["repeat"], construction["count"], construction["suffix"]
+    if not isinstance(rep, str) or not rep or not isinstance(suffix, str) or not _is_int(count) or count < 1:
+        raise ValueError("repeat: a non-empty string, count: a positive integer, suffix: a string")
+    if len(rep) * count + len(suffix) > LONG_MAX_CHARS:
+        raise ValueError(f"the text is longer than {LONG_MAX_CHARS} characters")
+    return rep * count + suffix
+
+
+def run_lengths(ids: list[int]) -> list[list[int]]:
+    """[id, ...] -> [[id, count], ...], each run maximal (§3.14's encoding of a long case's ids)."""
+    out: list[list[int]] = []
+    for i in ids:
+        if out and out[-1][0] == i:
+            out[-1][1] += 1
+        else:
+            out.append([i, 1])
+    return out
+
+
+def expand_run_lengths(runs: list[list[int]]) -> list[int]:
+    return [i for i, n in runs for _ in range(n)]
+
+
+def decoded_summary(text: str) -> dict[str, Any]:
+    """A long case's decoded text (§3.14): its length in Unicode scalar values and its last 16."""
+    return {"length": len(text), "end": text[-16:]}
+
+
+_FALLBACK_BLOCK = re.compile(r"^([^\n`|]+):\n\n```jinja\n(.*?)\n```$", re.M | re.S)
+_FALLBACK_ROW = re.compile(r"^\| `([a-z0-9_]+\.polyp)` \| ([^|]+?) \| [^|]+\|$", re.M)
+
+
+def spec_fallback_templates(spec_text: str) -> dict[str, str]:
+    """The fallback templates of pipelines.md §2.4 (the given text of the whole spec): definition file
+    name -> the Jinja text of its fallback, exactly as the spec's code block holds it. Raises
+    ValueError if the section, its table or a block is missing or ambiguous."""
+    start = spec_text.find("\n### 2.4 Chat template\n")
+    end = spec_text.find("\n### 2.5 ", start)
+    if start < 0 or end < 0:
+        raise ValueError("pipelines.md has no section 2.4 followed by 2.5")
+    section = spec_text[start:end]
+    blocks: dict[str, str] = {}
+    for m in _FALLBACK_BLOCK.finditer(section):
+        if m.group(1) in blocks:
+            raise ValueError(f"two fallback blocks named {m.group(1)!r}")
+        blocks[m.group(1)] = m.group(2)
+    rows = {m.group(1): m.group(2).strip() for m in _FALLBACK_ROW.finditer(section)}
+    out: dict[str, str] = {}
+    for definition, _, _ in FALLBACK_TEMPLATES:
+        name = rows.get(definition)
+        if name is None:
+            raise ValueError(f"section 2.4's table has no row for {definition}")
+        if name not in blocks:
+            raise ValueError(f"section 2.4 has no Jinja block {name!r} (the fallback of {definition})")
+        if "\n" in blocks[name]:
+            raise ValueError(f"the fallback block {name!r} is not one line")
+        out[definition] = blocks[name]
+    return out
+
+
+def chat_fallbacks_problems(spec_text: str, data: Any, where: str = "chat_fallbacks.json") -> list[str]:
+    """The test-data copy crates/polypous-pipelines/tests/data/chat_fallbacks.json (§3.14) against
+    pipelines.md §2.4: {"_comment"?, "definitions": {file name: {"kind": "from_model", "fallback":
+    {"template": text}}}} with exactly the spec's definitions and texts."""
+    try:
+        spec = spec_fallback_templates(spec_text)
+    except ValueError as e:
+        return [f"pipelines.md: {e}"]
+    if not isinstance(data, dict) or tuple(k for k in data if k != "_comment") != ("definitions",) \
+            or not isinstance(data["definitions"], dict):
+        return [f"{where}: must be {{\"_comment\"?, \"definitions\": {{...}}}}"]
+    defs = data["definitions"]
+    problems = []
+    if sorted(defs) != sorted(spec):
+        problems.append(f"{where}: definitions {sorted(defs)}, pipelines.md 2.4 has {sorted(spec)}")
+    for d, text in spec.items():
+        want = {"kind": "from_model", "fallback": {"template": text}}
+        if d in defs and defs[d] != want:
+            problems.append(f"{where}: {d} differs from pipelines.md 2.4 (want {want!r})")
+    return problems
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def tokenizer_fixture_text(doc: dict[str, Any]) -> str:
@@ -1543,7 +1640,46 @@ def _keys_problems(where: str, obj: Any, head: tuple[str, ...], optional: tuple[
     return []
 
 
-def _tokenizer_file(path: str, family: str, source: str, corpus: list[str]) -> tuple[int | None, list[str]]:
+def _runs_problems(where: str, runs: Any, n_vocab: int | None) -> list[str]:
+    if not isinstance(runs, list) or not runs or not all(
+            isinstance(r, list) and len(r) == 2 and _is_int(r[0]) and r[0] >= 0 and _is_int(r[1]) and r[1] >= 1 for r in runs):
+        return [f"{where}: must be a non-empty list of [id, count] (id >= 0, count >= 1)"]
+    if any(a[0] == b[0] for a, b in zip(runs, runs[1:])):
+        return [f"{where}: two runs of the same id in a row (each run must be maximal)"]
+    if n_vocab is not None and any(r[0] >= n_vocab for r in runs):
+        return [f"{where}: an id is not below n_vocab {n_vocab}"]
+    return []
+
+
+def _long_cases_problems(path: str, doc: dict[str, Any], long_corpus: dict[str, str], n_vocab: int | None,
+                         decoded: bool) -> list[str]:
+    cases = doc["long_cases"]
+    names = [c.get("case") if isinstance(c, dict) else None for c in cases] if isinstance(cases, list) else None
+    if names != list(long_corpus):
+        return [f"{path}: long_cases must be the corpus's long cases, in corpus order"]
+    problems = []
+    for c in cases:
+        where = f"{path}: long case {c['case']}"
+        head = ("case", "ids", "ids_add_special") + (("decoded",) if decoded else ())
+        more = _keys_problems(where, c, head)
+        problems += more
+        if more:
+            continue
+        for k in ("ids", "ids_add_special"):
+            problems += _runs_problems(f"{where}: {k}", c[k], n_vocab)
+        if decoded:
+            d = c["decoded"]
+            text = long_corpus[c["case"]]
+            if not isinstance(d, dict) or tuple(d) != ("length", "end") or not _is_int(d["length"]) or d["length"] < 0 \
+                    or not isinstance(d["end"], str) or len(d["end"]) != min(16, d["length"]):
+                problems.append(f"{where}: decoded must be {{'length': n, 'end': its last min(16, n) characters}}")
+            elif d["length"] > 4 * len(text) + 64:
+                problems.append(f"{where}: decoded is implausibly long for the text")
+    return problems
+
+
+def _tokenizer_file(path: str, family: str, source: str, corpus: list[str],
+                    long_corpus: dict[str, str]) -> tuple[int | None, list[str]]:
     doc, problems = _tok_json(path)
     if doc is None:
         return None, problems
@@ -1570,6 +1706,7 @@ def _tokenizer_file(path: str, family: str, source: str, corpus: list[str]) -> t
                 problems += _ids_problems(f"{where}: {k}", c[k], n_vocab)
         if decoded and not isinstance(c.get("decoded"), str):
             problems.append(f"{where}: decoded must be a string")
+    problems += _long_cases_problems(path, doc, long_corpus, n_vocab, decoded)
     return n_vocab, problems
 
 
@@ -1580,7 +1717,7 @@ def _chat_file(path: str, family: str, source: str, n_vocab: int | None) -> tupl
     doc, problems = _tok_json(path)
     if doc is None:
         return {}, problems
-    problems += _keys_problems(path, doc, CHAT_HEAD_KEYS, ("llama_cpp",) if source == "gguf" else (), TOKENIZER_TAIL_KEYS[1:])
+    problems += _keys_problems(path, doc, CHAT_HEAD_KEYS, ("llama_cpp",) if source == "gguf" else (), CHAT_TAIL_KEYS)
     if problems:
         return {}, problems
     if (doc["kind"], doc["family"], doc["source"]) != ("chat", family, source):
@@ -1624,9 +1761,86 @@ def _chat_file(path: str, family: str, source: str, n_vocab: int | None) -> tupl
     return cases, problems
 
 
+def _fallbacks_problems(fpath: str, chats: dict[tuple[str, str], dict[str, dict[str, Any]]]) -> list[str]:
+    """fallbacks.json: every case equals the case of the chat file it copies; every definition of
+    FALLBACK_TEMPLATES whose model template has a chat file has cases and its template's SHA-256."""
+    doc, problems = _tok_json(fpath)
+    if doc is None:
+        return problems
+    more = _keys_problems(fpath, doc, FALLBACKS_KEYS)
+    if more:
+        return problems + more
+    if doc["kind"] != "fallbacks":
+        problems.append(f"{fpath}: kind must be 'fallbacks'")
+    targets = {d: (fam, src) for d, fam, src in FALLBACK_TEMPLATES}
+    templates = doc["templates"]
+    if not isinstance(templates, dict) or not all(
+            isinstance(v, dict) and tuple(v) == ("sha256",) and isinstance(v["sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", v["sha256"]) for v in templates.values()):
+        problems.append(f"{fpath}: templates must be {{definition: {{'sha256': hex}}}}")
+        templates = {}
+    seen = set()
+    for c in doc["cases"] if isinstance(doc["cases"], list) else []:
+        where = f"{fpath}: case {c.get('definition') if isinstance(c, dict) else c}/{c.get('name') if isinstance(c, dict) else ''}"
+        head = ("definition", "family", "source", "name", "messages", "add_generation_prompt")
+        more = _keys_problems(where, c, head, ("text", "error"))
+        problems += more
+        if more or ("text" in c) == ("error" in c):
+            if not more:
+                problems.append(f"{where}: exactly one of text and error")
+            continue
+        if c["definition"] not in targets:
+            problems.append(f"{where}: unknown definition")
+            continue
+        if (c["family"], c["source"]) != targets[c["definition"]]:
+            problems.append(f"{where}: {c['definition']}'s fallback is tested against "
+                            f"{targets[c['definition']][0]}/chat_{targets[c['definition']][1]}.json")
+            continue
+        seen.add(c["definition"])
+        ref = chats.get((c["family"], c["source"]), {}).get(c["name"])
+        if ref is None:
+            problems.append(f"{where}: no such case in {c['family']}/chat_{c['source']}.json")
+        elif ref["messages"] != c["messages"] or ref["add_generation_prompt"] != c["add_generation_prompt"] \
+                or ref.get("text") != c.get("text") or ref.get("error") != c.get("error"):
+            problems.append(f"{where}: differs from {c['family']}/chat_{c['source']}.json")
+    for d, fam, src in FALLBACK_TEMPLATES:
+        if (fam, src) in chats and d not in seen:
+            problems.append(f"{fpath}: no cases for {d}, although {fam}/chat_{src}.json exists")
+    if isinstance(templates, dict) and sorted(templates) != sorted(seen):
+        problems.append(f"{fpath}: templates must name exactly the definitions with cases ({sorted(seen)})")
+    return problems
+
+
+def fallback_sources_problems(tokenizer_dir: str, spec_path: str, chat_fallbacks_path: str) -> list[str]:
+    """The fallback texts in their three places (§3.14) agree: pipelines.md §2.4 (where the generator
+    takes them from), the test-data copy chat_fallbacks.json (where the consumer test takes them
+    from) and the SHA-256 of each text in fallbacks.json (what the expected values were made with)."""
+    try:
+        with open(spec_path, encoding="utf-8") as fh:
+            spec_text = fh.read()
+        with open(chat_fallbacks_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as e:
+        return [f"unreadable: {e}"]
+    problems = chat_fallbacks_problems(spec_text, data, chat_fallbacks_path)
+    if problems:
+        return problems
+    spec = spec_fallback_templates(spec_text)
+    fpath = os.path.join(tokenizer_dir, "fallbacks.json")
+    doc, more = _tok_json(fpath)
+    if doc is None or not isinstance(doc.get("templates"), dict):
+        return more or [f"{fpath}: no templates"]
+    for d, t in doc["templates"].items():
+        if d in spec and t != {"sha256": sha256_text(spec[d])}:
+            problems.append(f"{fpath}: {d}'s fallback in pipelines.md 2.4 changed since the file was generated "
+                            "(rerun gen_tokenizer.py)")
+    return problems
+
+
 def validate_tokenizer_dir(path: str) -> list[str]:
     """Everything under fixtures/small/tokenizer/ (§3.14): the corpus, every family's tokenizer and
-    chat files with their keys, layout and ids, the built-ins against the chat files; no other files."""
+    chat files with their keys, layout and ids, the long cases, the fallbacks against the chat files;
+    no other files."""
     files = list_files(path)
     corpus_doc, problems = _tok_json(os.path.join(path, "corpus.json")) if "corpus.json" in files else (None, [f"{path}/corpus.json: missing"])
     if corpus_doc is None:
@@ -1637,13 +1851,25 @@ def validate_tokenizer_dir(path: str) -> list[str]:
         problems += _keys_problems(f"{path}/corpus.json: case", c, TOKENIZER_CORPUS_CASE_KEYS)
         if isinstance(c, dict) and isinstance(c.get("name"), str) and isinstance(c.get("text"), str):
             corpus.append(c["name"])
-    if len(set(corpus)) != len(corpus):
+    long_corpus: dict[str, str] = {}
+    for c in corpus_doc.get("long_cases", []) if isinstance(corpus_doc.get("long_cases"), list) else []:
+        more = _keys_problems(f"{path}/corpus.json: long case", c, TOKENIZER_LONG_CASE_KEYS)
+        problems += more
+        if more or not isinstance(c["name"], str) or not isinstance(c["purpose"], str):
+            continue
+        try:
+            long_corpus[c["name"]] = long_case_text(c["construction"])
+        except ValueError as e:
+            problems.append(f"{path}/corpus.json: long case {c['name']}: {e}")
+    if not isinstance(corpus_doc.get("long_cases"), list) or not corpus_doc["long_cases"]:
+        problems.append(f"{path}/corpus.json: long_cases must be a non-empty list")
+    if len(set(corpus) | set(long_corpus)) != len(corpus) + len(long_corpus):
         problems.append(f"{path}/corpus.json: duplicate case names")
     chats: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
     families = sorted({rel.split("/")[0] for rel in files if rel.count("/") == 1})
     for rel in files:
         parts = rel.split("/")
-        ok = (len(parts) == 1 and rel in ("corpus.json", "builtins.json")) or (
+        ok = (len(parts) == 1 and rel in ("corpus.json", "fallbacks.json")) or (
             len(parts) == 2 and parts[1] in ("hf.json", "gguf.json", "chat_hf.json", "chat_gguf.json"))
         if not ok:
             problems.append(f"{path}/{rel}: not a file of the tokenizer fixtures (§3.14)")
@@ -1654,7 +1880,7 @@ def validate_tokenizer_dir(path: str) -> list[str]:
             tok_rel, chat_rel = f"{fam}/{source}.json", f"{fam}/chat_{source}.json"
             n_vocab = None
             if tok_rel in files:
-                n_vocab, more = _tokenizer_file(os.path.join(path, tok_rel), fam, source, corpus)
+                n_vocab, more = _tokenizer_file(os.path.join(path, tok_rel), fam, source, corpus, long_corpus)
                 problems += more
             elif not os.path.isfile(os.path.join(path, fam, "hf.json")) and not os.path.isfile(os.path.join(path, fam, "gguf.json")):
                 problems.append(f"{path}/{fam}: neither hf.json nor gguf.json")
@@ -1664,36 +1890,10 @@ def validate_tokenizer_dir(path: str) -> list[str]:
                 cases, more = _chat_file(os.path.join(path, chat_rel), fam, source, n_vocab)
                 problems += more
                 chats[(fam, source)] = cases
-    if "builtins.json" in files:
-        bpath = os.path.join(path, "builtins.json")
-        doc, more = _tok_json(bpath)
-        problems += more
-        if doc is not None:
-            problems += _keys_problems(bpath, doc, BUILTINS_KEYS)
-            seen = set()
-            for c in doc.get("cases", []):
-                where = f"{bpath}: case {c.get('builtin') if isinstance(c, dict) else c}/{c.get('name') if isinstance(c, dict) else ''}"
-                head = ("builtin", "family", "source", "name", "messages", "add_generation_prompt")
-                problems += _keys_problems(where, c, head, ("text", "error"))
-                if not isinstance(c, dict) or ("text" in c) == ("error" in c):
-                    problems.append(f"{where}: exactly one of text and error")
-                    continue
-                seen.add(c["builtin"])
-                ref = chats.get((c["family"], c["source"]), {}).get(c["name"])
-                if c["builtin"] not in BUILTIN_NAMES:
-                    problems.append(f"{where}: unknown built-in")
-                elif ref is None:
-                    problems.append(f"{where}: no such case in {c['family']}/chat_{c['source']}.json")
-                elif ref["messages"] != c["messages"] or ref["add_generation_prompt"] != c["add_generation_prompt"] \
-                        or ref.get("text") != c.get("text") or ref.get("error") != c.get("error"):
-                    problems.append(f"{where}: differs from {c['family']}/chat_{c['source']}.json")
-            # Every built-in needs cases once its model template has a fixture; the mistral built-in is
-            # defined against Mistral v0.3's GGUF template, which waits for the owner's GGUF decision.
-            for name, family, source in BUILTIN_TEMPLATES:
-                if name not in seen and (family, source) in chats:
-                    problems.append(f"{bpath}: no cases for the built-in {name!r}, although {family}/chat_{source}.json exists")
+    if "fallbacks.json" in files:
+        problems += _fallbacks_problems(os.path.join(path, "fallbacks.json"), chats)
     else:
-        problems.append(f"{path}/builtins.json: missing")
+        problems.append(f"{path}/fallbacks.json: missing")
     return problems
 
 

@@ -192,7 +192,7 @@ fixtures/
     tokenizer/corpus.json                the tokenizer corpus (§3.14)
     tokenizer/<family>/{hf,gguf}.json    a tokenizer's ids and decoded texts per source (§3.14)
     tokenizer/<family>/chat_{hf,gguf}.json  its chat template: rendered texts, prompt tokens in both content modes (§3.14)
-    tokenizer/fallbacks.json             the definitions' fallback chat templates against the model templates (§3.14; builtins.json until regenerated)
+    tokenizer/fallbacks.json             the definitions' fallback chat templates against the model templates (§3.14)
     sampler/<case>.{json,safetensors}    one sampler case: logits, session tokens, runs and chosen ids (§3.15)
     sampler/validation.json              the request validation of the sampler fields (§3.15)
 ```
@@ -1169,19 +1169,20 @@ the `fetch_fixtures.py` command that fetches it (§3). CI fetches the small `tok
 `ggml-vocab-*` files, but neither gated files (no token in CI) nor the Llama 3 and Gemma 2 model
 files; the tests of those run locally. Wiring the fetch into CI belongs to #148 and #149.
 
-**Layout and size.** `fixtures/small/tokenizer/` (§3.1): `corpus.json`, `builtins.json`,
+**Layout and size.** `fixtures/small/tokenizer/` (§3.1): `corpus.json`, `fallbacks.json`,
 `<family>/hf.json` and `<family>/gguf.json` (where the family has that source; the `llamacpp_*`
 ones have only `gguf.json`), and `<family>/chat_hf.json`, `<family>/chat_gguf.json` (the five M3
 families). Each file is one fixture for the size budget: 28 files, 1.7 MB, the largest 138 KB. The files are UTF-8
 JSON in one fixed layout (`fixturelib.tokenizer_fixture_text`): one top-level key per line, the
-`cases` with one case per line, compact JSON otherwise, every non-ASCII character as a `\u` escape
+`cases` (and `long_cases`) with one case per line, compact JSON otherwise, every non-ASCII character as a `\u` escape
 (astral ones as surrogate pairs), LF line ends. Every string is exact JSON (Rust: `serde_json` into
 `String`). Every file has `schema_version` (1), `generator` and `versions` (`python`,
 `transformers`, `tokenizers`, `jinja2`); the `gguf` files also `llama_cpp` (commit, CMake flags,
 program).
 
-**The corpus** (`corpus.json`: `description`, `notes`, `cases` of `{"name", "purpose", "text"}`):
-59 Polypous cases, each with its purpose, then llama.cpp's 46 test inputs as `llamacpp_00` …
+**The corpus** (`corpus.json`: `description`, `notes`, `cases` of `{"name", "purpose", "text"}`,
+`long_cases` of `{"name", "purpose", "construction"}` (below, *Long white space*), `generator`,
+`versions`): 59 Polypous cases, each with its purpose, then llama.cpp's 46 test inputs as `llamacpp_00` …
 `llamacpp_45` (`models/ggml-vocab-llama-bpe.gguf.inp` at the reference commit, split at its
 separator as llama.cpp's test does; MIT, attributed in `notes`; identical for the four
 vocabularies). Polypous's cases: the empty string; ASCII words and punctuation; a leading and a
@@ -1204,7 +1205,8 @@ of `61 FF C0 62`, and `replacement_only` is U+FFFD alone; each case's `purpose` 
 `repo`, `revision`, `gated`; `gguf`: `entry`, its `sha256`, and where it applies `model_file`
 (`repo`, `revision`, `file`, `sha256`, `size`), `construction`), `reference`,
 `n_vocab`, `bos` and `eos` (`{"id", "text"}` or null), `add_bos`, `add_eos`, for `gguf` `eog`
-(llama.cpp's EOG ids) and `llama_cpp`, then `notes`, `cases`, `generator`, `versions`. One case
+(llama.cpp's EOG ids) and `llama_cpp`, then `notes`, `cases`, `long_cases` (one per long corpus
+case, in corpus order, below), `generator`, `versions`. One case
 per corpus case, in corpus order: `case` (the corpus name), `ids` (`encode(text, add_special =
 false)`), `ids_add_special` (`true`), special tokens parsed in both, and `decoded`, the reference's
 detokenization of `ids` (pipelines.md §2.3.5): for `hf` transformers' `decode(ids,
@@ -1295,27 +1297,27 @@ either `error` (`{"kind": "InvalidInput", "message"}`: the template raised, with
   vocabulary here because none has the prepend scheme `first`, whose prefix after a special token
   a separate call can't reproduce (the generator refuses such a vocabulary).
 
-**Built-ins** (`builtins.json`: `schema_version`, `kind` (`"builtins"`), `description`, `cases`,
-`generator`, `versions`): for each built-in of pipelines.md §2.4, the cases of the model template it
-is named after, copied from that chat file with its `text` or `error`: `builtin`, `family`,
-`source`, `name`, `messages`, `add_generation_prompt`. `llama3`: Llama 3's `hf` template; `chatml`:
-Qwen2.5's `hf` template on the conversations with a system message (without one, Qwen2.5 adds its
-default system message, which plain ChatML doesn't); `mistral`: Mistral v0.3's `gguf` template;
-`gemma`: Gemma 2's `hf` template; `phi3`: Phi-3's `gguf` template. 52 cases, including the
-alternation and `system` errors of `mistral` and `gemma`, and Phi-3's dropped system message.
-`check_fixtures.py` requires the cases of every built-in whose model template has a chat file.
-
-**From built-ins to fallbacks (to be regenerated, ADR-0016).** pipelines.md §2.4 no longer has
-built-in templates: a family's `.polyp` writes its fallback as Jinja text. `builtins.json` is to
-become `fallbacks.json` (`kind` `"fallbacks"`), regenerated by the generator's owner (the #140
-follow-up), with the same expected values: for each M3 definition whose `from_model` has a
-fallback, the cases of the model template it stands in for, copied from that chat file, each with
-`definition` (the file name) in place of `builtin`: `llama.polyp`: Llama 3's `hf` template;
-`mistral.polyp`: Mistral v0.3's `gguf` template (the text its fallback reproduces; both of Mistral
-v0.3's files have their own templates, so the fallback serves Mistral files without one);
-`qwen2.polyp`: Qwen2.5's `hf` template on the conversations with a system message; `gemma2.polyp`:
-Gemma 2's `hf` template; `phi3.polyp`: Phi-3's `gguf` template (52 cases, as now). `check_fixtures.py` then requires the cases of every
-definition the file names. Until it is regenerated, the file holds the built-in cases above.
+**Fallbacks** (`fallbacks.json`: `schema_version`, `kind` (`"fallbacks"`), `description`,
+`templates`, `cases`, `generator`, `versions`; ADR-0016): for each M3 definition whose
+`from_model` has a fallback (pipelines.md §2.4), the cases of the model template it stands in for,
+copied from that chat file with its `text` or `error`: `definition` (the file name), `family`,
+`source`, `name`, `messages`, `add_generation_prompt`. `llama.polyp`: Llama 3's `hf` template;
+`qwen2.polyp`: Qwen2.5's `hf` template on the conversations with a system message (without one,
+Qwen2.5 adds its default system message, which ChatML doesn't); `mistral.polyp`: Mistral v0.3's
+`gguf` template (the text its fallback reproduces; both of Mistral v0.3's files have their own
+templates, so the fallback serves Mistral files without one); `gemma2.polyp`: Gemma 2's `hf`
+template; `phi3.polyp`: Phi-3's `gguf` template. 52 cases (the values of the earlier
+`builtins.json`, unchanged), including the alternation and `system` errors of Mistral and Gemma,
+and Phi-3's dropped system message. The generator takes the fallback texts from one place,
+pipelines.md §2.4 itself (each definition's row of the table and the Jinja block it names,
+`fixturelib.spec_fallback_templates`), renders each with transformers
+(`apply_chat_template(chat_template=<the fallback>, tokenize=False, add_generation_prompt,
+bos_token, eos_token)` with the chat file's `bos_token` and `eos_token`) and stops unless it equals
+the model template's render on every case, text or error message. `templates` holds the SHA-256 of
+each fallback text (UTF-8). `check_fixtures.py` requires the cases of every definition whose model
+template has a chat file, each equal to that chat file's case, and checks that the test-data copy
+`chat_fallbacks.json` (below) equals pipelines.md §2.4's texts and that their SHA-256 are the
+file's `templates`, so the spec, the copy and the expected values can't drift apart.
 
 **How a consumer test compares** (exactly; there is no tolerance):
 - *Tokenizer* (`<family>/<source>.json`, #148): build the source's tokenizer from the `vocabulary`
@@ -1323,13 +1325,15 @@ definition the file names. Until it is regenerated, the file holds the built-in 
   `hf`: the directory of the two HF files); for every corpus case,
   `encode(text, false)` equals `ids` and `encode(text, true)` equals `ids_add_special`; `n_vocab`,
   `bos`, `eos`, `add_bos`, `add_eos` and (`gguf`) the EOG set equal the file's. Detokenization:
-  the reply text (pipelines.md §2.3.5) of `ids` equals `decoded`.
+  the reply text (pipelines.md §2.3.5) of `ids` equals `decoded`. The same for every long case,
+  with the text expanded from its construction, the ids expanded from their runs and the reply
+  text's length and last 16 characters compared with `decoded`.
 - *Chat template and prompt tokens* (`<family>/chat_<source>.json`, #149): load the template from
   `template`'s entry and key, render each case with `bos_token`/`eos_token` as given: the text
   equals `text`, or the error is `InvalidInput` with `message` as its details. The request's prompt
   tokens with `parse_special_in_content: true` equal `parse_special.ids`, and with the default equal
   `plain.ids` or fail with `InvalidInput`.
-- *Fallbacks* (`fallbacks.json`, #149; `builtins.json` until it is regenerated): the definition's
+- *Fallbacks* (`fallbacks.json`, #149): the definition's
   fallback template, given the case's family's `bos_token` and `eos_token` from that chat file,
   renders `text` or raises `error`'s message. The test takes the fallback texts from
   `crates/polypous-pipelines/tests/data/chat_fallbacks.json` (test data like
@@ -1370,18 +1374,30 @@ definition the file names. Until it is regenerated, the file holds the built-in 
   (`Ġ`, `<`, `|`, … instead of `Ġ<|`, …), so it differs from §2.2.1 (which tokenizes the restored
   fragment as a whole) wherever such a text touches other text; it is not used as a reference.
 
-**Long white space (to be added, ADR-0016 gap 1).** pipelines.md §2.9 expects a corpus case
-`long_whitespace`: 1,000,000 spaces followed by `x yz` (register finding M3-9: `tokenizers`
-mis-splits it today). Its text is about 1 MB and its ids are long runs of one space token, so it
-doesn't fit the corpus's one-line layout and the size budget as an ordinary case. The generator's
-owner (the #140 follow-up) adds it with the text given as a construction (for example
-`{"repeat": " ", "count": 1000000, "suffix": "x yz"}`, expanded by the generator and the consumer
-test alike) and its `ids` and `ids_add_special` run-length encoded (`[[id, count], …]`), from the
-same references (llama.cpp for `gguf`, Python `tokenizers` for `hf`; the generator stops if a
-reference errors or its pieces differ from pipelines.md §2.3.9's), and `decoded` as the length of
-the decoded text plus its last 16 characters. `check_fixtures.py` learns the two encodings.
-Fixtures and generator are unchanged until then; the splitter's unit test (pipelines.md §2.9)
-checks the three pieces meanwhile.
+**Long white space** (ADR-0016 gap 1). pipelines.md §2.9 expects the case `long_whitespace`:
+1,000,000 spaces followed by `x yz` (register finding M3-9). Its text is about 1 MB and its ids
+are long runs of one space token, so it doesn't fit the corpus's one-line layout and the size
+budget as an ordinary case. It is a **long case**: in `corpus.json`'s `long_cases`, its text is a
+`construction` `{"repeat": " ", "count": 1000000, "suffix": "x yz"}` (`repeat` `count` times, then
+`suffix`, at most 4 Mi characters; `fixturelib.long_case_text`), expanded by the generator and the
+consumer test alike; every tokenizer file has a `long_cases` entry for it, `{"case", "ids",
+"ids_add_special", "decoded"}` (no `decoded` for the `llamacpp_*` files), with `ids` and
+`ids_add_special` run-length encoded (`[[id, count], …]`, each run maximal) and `decoded` as
+`{"length", "end"}`: the decoded text's length in Unicode scalar values and its last 16 of them.
+The long cases are a list of their own, not entries of `cases`, so tests written for `cases` stay
+unchanged; a test reads `long_cases` once the splitter of pipelines.md §2.3.9 exists. The
+references are the same as for `cases` (llama.cpp for `gguf`, Python `tokenizers` and transformers'
+decode for `hf`), and the generator stops if one errors or its pieces differ from pipelines.md
+§2.3.9's (`[0, 999999)`, `[999999, 1000001)`, `[1000001, 1000004)`) for a split pattern of §2.3.8:
+`hf` (Llama 3, Qwen2.5, tiny: a `Split` with a `Regex`): `tokenizers`' own pieces
+(`pre_tokenize_str`); `gguf` (`gpt2` with `pre` `llama-bpe`, `llama3`, `llama-v3` or `qwen2`:
+Llama 3, Qwen2.5, tiny, `llamacpp_llama_bpe`, `llamacpp_qwen2`; `llama.h` doesn't show llama.cpp's
+pieces): the ids equal the concatenation of the three pieces' ids, each tokenized alone (the wrong
+split `[1,000,000 spaces, "x", " yz"]` gives other ids for each of these vocabularies). Both
+references give the spec's pieces at the pinned versions: llama.cpp runs these patterns with its
+hand-written splitters, and Python `tokenizers` 0.23.3 runs them with Oniguruma, not with the
+fancy-regex of M3-9. `hf` and `gguf` ids agree for every family but Mistral v0.3 (llama.cpp's
+`▁` prefix rule, *Measured cross-checks*).
 
 **Generating and checking.**
 
@@ -1400,9 +1416,11 @@ files' headers by range requests, so it needs network access to the Hugging Face
 at the reference commit (it builds the library and the program). A run takes about 30 s after the
 build. CI runs `tools/ci/check_fixtures.py`, which checks every file (keys and their order, the
 layout, the corpus cases in order, ids below `n_vocab`, both content modes and the noncharacter
-rule, the built-ins against the chat cases), and the standard-library tests
-(`test_gen_tokenizer.py`: the corpus and the chat cases against the generator, the partition,
-the placeholders, the vocabulary-only writer, the fixture check), not the generator itself (no
+rule, the long cases' encodings, the fallbacks against the chat cases and the fallback texts against
+pipelines.md §2.4 and `chat_fallbacks.json`), and the standard-library tests
+(`test_gen_tokenizer.py`: the corpus, the long cases and the chat cases against the generator, the
+partition, the placeholders, the vocabulary-only writer, the run-length encoding, the fallback texts
+against pipelines.md §2.4, the fixture check), not the generator itself (no
 transformers in CI, llama.cpp's build and the downloads take minutes).
 
 **Reference tests of pipelines.md §2.9** (where each comes from and who writes it):
@@ -1413,7 +1431,7 @@ transformers in CI, llama.cpp's build and the downloads take minutes).
 | Tokenizers, `hf_json` | Python `tokenizers`: `<family>/hf.json` | #148 |
 | Detokenization | `hf`: transformers' `decode(skip_special_tokens=True)`; `gguf`: llama.cpp's pieces token by token (`llama_token_to_piece`) at the reference commit: `decoded` | #148 |
 | Chat templates | transformers' `apply_chat_template(tokenize=False)` on the HF and the GGUF template, the same errors: `chat_<source>.json` | #149 |
-| Fallback templates | the model templates they stand in for: `fallbacks.json` (`builtins.json` until regenerated) | #149 |
+| Fallback templates | the model templates they stand in for: `fallbacks.json` | #149 |
 | Prompt tokens, opt-in | llama.cpp's BOS/EOS rule and tokenization (`gguf`), `encode(text, add_special_tokens=False)` (`hf`): `parse_special` | #149 |
 | Special tokens in contents, the default | the references with special parsing off for the contents' fragments (above): `plain`; noncharacters: `InvalidInput`; both modes equal without special-token text | #149 |
 | Sampler | A Python reference of pipelines.md §2.5 in `f64` with `polyrng.py`'s generator: `fixtures/small/sampler/` (§3.15), logits, session tokens, parameters, seed and step → the chosen id, including the tie rules, each step's boundary (`top_p` reached exactly, `min_p` at 1) and `temperature = 0`; and the request validation of the sampler fields | #149 (fixtures: the follow-up of #140) |
