@@ -1,30 +1,30 @@
 //! The `gguf` tokenizer (`docs/specs/pipelines.md` §2.3.1): llama.cpp's `llama_vocab` at the
 //! reference commit, rebuilt on the `tokenizers` crate. `gpt2` is byte-level BPE with the merges of
-//! the file and the pre-tokenizer of `tokenizer.ggml.pre`; `llama` is SentencePiece-style BPE with
-//! byte fallback and merges derived from the scores.
+//! the file and the definition's `pre_tokenizers` entry for `tokenizer.ggml.pre` (§2.3.8), split by
+//! the bounded splitter (§2.3.9); `llama` is SentencePiece-style BPE with byte fallback and merges
+//! derived from the scores. Whether BOS and EOS are added comes from the file, else the
+//! definition (§2.3.7): Polypous has no per-model tables (ADR-0016).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use std::sync::Arc;
+
 use polypous_formats::gguf::{GgufFile, MetadataArray, MetadataValue, ValueType};
-use polypous_polyp::model::TokenLists;
+use polypous_polyp::model::{PreTokenizerEntry, TokenLists};
+use polypous_polyp::split_pattern::SplitPattern;
+use tokenizers::models::ModelWrapper;
 use tokenizers::models::bpe::{BPE, Vocab};
 use tokenizers::pre_tokenizers::PreTokenizerWrapper;
 use tokenizers::pre_tokenizers::byte_level::ByteLevel;
-use tokenizers::pre_tokenizers::sequence::Sequence;
-use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
-use tokenizers::{SplitDelimiterBehavior, Tokenizer as HfTokenizer};
+
+use super::split::{PreTok, Splitter, Tk, encode_error};
 
 use super::bytelevel::CharToByte;
 use super::{
     Common, Engine, Fragment, MAX_MERGES, MAX_TOKEN_BYTES, MAX_VOCAB, SpecialToken, Strip,
     Tokenizer, TokenizerError, build_pieces, byte_token, finish_eog,
 };
-
-/// The Llama 3 pre-tokenizer regex (§2.3.1 table), as in the models' `tokenizer.json`.
-const LLAMA3_REGEX: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
-/// Qwen2's: Llama 3's with `\p{N}` for `\p{N}{1,3}`.
-const QWEN2_REGEX: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
 /// The most bytes the merge derivation of a `llama` vocabulary may hash (the sum of the squared
 /// byte lengths of its normal tokens): 2^28, about 15 times Gemma 2's 17.6 million. Not in the
@@ -108,7 +108,7 @@ pub(crate) struct GgufTokenizer {
     /// Special tokens, longest text first (ties: smaller id first).
     specials: Vec<SplitToken>,
     /// The `tokenizers` model for raw fragments.
-    bpe: HfTokenizer,
+    bpe: Tk,
     add_space_prefix: bool,
     prepend_first: bool,
     bos: Option<u32>,
@@ -227,16 +227,35 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
             ));
         }
     };
-    // The pre-tokenizer, before anything large is read.
-    let pre = if model == Model::Gpt2 {
+    // The pre-tokenizer (§2.3.8), before anything large is read: the definition's entry for
+    // `tokenizer.ggml.pre`, compiled for the bounded splitter (§2.3.9).
+    let pre: Option<(&PreTokenizerEntry, Arc<Splitter>)> = if model == Model::Gpt2 {
         match get_str(file, "tokenizer.ggml.pre")? {
-            Some(p @ ("llama-bpe" | "llama3" | "llama-v3")) => Some((p, LLAMA3_REGEX, true, true)),
-            Some(p @ "qwen2") => Some((p, QWEN2_REGEX, false, false)),
-            Some(other) => {
-                return Err(unsupported(format!(
-                    "the pre-tokenizer `{other}` (`tokenizer.ggml.pre`) is not supported (llama-bpe, llama3, llama-v3, qwen2)"
-                )));
-            }
+            Some(p) => match lists.pre_tokenizers.get(p) {
+                Some(entry) => {
+                    let origin = format!("the definition's `pre_tokenizers` entry `{p}`");
+                    let compiled = SplitPattern::compile(&entry.pattern).map_err(|e| {
+                        unsupported(format!(
+                            "the pattern of {origin} is not a split pattern: {e}"
+                        ))
+                    })?;
+                    let splitter = Splitter::new(&compiled, origin.clone())
+                        .map_err(|e| unsupported(format!("the pattern of {origin}: {e}")))?;
+                    Some((entry, Arc::new(splitter)))
+                }
+                None => {
+                    let known: Vec<&str> =
+                        lists.pre_tokenizers.keys().map(String::as_str).collect();
+                    return Err(unsupported(format!(
+                        "the pre-tokenizer `{p}` (`tokenizer.ggml.pre`) has no `pre_tokenizers` entry in the definition ({})",
+                        if known.is_empty() {
+                            "it has none".to_string()
+                        } else {
+                            known.join(", ")
+                        }
+                    )));
+                }
+            },
             None => {
                 return Err(unsupported(
                     "a `gpt2` tokenizer needs `tokenizer.ggml.pre`; Polypous doesn't guess one",
@@ -341,13 +360,28 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
         n_vocab,
         &mut warnings,
     )?;
-    let (default_bos, default_eos) = match (model, pre) {
-        (Model::Llama, _) => (true, false),
-        (Model::Gpt2, Some((_, _, _, adds_bos))) => (adds_bos, false),
-        (Model::Gpt2, None) => (false, false),
+    // §2.3.7: the metadata key, then (BOS of `gpt2`) the entry's `add_bos`, then the
+    // component's; neither is unsupported (Polypous doesn't guess).
+    let add_bos = match get_bool(file, "tokenizer.ggml.add_bos_token")? {
+        Some(b) => b,
+        None => pre
+            .as_ref()
+            .and_then(|(e, _)| e.add_bos)
+            .or(lists.add_bos)
+            .ok_or_else(|| {
+                unsupported(
+                    "the file has no tokenizer.ggml.add_bos_token and the definition no add_bos",
+                )
+            })?,
     };
-    let add_bos = get_bool(file, "tokenizer.ggml.add_bos_token")?.unwrap_or(default_bos);
-    let add_eos = get_bool(file, "tokenizer.ggml.add_eos_token")?.unwrap_or(default_eos);
+    let add_eos = match get_bool(file, "tokenizer.ggml.add_eos_token")? {
+        Some(b) => b,
+        None => lists.add_eos.ok_or_else(|| {
+            unsupported(
+                "the file has no tokenizer.ggml.add_eos_token and the definition no add_eos",
+            )
+        })?,
+    };
     if add_bos && bos.is_none() {
         return Err(unsupported(
             "the tokenizer adds a BOS token but has no valid `tokenizer.ggml.bos_token_id`",
@@ -478,24 +512,22 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
                     list.push((a.to_string(), b.to_string()));
                 }
             }
-            let (_, regex, ignore_merges, _) =
-                pre.ok_or_else(|| unsupported("no pre-tokenizer"))?;
+            let (entry, splitter) = pre
+                .as_ref()
+                .ok_or_else(|| unsupported("no pre-tokenizer"))?;
             let model = BPE::builder()
                 .vocab_and_merges(vocab, list)
-                .ignore_merges(ignore_merges)
+                .ignore_merges(entry.ignore_merges)
                 .build()
                 .map_err(|e| unsupported(format!("the BPE model can't be built: {e}")))?;
-            let split = Split::new(
-                SplitPattern::Regex(regex.to_string()),
-                SplitDelimiterBehavior::Isolated,
-                false,
-            )
-            .map_err(|e| unsupported(format!("the pre-tokenizer regex: {e}")))?;
-            let mut t = HfTokenizer::new(model);
-            t.with_pre_tokenizer(Some(PreTokenizerWrapper::Sequence(Sequence::new(vec![
-                PreTokenizerWrapper::Split(split),
-                PreTokenizerWrapper::ByteLevel(ByteLevel::new(false, true, false)),
-            ]))));
+            let mut t = Tk::new(ModelWrapper::BPE(model));
+            // Every match a piece of its own (`Isolated`), then the byte-level mapping per piece.
+            t.with_pre_tokenizer(Some(PreTok::Sequence(vec![
+                PreTok::Split(Arc::clone(splitter)),
+                PreTok::Wrapped(PreTokenizerWrapper::ByteLevel(ByteLevel::new(
+                    false, true, false,
+                ))),
+            ])));
             t
         }
         Model::Llama => {
@@ -518,7 +550,7 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
                 .fuse_unk(true)
                 .build()
                 .map_err(|e| unsupported(format!("the BPE model can't be built: {e}")))?;
-            HfTokenizer::new(model)
+            Tk::new(ModelWrapper::BPE(model))
         }
     };
 
@@ -726,7 +758,7 @@ impl GgufTokenizer {
         let enc = self
             .bpe
             .encode_fast(input.as_ref(), false)
-            .map_err(|e| TokenizerError::Internal(format!("tokenizing failed: {e}")))?;
+            .map_err(|e| encode_error(&e))?;
         out.extend_from_slice(enc.get_ids());
         Ok(())
     }

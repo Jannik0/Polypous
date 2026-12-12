@@ -1243,13 +1243,20 @@ pub(crate) fn convert_tokenizer(
         "auto" => token_lists(&mut obj, out).map(TokenizerComponent::Auto),
         "gguf" => token_lists(&mut obj, out).map(TokenizerComponent::Gguf),
         "hf_json" => {
-            for field in ["eog_tokens", "fim_tokens", "strip_after_special"] {
+            for field in [
+                "eog_tokens",
+                "fim_tokens",
+                "strip_after_special",
+                "add_bos",
+                "add_eos",
+                "pre_tokenizers",
+            ] {
                 if let Some((_, fp)) = obj.take(field) {
                     out.error(
                         Code::InvalidComponent,
                         fp,
                         format!(
-                            "`{field}` is for `gguf` tokenizers (pipelines.md §2.3.6); `hf_json` takes no token lists"
+                            "`{field}` is for `gguf` tokenizers (pipelines.md §2.3.6–§2.3.8); `hf_json` takes its tokenizer from tokenizer.json"
                         ),
                     );
                     return None;
@@ -1346,7 +1353,212 @@ fn token_lists(obj: &mut Obj<'_>, out: &mut Diagnostics) -> Option<TokenLists> {
             }
         }
     }
+    for field in ["add_bos", "add_eos"] {
+        if let Some((v, fp)) = obj.take(field) {
+            match nullable_bool(v, &fp, field, out) {
+                Some(b) if field == "add_bos" => lists.add_bos = b,
+                Some(b) => lists.add_eos = b,
+                None => ok = false,
+            }
+        }
+    }
+    if let Some((v, fp)) = obj.take("pre_tokenizers") {
+        match pre_tokenizers(v, &fp, out) {
+            Some(p) => lists.pre_tokenizers = p,
+            None => ok = false,
+        }
+    }
     ok.then_some(lists)
+}
+
+/// A bool or null field of the tokenizer component (pipelines.md §2.3.7, §2.3.8).
+fn nullable_bool(v: &Value, p: &str, field: &str, out: &mut Diagnostics) -> Option<Option<bool>> {
+    match v {
+        Value::Null => Some(None),
+        Value::Bool(b) => Some(Some(*b)),
+        other => {
+            out.error(
+                Code::InvalidComponent,
+                p,
+                format!(
+                    "`{field}` must be a bool or null, not {}",
+                    other.type_name()
+                ),
+            );
+            None
+        }
+    }
+}
+
+/// `pre_tokenizers` (pipelines.md §2.3.8, §3.3): at most 64 entries, keys 1–256 bytes, each entry
+/// `{pattern, ignore_merges, add_bos?}` with a pattern of 1–4,096 bytes in the language of
+/// pipelines.md §2.3.9, compiled here within its limits.
+fn pre_tokenizers(
+    v: &Value,
+    p: &str,
+    out: &mut Diagnostics,
+) -> Option<std::collections::BTreeMap<String, PreTokenizerEntry>> {
+    let Value::Object(members) = v else {
+        out.error(
+            Code::InvalidComponent,
+            p,
+            format!(
+                "`pre_tokenizers` must be an object (`tokenizer.ggml.pre` value → entry), not {}",
+                v.type_name()
+            ),
+        );
+        return None;
+    };
+    if members.len() > MAX_PRE_TOKENIZERS {
+        too_many(
+            out,
+            p,
+            "`pre_tokenizers` entries",
+            members.len(),
+            MAX_PRE_TOKENIZERS,
+        );
+        return None;
+    }
+    let mut map = std::collections::BTreeMap::new();
+    let mut ok = true;
+    for (key, ev) in members {
+        let ep = ptr(p, key);
+        if key.is_empty() {
+            out.error(
+                Code::InvalidComponent,
+                &ep,
+                "a `pre_tokenizers` key can't be empty (it is a `tokenizer.ggml.pre` value)",
+            );
+            ok = false;
+            continue;
+        }
+        if key.len() > MAX_PRE_TOKENIZER_KEY_BYTES {
+            out.error(
+                Code::StringTooLong,
+                &ep,
+                format!(
+                    "the `pre_tokenizers` key is {} bytes, longer than {MAX_PRE_TOKENIZER_KEY_BYTES}",
+                    key.len()
+                ),
+            );
+            ok = false;
+            continue;
+        }
+        match pre_tokenizer_entry(key, ev, &ep, out) {
+            Some(e) => {
+                map.insert(key.clone(), e);
+            }
+            None => ok = false,
+        }
+    }
+    ok.then_some(map)
+}
+
+fn pre_tokenizer_entry(
+    key: &str,
+    v: &Value,
+    p: &str,
+    out: &mut Diagnostics,
+) -> Option<PreTokenizerEntry> {
+    let what = format!("the `pre_tokenizers` entry `{key}`");
+    let Value::Object(_) = v else {
+        out.error(
+            Code::InvalidComponent,
+            p,
+            format!(
+                "{what} must be an object {{\"pattern\", \"ignore_merges\", \"add_bos\"}}, not {}",
+                v.type_name()
+            ),
+        );
+        return None;
+    };
+    // Every diagnostic of the entry's structure is `invalid_component` (§2.3.8).
+    let mut tmp = Diagnostics::default();
+    let mut obj = Obj::new(v, p, &what, &mut tmp)?;
+    let pattern = obj.require("pattern", &mut tmp);
+    let ignore_merges = obj.require("ignore_merges", &mut tmp);
+    let add_bos = obj.take("add_bos");
+    obj.finish(&mut tmp);
+    let mut ok = tmp.items.is_empty();
+    for mut d in tmp.items {
+        d.code = Code::InvalidComponent;
+        d.class = Code::InvalidComponent.class();
+        out.push(d);
+    }
+    let pattern = match pattern {
+        Some((Value::String(s), pp)) if s.is_empty() => {
+            out.error(
+                Code::InvalidComponent,
+                pp,
+                format!("{what} has an empty pattern"),
+            );
+            None
+        }
+        Some((Value::String(s), pp)) if s.len() > MAX_PRE_TOKENIZER_PATTERN_BYTES => {
+            out.error(
+                Code::StringTooLong,
+                pp,
+                format!(
+                    "the pattern of {what} is {} bytes, longer than {MAX_PRE_TOKENIZER_PATTERN_BYTES}",
+                    s.len()
+                ),
+            );
+            None
+        }
+        Some((Value::String(s), pp)) => match crate::split_pattern::SplitPattern::compile(s) {
+            Ok(_) => Some(s.clone()),
+            Err(e) => {
+                out.error(
+                    Code::InvalidComponent,
+                    pp,
+                    format!(
+                        "the pattern of {what} is not a split pattern (pipelines.md §2.3.9): {e}"
+                    ),
+                );
+                None
+            }
+        },
+        Some((other, pp)) => {
+            out.error(
+                Code::InvalidComponent,
+                pp,
+                format!(
+                    "the pattern of {what} must be a string, not {}",
+                    other.type_name()
+                ),
+            );
+            None
+        }
+        None => None,
+    };
+    let ignore_merges = match ignore_merges {
+        Some((Value::Bool(b), _)) => Some(*b),
+        Some((other, ip)) => {
+            out.error(
+                Code::InvalidComponent,
+                ip,
+                format!(
+                    "`ignore_merges` of {what} must be a bool, not {}",
+                    other.type_name()
+                ),
+            );
+            None
+        }
+        None => None,
+    };
+    let add_bos = match add_bos {
+        Some((v, bp)) => nullable_bool(v, &bp, "add_bos", out),
+        None => Some(None),
+    };
+    ok &= pattern.is_some() && ignore_merges.is_some() && add_bos.is_some();
+    if !ok {
+        return None;
+    }
+    Some(PreTokenizerEntry {
+        pattern: pattern?,
+        ignore_merges: ignore_merges?,
+        add_bos: add_bos?,
+    })
 }
 
 /// A list of token texts: at most 64, each 1–4,096 bytes, taken verbatim (§3.3, §11.1).
@@ -1433,7 +1645,6 @@ fn component_string(
         return Some(None);
     };
     match v {
-        Value::Null if field == "fallback" => Some(None),
         Value::String(s) if s.len() <= max => Some(Some(s.clone())),
         Value::String(s) => {
             out.error(
@@ -1461,19 +1672,10 @@ fn convert_chat_template(
 ) -> Option<ChatTemplateComponent> {
     let (mut obj, kind, kp) = component_kind(v, p, "chat_template", out)?;
     let c = match kind.as_str() {
-        "from_model" => component_string(&mut obj, "fallback", MAX_TEMPLATE_BYTES, out)
-            .map(|fallback| ChatTemplateComponent::FromModel { fallback }),
-        "builtin" => match component_string(&mut obj, "name", MAX_TEMPLATE_BYTES, out) {
-            Some(Some(name)) => Some(ChatTemplateComponent::Builtin { name }),
-            Some(None) => {
-                out.error(
-                    Code::InvalidComponent,
-                    p,
-                    "the `builtin` chat template needs a `name`",
-                );
-                None
-            }
-            None => None,
+        "from_model" => match obj.take("fallback") {
+            None => Some(ChatTemplateComponent::FromModel { fallback: None }),
+            Some((v, fp)) => chat_fallback(v, &fp, out)
+                .map(|fallback| ChatTemplateComponent::FromModel { fallback }),
         },
         "inline" => match component_string(&mut obj, "template", MAX_CHAT_TEMPLATE_BYTES, out) {
             Some(Some(template)) => Some(ChatTemplateComponent::Inline { template }),
@@ -1488,18 +1690,85 @@ fn convert_chat_template(
             None => None,
         },
         other => {
-            unknown_kind(
-                out,
-                &kp,
-                "chat_template",
-                other,
-                "from_model, builtin, inline",
-            );
+            unknown_kind(out, &kp, "chat_template", other, "from_model, inline");
             return None;
         }
     };
     let finished = finish_component(obj, "chat_template", &kind, out);
     c.filter(|_| finished)
+}
+
+/// A `from_model` chat template's `fallback` (pipelines.md §2.4): `{"template": "…"}` (Jinja
+/// text ≤ 256 KiB, verbatim) or null. A string, as the earlier built-in names were written, is
+/// `invalid_component`.
+fn chat_fallback(
+    v: &Value,
+    p: &str,
+    out: &mut Diagnostics,
+) -> Option<Option<ChatTemplateFallback>> {
+    match v {
+        Value::Null => Some(None),
+        Value::Object(_) => {
+            let mut tmp = Diagnostics::default();
+            let mut obj = Obj::new(v, p, "the `fallback`", &mut tmp)?;
+            let template = obj.require("template", &mut tmp);
+            obj.finish(&mut tmp);
+            let ok = tmp.items.is_empty();
+            for mut d in tmp.items {
+                d.code = Code::InvalidComponent;
+                d.class = Code::InvalidComponent.class();
+                out.push(d);
+            }
+            let template = match template {
+                Some((Value::String(s), _)) if s.len() <= MAX_CHAT_TEMPLATE_BYTES => s.clone(),
+                Some((Value::String(s), tp)) => {
+                    out.error(
+                        Code::StringTooLong,
+                        tp,
+                        format!(
+                            "the fallback template is {} bytes, longer than {MAX_CHAT_TEMPLATE_BYTES}",
+                            s.len()
+                        ),
+                    );
+                    return None;
+                }
+                Some((other, tp)) => {
+                    out.error(
+                        Code::InvalidComponent,
+                        tp,
+                        format!(
+                            "the fallback's `template` must be a string, not {}",
+                            other.type_name()
+                        ),
+                    );
+                    return None;
+                }
+                None => return None,
+            };
+            ok.then_some(Some(ChatTemplateFallback { template }))
+        }
+        Value::String(s) => {
+            out.error(
+                Code::InvalidComponent,
+                p,
+                format!(
+                    "`fallback` must be an object {{\"template\": \"<Jinja text>\"}} or null, not the string {s:?}: Polypous has no built-in chat templates (pipelines.md §2.4)"
+                ),
+            );
+            None
+        }
+        other => {
+            out.error(
+                Code::InvalidComponent,
+                p,
+                format!(
+                    "`fallback` must be an object {{\"template\": \"<Jinja text>\"}} or null, not {}",
+                    other.type_name()
+                ),
+            );
+            None
+        }
+    }
 }
 
 fn convert_defaults(v: &Value, p: &str, out: &mut Diagnostics) -> Option<Defaults> {

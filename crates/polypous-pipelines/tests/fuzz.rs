@@ -21,7 +21,7 @@ use std::path::Path;
 use common::{V, bpe, byte_char, hf_json, spm, temp_dir};
 use polypous_formats::gguf::GgufFile;
 use polypous_pipelines::tokenizer::{Fragment, Tokenizer, TokenizerError};
-use polypous_polyp::model::{FimTokens, StripAfterSpecial, TokenLists};
+use polypous_polyp::model::{FimTokens, PreTokenizerEntry, StripAfterSpecial, TokenLists};
 use serde_json::{Value, json};
 
 /// SplitMix64.
@@ -357,8 +357,36 @@ fn random_lists(rng: &mut Rng) -> TokenLists {
             .map(|_| rng.pick(TEXTS).to_string())
             .collect()
     };
-    if rng.chance(25) {
+    if rng.chance(15) {
         return TokenLists::default();
+    }
+    // BOS/EOS defaults (§2.3.7) and `pre_tokenizers` (§2.3.8): absent, either bool, entries for
+    // the synthetic file's `llama-bpe` and other names, with M3's and adversarial patterns (the
+    // splitter bounds every one, §2.3.9).
+    const PATTERNS: &[&str] = &[
+        common::LLAMA3,
+        common::QWEN2,
+        common::GPT2,
+        r".*[^A-Z]|[A-Z]",
+        r"\s+(?!\S)",
+        r"(?m)^a|b$|\s+(?!\S)|\S",
+        r"[\s\S]",
+        r"\p{L}{2,}|\s+(?!\S)|.",
+    ];
+    let maybe_bool = |rng: &mut Rng| match rng.below(3) {
+        0 => None,
+        1 => Some(true),
+        _ => Some(false),
+    };
+    let mut pre_tokenizers = std::collections::BTreeMap::new();
+    for _ in 0..rng.below(3) {
+        let key = rng.pick(&["llama-bpe", "qwen2", "x", ""]).to_string();
+        let entry = PreTokenizerEntry {
+            pattern: rng.pick(PATTERNS).to_string(),
+            ignore_merges: rng.chance(50),
+            add_bos: maybe_bool(rng),
+        };
+        pre_tokenizers.insert(key, entry);
     }
     TokenLists {
         eog_tokens: list(rng),
@@ -375,6 +403,9 @@ fn random_lists(rng: &mut Rng) -> TokenLists {
         } else {
             None
         },
+        add_bos: maybe_bool(rng),
+        add_eos: maybe_bool(rng),
+        pre_tokenizers,
     }
 }
 
@@ -470,6 +501,17 @@ const PRE_TOKENIZERS: &[&str] = &[
     r#"{"type": "Split", "pattern": {"Regex": "("}, "behavior": "Isolated", "invert": false}"#,
     r#"{"type": "Split", "pattern": {"String": ""}, "behavior": "Removed", "invert": true}"#,
     r#"{"type": "Metaspace", "replacement": "", "prepend_scheme": "always", "split": true}"#,
+    // §2.3.2 and §2.3.9: the construct, a pattern outside the language, a non-Isolated or
+    // inverted regex split, `ByteLevel` with its regex, an unlisted pre-tokenizer, a quadratic
+    // pattern (the scan budget stops it).
+    r#"{"type": "Sequence", "pretokenizers": [{"type": "Split", "pattern": {"Regex": "'s|'t| ?\\p{L}+|\\s+(?!\\S)|\\s+"}, "behavior": "Isolated", "invert": false}, {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": false}]}"#,
+    r#"{"type": "Split", "pattern": {"Regex": "a(?=b)"}, "behavior": "Isolated", "invert": false}"#,
+    r#"{"type": "Split", "pattern": {"Regex": "\\p{L}+"}, "behavior": "Removed", "invert": false}"#,
+    r#"{"type": "Split", "pattern": {"Regex": "\\p{L}+"}, "behavior": "Isolated", "invert": true}"#,
+    r#"{"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": true}"#,
+    r#"{"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true}"#,
+    r#"{"type": "Whitespace"}"#,
+    r#"{"type": "Split", "pattern": {"Regex": ".*[^A-Z]|[A-Z]"}, "behavior": "Isolated", "invert": false}"#,
 ];
 
 const NORMALIZERS: &[&str] = &[

@@ -2,19 +2,67 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use polypous_formats::gguf::GgufFile;
 use polypous_pipelines::tokenizer::{Tokenizer, TokenizerError};
-use polypous_polyp::model::{FimTokens, StripAfterSpecial, TokenLists};
+use polypous_polyp::model::{FimTokens, PreTokenizerEntry, StripAfterSpecial, TokenLists};
+
+/// `LLAMA3` of pipelines.md §2.3.8 (Llama 3's and the tiny models' `tokenizer.json` pattern).
+pub const LLAMA3: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+/// `QWEN2` of pipelines.md §2.3.8.
+pub const QWEN2: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+/// `tokenizers`' GPT-2 `ByteLevel` pattern (its `use_regex: true` split).
+pub const GPT2: &str =
+    r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
+
+/// `llama.polyp`'s `pre_tokenizers` (pipelines.md §2.3.8): `llama-bpe`, `llama3`, `llama-v3`.
+pub fn llama_pre() -> BTreeMap<String, PreTokenizerEntry> {
+    ["llama-bpe", "llama3", "llama-v3"]
+        .into_iter()
+        .map(|k| {
+            (
+                k.to_string(),
+                PreTokenizerEntry {
+                    pattern: LLAMA3.to_string(),
+                    ignore_merges: true,
+                    add_bos: None,
+                },
+            )
+        })
+        .collect()
+}
+
+/// `qwen2.polyp`'s `pre_tokenizers`: `qwen2`.
+pub fn qwen2_pre() -> BTreeMap<String, PreTokenizerEntry> {
+    BTreeMap::from([(
+        "qwen2".to_string(),
+        PreTokenizerEntry {
+            pattern: QWEN2.to_string(),
+            ignore_merges: false,
+            add_bos: None,
+        },
+    )])
+}
+
+/// Only the BOS/EOS defaults and `pre_tokenizers` of `llama.polyp` (no token lists).
+pub fn llama_defaults() -> TokenLists {
+    TokenLists {
+        add_bos: Some(true),
+        add_eos: Some(false),
+        pre_tokenizers: llama_pre(),
+        ..TokenLists::default()
+    }
+}
 
 fn texts(t: &[&str]) -> Vec<String> {
     t.iter().map(|s| s.to_string()).collect()
 }
 
-/// `llama.polyp`'s nine EOG texts (pipelines.md §2.3.6) and llama.cpp's FIM lists at the
-/// reference commit.
+/// `llama.polyp`'s nine EOG texts (pipelines.md §2.3.6), BOS/EOS defaults (§2.3.7) and
+/// `pre_tokenizers` (§2.3.8), and llama.cpp's FIM lists at the reference commit.
 pub fn llama_lists() -> TokenLists {
     TokenLists {
         eog_tokens: texts(&[
@@ -43,6 +91,9 @@ pub fn llama_lists() -> TokenLists {
             sep: texts(&["<|file_sep|>", "<|plamo:file_separator|>"]),
         },
         strip_after_special: None,
+        add_bos: Some(true),
+        add_eos: Some(false),
+        pre_tokenizers: llama_pre(),
     }
 }
 
@@ -189,8 +240,15 @@ impl Meta {
         Tokenizer::from_gguf_with_lists(&file, lists)
     }
 
-    /// Built without lists: the metadata's EOG ids and token types only.
+    /// Built without token lists: the metadata's EOG ids and token types only (with
+    /// `llama.polyp`'s BOS/EOS defaults and `pre_tokenizers`, which every file needs that lacks the
+    /// keys or is `gpt2`).
     pub fn build_bare(&self) -> Result<Tokenizer, TokenizerError> {
+        self.build_with(&llama_defaults())
+    }
+
+    /// Built with no definition data at all ([`Tokenizer::from_gguf`]).
+    pub fn build_without_definition(&self) -> Result<Tokenizer, TokenizerError> {
         let file = GgufFile::from_bytes(self.bytes()).expect("a valid GGUF file");
         Tokenizer::from_gguf(&file)
     }
@@ -327,7 +385,10 @@ pub fn hf_json() -> serde_json::Value {
             {"id": 261, "content": "<tag>", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": false}
         ],
         "normalizer": null,
-        "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": true},
+        "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
+            {"type": "Split", "pattern": {"Regex": GPT2}, "behavior": "Isolated", "invert": false},
+            {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": false}
+        ]},
         "post_processor": {
             "type": "TemplateProcessing",
             "single": [{"SpecialToken": {"id": "<s>", "type_id": 0}}, {"Sequence": {"id": "A", "type_id": 0}}],

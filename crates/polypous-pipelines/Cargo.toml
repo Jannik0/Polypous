@@ -26,9 +26,20 @@ serde = "1.0.230"
 tracing = "0.1.44"
 # The error enum (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
 thiserror = "2.0.21"
+# The bounded splitter of split patterns (docs/specs/pipelines.md §2.3.9, ADR-0016): its lazy DFAs
+# (forward and reverse, `hybrid`), driven by Polypous's own search loop with the scan budget, in
+# place of `tokenizers`' regex engine, which stops silently (register finding M3-9). MIT OR
+# Apache-2.0; already in the lock file (through `tokenizers` and `regex`), pinned to that version,
+# which the spec was checked against. Pure Rust.
+regex-automata = { version = "=0.4.18", default-features = false, features = ["std", "syntax", "unicode", "hybrid", "nfa-thompson"] }
 
 [dev-dependencies]
 serde_json = "1.0.157"
+# The references of the splitter's equality tests (pipelines.md §2.9): `regex-automata`'s meta
+# regex for patterns without the construct, and fancy-regex 0.17.0 (`tokenizers`' engine, MIT,
+# already in the lock file) for patterns with it. Test-only.
+regex-automata = { version = "=0.4.18", features = ["meta"] }
+fancy-regex = "=0.17.0"
 
 [lints]
 workspace = true

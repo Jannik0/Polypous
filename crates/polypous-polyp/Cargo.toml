@@ -27,6 +27,19 @@ schemars = "1.2.3"
 thiserror = "2.0.21"
 # Logging (registry replacements, unmapped tensors). MIT; already in the lock file.
 tracing = "0.1.44"
+# Split patterns (docs/specs/pipelines.md §2.3.9, ADR-0016): validation checks every
+# `pre_tokenizers` pattern against the split-pattern language and compiles its parts into Thompson
+# NFAs within the spec's limits; `polypous-pipelines` runs its bounded lazy-DFA search on them.
+# `regex-syntax` gives the AST with byte spans (the top-level alternatives) and the HIR checks
+# (minimum length, word boundaries); `regex-automata` the NFAs. Both MIT OR Apache-2.0, already in
+# the lock file (through `tokenizers` and `regex`); pinned to the versions there, which the spec
+# was checked against. Pure Rust.
+regex-syntax = { version = "=0.8.11", default-features = false, features = ["std", "unicode"] }
+regex-automata = { version = "=0.4.18", default-features = false, features = ["std", "syntax", "unicode", "nfa-thompson"] }
+
+[dev-dependencies]
+# The white-space test of `split_pattern` (the construct's `\s` against the regex crate's).
+regex-automata = { version = "=0.4.18", features = ["meta"] }
 
 [lints]
 workspace = true

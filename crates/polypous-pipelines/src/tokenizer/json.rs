@@ -29,6 +29,8 @@ pub(crate) struct TokenizerJsonScan {
     pub decoder: Option<Value>,
     /// `pre_tokenizer`, built (it is small).
     pub pre_tokenizer: Option<Value>,
+    /// `normalizer`, built (it is small, a `Precompiled` table at most a few hundred KB).
+    pub normalizer: Option<Value>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,7 +162,7 @@ impl<'de> Visitor<'de> for Node<'_> {
             let child = match (self.kind, key.as_str()) {
                 (Kind::Root, "model") => Kind::Model,
                 (Kind::Root, "added_tokens") => Kind::Added,
-                (Kind::Root, "decoder" | "pre_tokenizer") => Kind::Build,
+                (Kind::Root, "decoder" | "pre_tokenizer" | "normalizer") => Kind::Build,
                 (Kind::Model, "vocab") => Kind::Vocab,
                 (Kind::Model, "merges") => Kind::Merges,
                 (Kind::Model, "type") => Kind::ModelType,
@@ -177,6 +179,7 @@ impl<'de> Visitor<'de> for Node<'_> {
             match (self.kind, key.as_str()) {
                 (Kind::Root, "decoder") => self.scan.decoder = v,
                 (Kind::Root, "pre_tokenizer") => self.scan.pre_tokenizer = v,
+                (Kind::Root, "normalizer") => self.scan.normalizer = v,
                 (Kind::Build, _) => {
                     built.insert(key, v.unwrap_or(Value::Null));
                 }

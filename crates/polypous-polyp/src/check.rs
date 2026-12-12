@@ -82,9 +82,6 @@ pub(crate) fn hp_type_of(t: HyperparameterType) -> Type {
 /// The version of this Polypous that `requires.polypous` is checked against (§4.3).
 pub const POLYPOUS_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Built-in chat template names (pipelines.md §2.4).
-pub const BUILTIN_CHAT_TEMPLATES: &[&str] = &["llama3", "chatml", "mistral", "gemma", "phi3"];
-
 /// Whether `id` is a valid id (§4.1).
 pub fn is_valid_id(id: &str) -> bool {
     if id.len() < 3 || id.len() > 128 {
@@ -1194,24 +1191,8 @@ fn check_pipeline(def: &Definition, scope: &Scope<'_>, out: &mut Diagnostics) {
             );
         }
     }
-    if let Some(c) = &pl.components {
-        match &c.chat_template {
-            ChatTemplateComponent::Builtin { name } => {
-                check_builtin_name(name, "/pipeline/components/chat_template/name", scope, out);
-            }
-            ChatTemplateComponent::FromModel {
-                fallback: Some(name),
-            } => {
-                check_builtin_name(
-                    name,
-                    "/pipeline/components/chat_template/fallback",
-                    scope,
-                    out,
-                );
-            }
-            _ => {}
-        }
-    }
+    // Chat templates (`inline` and a `from_model` fallback) are Jinja text, taken verbatim (§11.1);
+    // compiling them is the template engine's (pipelines.md §2.4, #149).
     if let Some(d) = &pl.defaults {
         check_defaults(d, scope, out);
     }
@@ -1222,26 +1203,6 @@ fn check_string_template(s: &str, p: &str, scope: &Scope<'_>, out: &mut Diagnost
         && t != Type::Str
     {
         out.error(Code::TypeMismatch, p, format!("expected a string, got {t}"));
-    }
-}
-
-fn check_builtin_name(name: &str, p: &str, scope: &Scope<'_>, out: &mut Diagnostics) {
-    match check_template(name, p, Shorthand::Off, scope, out) {
-        Some((t, _)) if t.is_literal() => {
-            let lit = t.literal().unwrap_or_default();
-            if !BUILTIN_CHAT_TEMPLATES.contains(&lit.as_str()) {
-                out.error(
-                    Code::InvalidComponent,
-                    p,
-                    format!(
-                        "unknown built-in chat template `{lit}` ({})",
-                        BUILTIN_CHAT_TEMPLATES.join(", ")
-                    ),
-                );
-            }
-        }
-        Some((_, Type::Str)) | None => {}
-        Some((_, t)) => out.error(Code::TypeMismatch, p, format!("expected a string, got {t}")),
     }
 }
 

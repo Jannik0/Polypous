@@ -57,13 +57,28 @@ fn components() -> Value {
     read_json(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tokenizer_components.json"))
 }
 
-/// The tokenizer component of the definition that loads `family`, parsed as a `.polyp`'s is.
-fn component_for(family: &str) -> TokenizerComponent {
-    let c = components();
-    let def = c["families"][family]
+/// The definition that loads `family`'s `source` (`gguf`, `hf`): the family's entry, a file
+/// name or `{"gguf": file name, "hf": file name}` (testing-strategy.md §3.14).
+fn definition_for(c: &Value, family: &str, source: &str) -> String {
+    let entry = &c["families"][family];
+    entry
         .as_str()
-        .unwrap_or_else(|| panic!("no definition for the family {family}"));
-    let json = serde_json::to_vec(&c["definitions"][def]).expect("JSON");
+        .or_else(|| entry[source].as_str())
+        .unwrap_or_else(|| panic!("no definition for the family {family} ({source})"))
+        .to_string()
+}
+
+/// The tokenizer component of the definition that loads `family`'s `source`, parsed as a
+/// `.polyp`'s is.
+fn component_for(family: &str, source: &str) -> TokenizerComponent {
+    let c = components();
+    let def = definition_for(&c, family, source);
+    let entry = &c["definitions"][def.as_str()];
+    assert!(
+        !entry.is_null(),
+        "{def} is not a definition of the test data"
+    );
+    let json = serde_json::to_vec(entry).expect("JSON");
     parse_tokenizer_component(&json).unwrap_or_else(|d| panic!("{def}: {d:?}"))
 }
 
@@ -85,7 +100,7 @@ fn build(fixture: &Value) -> Option<Tokenizer> {
             }
             let file = GgufFile::open(&path).expect("GGUF opens");
             let family = fixture["family"].as_str().expect("family");
-            let component = component_for(family);
+            let component = component_for(family, "gguf");
             let start = std::time::Instant::now();
             let t = Tokenizer::from_gguf_with_lists(&file, component.token_lists())
                 .expect("tokenizer builds");
@@ -351,9 +366,14 @@ fn definitions_match_the_test_data() {
     let dir = repo().join("fixtures/small/tokenizer");
     for e in std::fs::read_dir(&dir).expect("fixtures") {
         let p = e.expect("entry").path();
-        if p.join("gguf.json").exists() {
-            let family = p.file_name().and_then(|n| n.to_str()).expect("family");
-            let _ = component_for(family);
+        let family = p.file_name().and_then(|n| n.to_str()).expect("family");
+        for source in ["gguf", "hf"] {
+            if p.join(format!("{source}.json")).exists() {
+                let _ = component_for(family, source);
+            }
         }
     }
+    // Mistral v0.3's sources load through different definitions (polyp-format.md §9.6).
+    assert_eq!(definition_for(&c, "mistral_v03", "gguf"), "llama.polyp");
+    assert_eq!(definition_for(&c, "mistral_v03", "hf"), "mistral.polyp");
 }

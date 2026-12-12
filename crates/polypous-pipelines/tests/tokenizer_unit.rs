@@ -339,8 +339,17 @@ fn gpt2_pre_tokenizer_merges_and_specials() {
         .unwrap();
     assert_eq!(plain[0], 262);
     assert!(!plain.contains(&261));
-    // qwen2: no BOS by default; digits not grouped.
-    let q = bpe().set("tokenizer.ggml.pre", s("qwen2")).build().unwrap();
+    // qwen2 (`qwen2.polyp`'s entry and `add_bos: false`): no BOS; digits not grouped.
+    let qwen2 = TokenLists {
+        add_bos: Some(false),
+        add_eos: Some(false),
+        pre_tokenizers: common::qwen2_pre(),
+        ..TokenLists::default()
+    };
+    let q = bpe()
+        .set("tokenizer.ggml.pre", s("qwen2"))
+        .build_with(&qwen2)
+        .unwrap();
     assert!(!q.adds_bos());
     assert_eq!(q.encode("ab", true).unwrap(), [257]);
     assert_eq!(q.encode("123", false).unwrap(), [49, 50, 51]);
@@ -847,7 +856,7 @@ fn token_lists_from_the_definition() {
     // ignored without a warning; duplicates have no effect.
     let lists = TokenLists {
         eog_tokens: vec!["<|end|>".into(), "<nope>".into(), "<|end|>".into()],
-        ..TokenLists::default()
+        ..common::llama_defaults()
     };
     let t = spm().build_with(&lists).unwrap();
     assert_eq!(t.eog(), [2, end]);
@@ -856,7 +865,7 @@ fn token_lists_from_the_definition() {
     // A text of a normal token: EOG and forced control, so it is split out of raw text.
     let lists = TokenLists {
         eog_tokens: vec!["ab".into()],
-        ..TokenLists::default()
+        ..common::llama_defaults()
     };
     let t = spm().build_with(&lists).unwrap();
     let ab = spm_id("ab");
@@ -869,7 +878,7 @@ fn token_lists_from_the_definition() {
             mid: vec!["bc".into()],
             ..FimTokens::default()
         },
-        ..TokenLists::default()
+        ..common::llama_defaults()
     };
     let t = spm().build_with(&lists).unwrap();
     let (tag, bc) = (spm_id("<tag>"), spm_id("bc"));
@@ -885,4 +894,359 @@ fn token_lists_from_the_definition() {
     assert_eq!(t.eog(), [2, end]);
     assert!(!t.is_control(end) && !t.is_control(tag) && !t.is_control(bc));
     assert!(!t.is_control(spm_id("c")));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The definition's BOS/EOS defaults and pre-tokenizer patterns (§2.3.7, §2.3.8), the hf_json
+// components (§2.3.2) and the splitter's errors (§2.3.9).
+
+/// `llama.polyp`'s defaults with other `add_bos`/`add_eos` and an entry `add_bos`.
+fn defaults(add_bos: Option<bool>, add_eos: Option<bool>, entry_bos: Option<bool>) -> TokenLists {
+    let mut l = common::llama_defaults();
+    l.add_bos = add_bos;
+    l.add_eos = add_eos;
+    for e in l.pre_tokenizers.values_mut() {
+        e.add_bos = entry_bos;
+    }
+    l
+}
+
+#[test]
+fn bos_and_eos_come_from_the_file_then_the_definition() {
+    // The metadata key first, whatever the definition says.
+    let t = spm()
+        .set("tokenizer.ggml.add_bos_token", V::Bool(false))
+        .set("tokenizer.ggml.add_eos_token", V::Bool(true))
+        .build_with(&defaults(Some(true), Some(false), None))
+        .unwrap();
+    assert!(!t.adds_bos() && t.adds_eos());
+    // No key: the component's field.
+    for (bos, eos) in [(true, false), (false, true)] {
+        let t = spm()
+            .build_with(&defaults(Some(bos), Some(eos), None))
+            .unwrap();
+        assert_eq!((t.adds_bos(), t.adds_eos()), (bos, eos));
+    }
+    // gpt2: the `pre_tokenizers` entry's `add_bos` before the component's; `llama` ignores it.
+    let t = bpe()
+        .build_with(&defaults(Some(true), Some(false), Some(false)))
+        .unwrap();
+    assert!(!t.adds_bos());
+    let t = bpe()
+        .build_with(&defaults(Some(false), Some(false), Some(true)))
+        .unwrap();
+    assert!(t.adds_bos());
+    let t = bpe()
+        .build_with(&defaults(None, Some(false), Some(true)))
+        .unwrap();
+    assert!(t.adds_bos());
+    let t = spm()
+        .build_with(&defaults(Some(false), Some(false), Some(true)))
+        .unwrap();
+    assert!(!t.adds_bos());
+    // Neither the key nor the field: unsupported, naming both.
+    let m = unsupported(spm().build_with(&defaults(None, Some(false), None)));
+    assert!(
+        m.contains("tokenizer.ggml.add_bos_token") && m.contains("add_bos"),
+        "{m}"
+    );
+    let m = unsupported(spm().build_with(&defaults(Some(true), None, None)));
+    assert!(
+        m.contains("tokenizer.ggml.add_eos_token") && m.contains("add_eos"),
+        "{m}"
+    );
+    let m = unsupported(bpe().build_with(&defaults(None, Some(false), None)));
+    assert!(m.contains("add_bos"), "{m}");
+    // A key that isn't a bool doesn't fall back to the field.
+    let m = unsupported(
+        spm()
+            .set("tokenizer.ggml.add_bos_token", V::U8(1))
+            .build_with(&defaults(Some(true), Some(false), None)),
+    );
+    assert!(m.contains("not a bool"), "{m}");
+    // No definition at all: a file without the keys can't be used.
+    assert!(unsupported(spm().build_without_definition()).contains("add_bos"));
+    let t = spm()
+        .set("tokenizer.ggml.add_bos_token", V::Bool(true))
+        .set("tokenizer.ggml.add_eos_token", V::Bool(false))
+        .build_without_definition()
+        .unwrap();
+    assert!(t.adds_bos());
+}
+
+#[test]
+fn gpt2_pattern_and_ignore_merges_come_from_the_entry() {
+    // Without an entry for the file's `pre` (or without any): unsupported, naming it.
+    let m = unsupported(bpe().build_with(&TokenLists {
+        add_bos: Some(true),
+        add_eos: Some(false),
+        ..TokenLists::default()
+    }));
+    assert!(
+        m.contains("`llama-bpe`") && m.contains("it has none"),
+        "{m}"
+    );
+    let m = unsupported(
+        bpe()
+            .set("tokenizer.ggml.pre", s("qwen2"))
+            .build_with(&common::llama_defaults()),
+    );
+    assert!(m.contains("`qwen2`") && m.contains("llama-bpe"), "{m}");
+    // Any `pre` name works with an entry: the pattern splits, every match a piece of its own.
+    let mut lists = common::llama_defaults();
+    lists.pre_tokenizers = std::collections::BTreeMap::from([(
+        "custom".to_string(),
+        polypous_polyp::model::PreTokenizerEntry {
+            // One piece per character: "ab" is never merged across pieces.
+            pattern: ".".into(),
+            ignore_merges: false,
+            add_bos: Some(false),
+        },
+    )]);
+    let t = bpe()
+        .set("tokenizer.ggml.pre", s("custom"))
+        .build_with(&lists)
+        .unwrap();
+    assert_eq!(t.encode("ab", true).unwrap(), [97, 98]);
+    // `ignore_merges`: a pre-token that is a token is that token (`ab` = 257 either way here,
+    // `Ġab` = 258 directly).
+    let mut im = common::llama_defaults();
+    for e in im.pre_tokenizers.values_mut() {
+        e.ignore_merges = false;
+    }
+    let t = bpe().build_with(&im).unwrap();
+    assert_eq!(t.encode(" ab", false).unwrap(), [258]);
+    // A pattern outside the language is unsupported (a definition's is checked at validation
+    // too, polyp-format.md §3.3).
+    let mut bad = common::llama_defaults();
+    for e in bad.pre_tokenizers.values_mut() {
+        e.pattern = "a(?=b)".into();
+    }
+    let m = unsupported(bpe().build_with(&bad));
+    assert!(m.contains("llama-bpe") && m.contains("look-around"), "{m}");
+}
+
+#[test]
+fn the_scan_budget_is_an_unsupported_model_error() {
+    // The `regex` crate's quadratic example (§2.3.9) as a definition's pattern: the encode stops
+    // with an error naming the pattern and its source, never with wrong ids.
+    let mut lists = common::llama_defaults();
+    for e in lists.pre_tokenizers.values_mut() {
+        e.pattern = ".*[^A-Z]|[A-Z]".into();
+    }
+    let t = bpe().build_with(&lists).unwrap();
+    assert_eq!(t.encode("AB", false).unwrap(), [65, 66]);
+    let text = "A".repeat(1 << 20);
+    match t.encode(&text, false) {
+        Err(TokenizerError::Unsupported(m)) => {
+            assert!(m.contains(".*[^A-Z]|[A-Z]"), "{m}");
+            assert!(m.contains("`pre_tokenizers` entry `llama-bpe`"), "{m}");
+            assert!(m.contains("scan budget"), "{m}");
+        }
+        other => panic!("expected the budget error, got {other:?}"),
+    }
+    // The fragment path shares one budget for the encode.
+    match t.encode_fragments(&[Fragment::text(text.as_str())], false) {
+        Err(TokenizerError::Unsupported(m)) => assert!(m.contains("scan budget"), "{m}"),
+        other => panic!("expected the budget error, got {other:?}"),
+    }
+    // The same from tokenizer.json.
+    let mut j = hf_json();
+    j["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"] = ".*[^A-Z]|[A-Z]".into();
+    let t =
+        Tokenizer::from_hf_dir(&hf_dir("hf-budget", &[("tokenizer.json", j.to_string())])).unwrap();
+    match t.encode(&text, false) {
+        Err(TokenizerError::Unsupported(m)) => {
+            assert!(
+                m.contains("tokenizer.json") && m.contains("scan budget"),
+                "{m}"
+            );
+        }
+        other => panic!("expected the budget error, got {other:?}"),
+    }
+}
+
+#[test]
+fn hf_json_accepts_only_the_listed_components() {
+    let with = |name: &str, pre: serde_json::Value, normalizer: serde_json::Value| {
+        let mut j = hf_json();
+        j["pre_tokenizer"] = pre;
+        j["normalizer"] = normalizer;
+        Tokenizer::from_hf_dir(&hf_dir(name, &[("tokenizer.json", j.to_string())]))
+    };
+    let split = |pattern: serde_json::Value, behavior: &str, invert: bool| serde_json::json!({"type": "Split", "pattern": pattern, "behavior": behavior, "invert": invert});
+    let null = serde_json::Value::Null;
+    // Accepted: none, a String split with any behavior, Metaspace, ByteLevel without its regex,
+    // a regex split in the language, Isolated; a String Replace normalizer.
+    for (name, pre) in [
+        ("hf-ok-none", null.clone()),
+        (
+            "hf-ok-str",
+            split(
+                serde_json::json!({"String": " "}),
+                "MergedWithPrevious",
+                true,
+            ),
+        ),
+        (
+            "hf-ok-meta",
+            serde_json::json!({"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": false}),
+        ),
+        (
+            "hf-ok-bl",
+            serde_json::json!({"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": false}),
+        ),
+        (
+            "hf-ok-re",
+            split(
+                serde_json::json!({"Regex": common::LLAMA3}),
+                "Isolated",
+                false,
+            ),
+        ),
+    ] {
+        with(
+            name,
+            pre,
+            serde_json::json!({"type": "Replace", "pattern": {"String": "x"}, "content": "y"}),
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+    // Refused, naming the component and the pattern.
+    let cases = [
+        (
+            split(serde_json::json!({"Regex": "\\p{L}+"}), "Removed", false),
+            null.clone(),
+            "Isolated",
+        ),
+        (
+            split(serde_json::json!({"Regex": "\\p{L}+"}), "Isolated", true),
+            null.clone(),
+            "invert",
+        ),
+        (
+            split(serde_json::json!({"Regex": "a(?=b)"}), "Isolated", false),
+            null.clone(),
+            "look-around",
+        ),
+        (
+            split(serde_json::json!({"Regex": "\\bx"}), "Isolated", false),
+            null.clone(),
+            "word-boundary",
+        ),
+        (
+            serde_json::json!({"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": true}),
+            null.clone(),
+            "use_regex",
+        ),
+        (
+            serde_json::json!({"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true}),
+            null.clone(),
+            "use_regex",
+        ),
+        (
+            serde_json::json!({"type": "Whitespace"}),
+            null.clone(),
+            "`Whitespace`",
+        ),
+        (
+            serde_json::json!({"type": "Sequence", "pretokenizers": [{"type": "Digits", "individual_digits": true}]}),
+            null.clone(),
+            "`Digits`",
+        ),
+        (
+            null.clone(),
+            serde_json::json!({"type": "Sequence", "normalizers": [{"type": "NFC"}, {"type": "Replace", "pattern": {"Regex": "a+"}, "content": "b"}]}),
+            "Replace",
+        ),
+    ];
+    for (i, (pre, normalizer, what)) in cases.into_iter().enumerate() {
+        let m = unsupported(with(&format!("hf-bad-{i}"), pre, normalizer));
+        assert!(m.contains(what), "{what}: {m}");
+    }
+}
+
+#[test]
+fn long_white_space_gives_three_pieces() {
+    // pipelines.md §2.9: 1,000,000 spaces then `x yz` split into [0, 999999), [999999, 1000001),
+    // [1000001, 1000004) with M3's patterns; `tokenizers` gives one piece today (M3-9). With a
+    // merge `Ġ Ġ`, the split shows in the ids: 999,999 spaces are 499,999 `ĠĠ` and one `Ġ`, then
+    // ` x` is `Ġ`, `x` and ` yz` is `Ġ`, `y`, `z`. One piece of all the text would give 500,000
+    // `ĠĠ` and then `x`.
+    let text = format!("{}x yz", " ".repeat(1_000_000));
+    let g = common::byte_char(b' ').to_string();
+    let gg = format!("{g}{g}");
+    let space = u32::from(b' ');
+    let (x, y, z) = (u32::from(b'x'), u32::from(b'y'), u32::from(b'z'));
+    let mut want = vec![0u32; 499_999];
+    want.extend([space, space, x, space, y, z]);
+    // gguf `gpt2` with llama.polyp's pattern: `ĠĠ` is id 263.
+    let common::V::Strs(mut toks) = bpe()
+        .0
+        .iter()
+        .find(|(k, _)| k == "tokenizer.ggml.tokens")
+        .unwrap()
+        .1
+        .clone()
+    else {
+        unreachable!()
+    };
+    toks.push(gg.clone());
+    let n = toks.len();
+    let meta = bpe()
+        .set("tokenizer.ggml.tokens", common::V::Strs(toks))
+        .set(
+            "tokenizer.ggml.token_type",
+            common::V::I32s(
+                (0..n)
+                    .map(|i| match i {
+                        259 | 260 => 3,
+                        262 => 4,
+                        _ => 1,
+                    })
+                    .collect(),
+            ),
+        )
+        .set(
+            "tokenizer.ggml.merges",
+            strs(&["Ġ a", "a b", "Ġa b", "Ġ Ġ"]),
+        );
+    let gg_id = (n - 1) as u32;
+    for w in want.iter_mut().take(499_999) {
+        *w = gg_id;
+    }
+    let t = meta.build().unwrap();
+    let start = std::time::Instant::now();
+    let got = t.encode(&text, false).unwrap();
+    eprintln!(
+        "long white space: gguf (llama.polyp's pattern) {} ids in {:?}",
+        got.len(),
+        start.elapsed()
+    );
+    assert_eq!(got.len(), want.len());
+    assert_eq!(got, want);
+    // hf_json with the Llama 3 split and the same vocabulary and merges.
+    let mut j = hf_json();
+    j["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"] = common::LLAMA3.into();
+    // `ĠĠ` right after the 259 tokens of the vocabulary, without added tokens.
+    j["model"]["vocab"][gg.as_str()] = serde_json::json!(259);
+    j["added_tokens"] = serde_json::json!([]);
+    j["post_processor"] = serde_json::Value::Null;
+    j["model"]["merges"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!([g, g]));
+    let h = Tokenizer::from_hf_dir(&hf_dir("hf-long-ws", &[("tokenizer.json", j.to_string())]))
+        .unwrap();
+    for w in want.iter_mut().take(499_999) {
+        *w = 259;
+    }
+    let start = std::time::Instant::now();
+    let got = h.encode(&text, false).unwrap();
+    eprintln!(
+        "long white space: hf_json (Llama 3 split) {} ids in {:?}",
+        got.len(),
+        start.elapsed()
+    );
+    assert_eq!(got, want);
 }

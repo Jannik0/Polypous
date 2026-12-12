@@ -92,7 +92,7 @@ pub fn text_def() -> Value {
             "context": { "dim": "ctx", "limit": "${max_ctx}", "default": "${min(max_ctx, 32)}" },
             "components": {
                 "tokenizer": { "kind": "auto" },
-                "chat_template": { "kind": "from_model", "fallback": "chatml" },
+                "chat_template": { "kind": "from_model", "fallback": { "template": "{% for m in messages %}{{ m['content'] }}{% endfor %}" } },
                 "sampler": { "kind": "greedy" }
             },
             "defaults": { "temperature": 0, "top_k": 1 }
