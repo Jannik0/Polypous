@@ -132,8 +132,8 @@ do; there the field must be absent.
 
 | Kind | Source | Fields |
 |---|---|---|
-| `auto` | `gguf` for a GGUF source, `hf_json` for an HF directory | `eog_tokens`, `fim_tokens`, `strip_after_special` (§2.3.6), `add_bos`, `add_eos` (§2.3.7), used when it resolves to `gguf` |
-| `gguf` | The GGUF file's `tokenizer.ggml.*` metadata | `eog_tokens`, `fim_tokens`, `strip_after_special` (§2.3.6), `add_bos`, `add_eos` (§2.3.7) |
+| `auto` | `gguf` for a GGUF source, `hf_json` for an HF directory | `eog_tokens`, `fim_tokens`, `strip_after_special` (§2.3.6), `add_bos`, `add_eos` (§2.3.7), `pre_tokenizers` (§2.3.8), used when it resolves to `gguf` |
+| `gguf` | The GGUF file's `tokenizer.ggml.*` metadata | `eog_tokens`, `fim_tokens`, `strip_after_special` (§2.3.6), `add_bos`, `add_eos` (§2.3.7), `pre_tokenizers` (§2.3.8) |
 | `hf_json` | The HF directory's `tokenizer.json` (with `tokenizer_config.json`, `generation_config.json`) | — |
 
 A kind that doesn't fit the model's source, or a tokenizer this section doesn't support, fails the
@@ -161,7 +161,7 @@ Metadata read (types as GGUF; integer ids may have any integer type):
 | Key | Type | Required | Use |
 |---|---|---|---|
 | `tokenizer.ggml.model` | `STRING` | yes | `gpt2` (byte-level BPE) or `llama` (SentencePiece-style BPE); anything else is unsupported |
-| `tokenizer.ggml.pre` | `STRING` | `gpt2` | Pre-tokenizer, below. Ignored for `llama` |
+| `tokenizer.ggml.pre` | `STRING` | `gpt2` | Selects the definition's `pre_tokenizers` entry (§2.3.8). Ignored for `llama` |
 | `tokenizer.ggml.tokens` | `ARRAY[STRING]` | yes | Token texts, 1–1,048,576 entries, each ≤ 4,096 bytes; `n_vocab` is its length |
 | `tokenizer.ggml.token_type` | `ARRAY[INT32]` | no | Per token: 1 normal, 2 unknown, 3 control, 4 user-defined, 5 unused, 6 byte; other values undefined. At least `n_vocab` entries (extra ones ignored). Absent: all normal |
 | `tokenizer.ggml.scores` | `ARRAY[FLOAT32]` or `ARRAY[INT32]` (converted to `f32`) | `llama` | Per token, at least `n_vocab` entries |
@@ -205,15 +205,11 @@ found by text from the definition's `fim_tokens` (§2.3.6), or there is none.
    - **`gpt2`**: a `tokenizers` BPE model with the vocabulary (text → id) and the merges in file
      order (a merge whose parts or result is not a token is `unsupported_tokenizer`; a pair that
      occurs again keeps the rank of its first occurrence, as llama.cpp's `bpe_ranks.emplace`),
-     `ignore_merges` as below, no normalizer, and the pre-tokenizer `Sequence[Split(regex,
-     Isolated), ByteLevel(add_prefix_space = false, use_regex = false)]`. Supported `pre` values:
-
-     | `pre` | Regex (as in the models' `tokenizer.json`) | `ignore_merges` |
-     |---|---|---|
-     | `llama-bpe`, `llama3`, `llama-v3` | `(?i:'s\|'t\|'re\|'ve\|'m\|'ll\|'d)\|[^\r\n\p{L}\p{N}]?\p{L}+\|\p{N}{1,3}\| ?[^\s\p{L}\p{N}]+[\r\n]*\|\s*[\r\n]+\|\s+(?!\S)\|\s+` | yes |
-     | `qwen2` | the same with `\p{N}` instead of `\p{N}{1,3}` | no |
-
-     Any other value, or no `pre` key, is `unsupported_tokenizer` naming it: llama.cpp guesses a
+     `ignore_merges` from the entry below, no normalizer, and as pre-tokenizer the entry's
+     `pattern`, split by Polypous's splitter (§2.3.9) with every match a piece of its own, then
+     `ByteLevel(add_prefix_space = false, use_regex = false)` on each piece. The entry is the
+     definition's `pre_tokenizers` entry (§2.3.8) whose key equals `tokenizer.ggml.pre`. A value
+     without an entry, or no `pre` key, is `unsupported_tokenizer` naming it: llama.cpp guesses a
      default for a missing key and warns that quality degrades; Polypous doesn't guess. llama.cpp
      doesn't apply `tokenizer.ggml.normalizer.nfc` to BPE models at the D4 commit, so neither does
      Polypous (Qwen2's `tokenizer.json` applies NFC; the GGUF tokenizer, like llama.cpp, doesn't).
@@ -231,7 +227,8 @@ found by text from the definition's `fim_tokens` (§2.3.6), or there is none.
      `add_space_prefix` and the scheme is not `first`.
 4. **EOS:** if `add_special` and the tokenizer adds EOS, the EOS id comes last.
 
-**Adds BOS / EOS:** `add_bos_token` / `add_eos_token` if present; otherwise the definition's
+**Adds BOS / EOS:** `add_bos_token` / `add_eos_token` if present; otherwise, for BOS of a `gpt2`
+tokenizer, the `add_bos` of its `pre_tokenizers` entry if set (§2.3.8); otherwise the definition's
 `add_bos` / `add_eos` (§2.3.7). A tokenizer that adds BOS or EOS without the id is
 `unsupported_tokenizer`.
 
@@ -259,6 +256,30 @@ file with the `tokenizers` crate (≤ 64 MiB, polyp-format.md §6.2) and calls `
   the wrong JSON type. Whether `encode` adds them is the tokenizer's post-processor
   (`add_special_tokens = true`): the tokenizer adds BOS (EOS) if the post-processor's output for an
   empty input starts (ends) with the configured BOS (EOS) id.
+- **Regular expressions** never run on `tokenizers`' own regex engine where it could fail
+  (register finding M3-9: `tokenizers` builds every regex with fancy-regex, whose backtracking
+  engine stops at a backtrack or stack limit, and `tokenizers` then drops the error and treats the
+  rest of the text as one unmatched piece, so ids come out wrong without an error; for Llama 3's
+  pattern this happens at about a million spaces). The accepted components:
+  - pre-tokenizers: none, `Sequence` of the following, `Split`, `ByteLevel` with `use_regex:
+    false`, `Metaspace`. A `Split` with a `Regex` pattern must have `behavior: "Isolated"` and
+    `invert: false`, and its pattern must be in the language of §2.3.9; Polypous splits it with its
+    own splitter (§2.3.9) in place of `tokenizers`' regex engine, and the pieces go on to the next
+    pre-tokenizer and the model as they would in `tokenizers`. A `Split` with a `String` pattern
+    stays with `tokenizers` (any `behavior` and `invert`): a literal is matched by the `regex`
+    crate's engine, whose search can't fail;
+  - normalizers and decoders: any that §2.3.2 otherwise accepts, except a `Replace` with a `Regex`
+    pattern (a `String` pattern is a literal, as above).
+
+  Anything else is `unsupported_tokenizer` naming the component and, for a pattern, the pattern:
+  `ByteLevel` with `use_regex: true` runs `tokenizers`' built-in GPT-2 pattern (with `\s+(?!\S)`)
+  on the backtracking engine; the other pre-tokenizer types, which M3's files don't use, are left
+  for later. M3's files fit (informative): Llama 3 and the tiny models: `Sequence[Split(Regex: the
+  Llama 3 pattern of §2.3.8, Isolated), ByteLevel(use_regex: false)]`; Qwen2.5: the same with the
+  Qwen2.5 pattern; Mistral v0.3: `Metaspace`; Gemma 2: `Split(String: " ", MergedWithPrevious)`
+  with the normalizer `Replace(String: " " → "▁")`; Phi-3: no pre-tokenizer, the normalizers
+  `Prepend("▁")` and `Replace(String)`; every decoder: `ByteLevel` or `Replace(String)` with the
+  others of the first item.
 - `tokenizer.json`'s `truncation` and `padding` are switched off: a prompt is never cut or padded
   silently (none of M3's families sets them).
 - **Consistency checks**, each `unsupported_tokenizer`: an `unk_token` that isn't in the model
@@ -444,7 +465,8 @@ next to those of §2.3.6:
 | `add_bos` | bool or null | null | Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token` |
 | `add_eos` | bool or null | null | Whether `encode` adds EOS when the file has no `tokenizer.ggml.add_eos_token` |
 
-- The metadata key always comes first; the field is used only when the key is absent. A key that
+- The metadata key always comes first; the field is used only when the key is absent (and, for
+  BOS of a `gpt2` tokenizer, its `pre_tokenizers` entry sets no `add_bos`, §2.3.8). A key that
   isn't a `BOOL` stays `unsupported_tokenizer` (§2.3.1) and doesn't fall back to the field.
 - **Neither the key nor the field:** `unsupported_tokenizer`, naming the missing key and the field
   (`the file has no tokenizer.ggml.add_bos_token and the definition no add_bos`). Polypous doesn't
@@ -464,6 +486,121 @@ BOS yes, `qwen2`: BOS no; EOS no), so files without the keys behave as in llama.
 | `qwen2.polyp` | Qwen2.5 (no `add_eos_token`), llama.cpp's `qwen2` vocabulary (neither) | `"add_bos": false, "add_eos": false` |
 | `gemma2.polyp` | none (Gemma 2 has both); the values are the `llama` defaults | `"add_bos": true, "add_eos": false` |
 | `phi3.polyp` | none (Phi-3 and llama.cpp's `phi-3` vocabulary have both); the `llama` defaults | `"add_bos": true, "add_eos": false` |
+
+#### 2.3.8 Pre-tokenizer patterns of the definition
+
+A `gpt2` GGUF file names its pre-tokenizer with `tokenizer.ggml.pre` but doesn't contain it;
+llama.cpp maps the names to built-in patterns. Polypous has no such table (ADR-0016): the family's
+`.polyp` gives the pattern for each name it supports. One optional field on the tokenizer
+components `auto` and `gguf`, next to those of §2.3.6 and §2.3.7:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `pre_tokenizers` | object: `pre` value → entry | `{}` | The entry whose key equals the file's `tokenizer.ggml.pre` |
+
+An entry is an object:
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `pattern` | string | yes | The split pattern, in the language of §2.3.9 |
+| `ignore_merges` | bool | yes | The BPE model's `ignore_merges` (`tokenizers`: a pre-token that is itself a token is that token, without merging) |
+| `add_bos` | bool or null | no (null) | Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token`; null: the component's `add_bos` (§2.3.7) |
+
+- Only `gpt2` tokenizers use the field (`llama` ignores `tokenizer.ggml.pre`); as in §2.3.6, `auto`
+  on an HF source ignores it, and on `hf_json` it is `invalid_component`.
+- **Limits and checks**, when the definition is validated, before the tokenizer is built
+  (polyp-format.md §3.3): at most 64 entries (`too_many_items`); keys 1–256 bytes and patterns
+  1–4,096 bytes (`string_too_long`, an empty one `invalid_component`); each pattern is compiled as
+  §2.3.9 says, and one that isn't in the language or exceeds its compile limits is
+  `invalid_component` naming the entry and the reason. A wrong JSON type, an unknown field or a
+  missing `pattern` or `ignore_merges` is `invalid_component`. Patterns are taken verbatim, not as
+  template strings (polyp-format.md §11.1): `$` is a regex anchor there.
+
+**Values for M3's families** (informative): llama.cpp's patterns at the D4 commit for these names
+(`llm_tokenizer_bpe` in `src/llama-vocab.cpp`, written there as the models' `tokenizer.json`
+patterns), so ids stay llama.cpp's. Both use the construct of §2.3.9 once.
+
+| Definition | Entries |
+|---|---|
+| `llama.polyp`, `mistral.polyp` | `llama-bpe`, `llama3` and `llama-v3`, each `{"pattern": LLAMA3, "ignore_merges": true}` (no `add_bos`: the component's `true` applies). `mistral.polyp` carries them because the tiny `mistral_swa` GGUF is `gpt2` with `llama-bpe` (testing-strategy.md §3.13) |
+| `qwen2.polyp` | `qwen2`: `{"pattern": QWEN2, "ignore_merges": false}` (the component's `add_bos` `false` applies) |
+| `gemma2.polyp`, `phi3.polyp` | none (`llama` tokenizers) |
+
+`LLAMA3` (Llama 3's and the tiny models' `tokenizer.json` pattern) and `QWEN2` (Qwen2.5's; `\p{N}`
+in place of `\p{N}{1,3}`), as JSON strings in the `.polyp`:
+
+```jsonc
+{
+  "LLAMA3": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+",
+  "QWEN2":  "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"
+}
+```
+
+#### 2.3.9 Split patterns
+
+One splitter serves the `gpt2` patterns of §2.3.8 and `hf_json`'s `Split` pre-tokenizers with a
+`Regex` pattern (§2.3.2). It never fails silently: it either splits the whole text exactly as below
+or returns an error.
+
+**The language.** A pattern is a list of top-level alternatives: the pattern split at every `|`
+that is outside parentheses and outside a character class (and not escaped). Each alternative is
+either
+- **the construct**: exactly the nine characters `\s+(?!\S)` and nothing else (at most once per
+  pattern), or
+- **an ordinary alternative** in the syntax of the `regex` crate (`regex-syntax` 0.8, Unicode mode,
+  the flags its syntax allows, such as `(?i:…)`), which has no lookaround and no backreferences,
+  with three more restrictions: no word-boundary assertions (`\b`, `\B` and their variants: the lazy
+  DFA can't run Unicode ones), and no alternative that can match the empty string (so every match
+  makes progress; checked on the compiled expression's minimum length).
+
+The construct matches at a position `p` when the character at `p` is white space (Unicode
+`White_Space`, the `\s` of the `regex` crate) and the maximal run of white space starting at `p`
+either reaches the end of the text, then the match is the whole run, or has at least two
+characters, then the match is the run without its last character (which stays for the following
+text, as `\s+(?!\S)` does on a backtracking engine). Otherwise it doesn't match at `p`.
+
+**Matching** is leftmost-first over the top-level alternatives in their order, as a backtracking
+engine (`tokenizers`' fancy-regex and onig) does: from the current position, the match starts at the
+smallest position where any alternative matches; among the alternatives matching there, the first
+in pattern order wins, with its own leftmost-first match (the `regex` crate's semantics). The next
+search starts where the match ends. The consecutive ordinary alternatives before the construct
+form one part, the construct a second, those after it a third (a pattern without the construct has
+one part); within a part, the `regex` crate's leftmost-first semantics give exactly this
+preference, so the splitter searches each part separately and takes the leftmost of the three
+matches, ties going to the earlier part.
+
+**Pieces** (`Isolated`): every match is a piece, and the text between two matches, before the
+first and after the last, when not empty, is a piece too; together they cover the text in order.
+
+**Engine and limits.**
+- Each part is compiled into a forward and a reverse lazy DFA of `regex-automata` 0.4 (the engine
+  under the `regex` crate): Thompson NFAs of at most 1 MiB each (`nfa_size_limit`; M3's largest,
+  Llama 3's first part reversed, is 131 KB), syntax nesting at most 64, each DFA's cache 2 MiB,
+  cleared when full and never given up (no fallback to another engine). A pattern that doesn't
+  parse, isn't in the language or exceeds a limit is `invalid_component` (a definition, §2.3.8) or
+  `unsupported_tokenizer` naming the pattern (`hf_json`).
+- A search runs the forward DFA from the current position to the end of the part's leftmost-first
+  match (until the DFA is dead or the text ends), then the reverse DFA from the match's end back to
+  its start; the construct scans the characters of the white-space run. A part's match found from
+  position `q` is kept while the current position is at most its start (the leftmost match from any
+  position between `q` and that start is the same); a part with no match from `q` has none later.
+- **Scan budget:** the bytes the DFAs and the construct examine while encoding one text (all its
+  raw fragments, §2.3.1 step 1, or the whole text for `hf_json`) are at most
+  `32 × (the text's length in bytes) + 1 MiB`. Exceeding it stops the encode with `UnsupportedModel`
+  naming the pattern (§2.8): the pattern is at fault, and the `regex` crate's iteration is
+  quadratic in the worst case (its documented example `.*[^A-Z]|[A-Z]` takes 1.3 s for 40,000
+  characters, about 3.5 hours for 4 MiB). So the split is `O(n)` in the text's length for every
+  pattern.
+- M3's patterns stay far below the budget (informative; measured on a prototype of this splitter,
+  `--release`, for the Llama 3 and Qwen2.5 patterns and `tokenizers`' GPT-2 `ByteLevel` pattern,
+  whose pieces also equal fancy-regex's on every corpus case and every random string below): on
+  the 105 corpus cases (testing-strategy.md §3.14) the bytes examined are at most
+  6.7 × the text (total 4.3 ×); on 20,000 random strings of up to 40 characters from white space,
+  letters, digits, apostrophes and punctuation at most 9.5 × (short texts, so under the `1 MiB`
+  constant); on 4 MiB of each of spaces, `" \n\t"` runs, `"a "`, `"  a"`, digits, punctuation,
+  U+3000 and `"é "` at most 7.4 ×, in at most 113 ms. 1,000,000 spaces then `x yz` give the three
+  pieces `[0, 999999)`, `[999999, 1000001)`, `[1000001, 1000004)` in 7 ms, where `tokenizers` today
+  gives one piece (M3-9). `.*[^A-Z]|[A-Z]` on 1 MiB of `A` exceeds the budget after 66 ms.
 
 ### 2.4 Chat template
 
@@ -741,6 +878,7 @@ Every error is a `polypous::Error` (public-api.md §2 rule 7); `context.operatio
 | The session is busy, closed, or its model is closed | `InvalidInput` | |
 | A NaN or `+∞` logit, or every logit `−∞` (§2.5) | `Internal` | `details`: the id and the step. The session is reset |
 | A failed session call | the runtime's kind (runtime.md §5) | `node`, `device`. After `Backend`, `OutOfMemory`, `Internal` the session is reset |
+| The tokenizer's split pattern exceeds its scan budget (§2.3.9) | `UnsupportedModel` | `details`: the pattern and its source (the definition's `pre_tokenizers` entry or `tokenizer.json`) |
 | A panic inside a component | `Internal` | `details` |
 
 ### 2.9 Reference tests
@@ -756,6 +894,25 @@ versions pinned in `tools/reference`:
   the M3 models' `tokenizer.json`. Detokenization: the reply text of every corpus case equals
   llama.cpp's per-token pieces (§2.3.5, `llama_token_to_piece` with the first-piece `lstrip`, no
   clean-up) for `gguf`, and transformers' `decode(skip_special_tokens=True)` for `hf_json`.
+- **Split patterns (§2.3.9)**, unit tests with seeded inputs:
+  - patterns without the construct: the splitter's pieces equal those of `regex-automata`'s
+    `meta::Regex` `find_iter` (leftmost-first) on every corpus case and on at least 20,000 seeded
+    random texts, for M3's patterns with their construct alternative removed and for patterns with
+    case-insensitive groups, Unicode classes, counted repetitions, anchors and nested groups;
+  - patterns with the construct: the pieces equal fancy-regex 0.17.0's `find_iter` (`tokenizers`'
+    engine, a test-only reference) wherever fancy-regex reports no error, for the Llama 3 and
+    Qwen2.5 patterns and `tokenizers`' GPT-2 `ByteLevel` pattern, on every corpus case and on at
+    least 20,000 seeded random strings (up to 40 characters from ASCII and Unicode white space,
+    letters with and without accents, digits of several scripts, apostrophes, `s`, punctuation);
+  - the construct alone: a run reaching the end of the text, a run of one and of two characters
+    before a letter, a run inside other white space (`\n` among spaces), non-ASCII white space
+    (U+00A0, U+3000, U+2028);
+  - the scan budget: M3's patterns on 4 MiB of each of the measured inputs of §2.3.9 stay below 10 ×
+    the text, and `.*[^A-Z]|[A-Z]` on 1 MiB of `A` stops with the budget error;
+  - **long white space** (an expectation): 1,000,000 spaces followed by `x yz` split into exactly the
+    pieces `[0, 999999)`, `[999999, 1000001)` and `[1000001, 1000004)` with M3's patterns, and its
+    ids equal the references' (the corpus case `long_whitespace`, testing-strategy.md §3.14) for
+    every `gpt2` and `hf_json` fixture tokenizer; the other corpus cases keep their ids.
 - **Chat templates:** rendered text identical to transformers' `apply_chat_template(tokenize=False)`
   for each M3 family's template (from GGUF and from `tokenizer_config.json`) on single-user,
   system-and-user and multi-turn conversations, with and without the generation prompt, and the
