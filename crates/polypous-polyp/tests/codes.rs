@@ -916,11 +916,68 @@ fn pipeline_codes() {
         "/pipeline/components/chat_template",
         json!({ "kind": "builtin", "name": "vicuna" }),
     );
+    // No built-in chat templates (pipelines.md §2.4): `builtin` is no kind.
     assert_code(
         &parse(&v),
-        "invalid_component",
-        "/pipeline/components/chat_template/name",
+        "unknown_component",
+        "/pipeline/components/chat_template/kind",
     );
+    // A fallback written as an earlier built-in name, a wrong type, a missing or unknown field,
+    // a template over 256 KiB.
+    for (fallback, code, pointer) in [
+        (
+            json!("llama3"),
+            "invalid_component",
+            "/pipeline/components/chat_template/fallback",
+        ),
+        (
+            json!(7),
+            "invalid_component",
+            "/pipeline/components/chat_template/fallback",
+        ),
+        (
+            json!({}),
+            "invalid_component",
+            "/pipeline/components/chat_template/fallback",
+        ),
+        (
+            json!({ "template": "x", "name": "y" }),
+            "invalid_component",
+            "/pipeline/components/chat_template/fallback/name",
+        ),
+        (
+            json!({ "template": 1 }),
+            "invalid_component",
+            "/pipeline/components/chat_template/fallback/template",
+        ),
+        (
+            json!({ "template": "x".repeat(256 * 1024 + 1) }),
+            "string_too_long",
+            "/pipeline/components/chat_template/fallback/template",
+        ),
+    ] {
+        let mut v = text_def();
+        set(
+            &mut v,
+            "/pipeline/components/chat_template/fallback",
+            fallback,
+        );
+        assert_code(&parse(&v), code, pointer);
+    }
+    // Null, and a template at the limit taken verbatim (`${` is no template string there).
+    for fallback in [
+        json!(null),
+        json!({ "template": "${x}" }),
+        json!({ "template": "x".repeat(256 * 1024) }),
+    ] {
+        let mut v = text_def();
+        set(
+            &mut v,
+            "/pipeline/components/chat_template/fallback",
+            fallback,
+        );
+        assert_valid(&parse(&v));
+    }
     let mut v = text_def();
     set(&mut v, "/pipeline/components/sampler/temperature", json!(1));
     assert_code(
@@ -1139,6 +1196,129 @@ fn tokenizer_token_list_codes() {
             &mut v,
             tp,
             serde_json::json!({"kind": "hf_json", field: lists[field].clone()}),
+        );
+        assert_code(&parse(&v), "invalid_component", &format!("{tp}/{field}"));
+    }
+}
+
+/// The BOS/EOS defaults and the pre-tokenizer patterns of the tokenizer component (§11.2;
+/// pipelines.md §2.3.7, §2.3.8): bools or null, entries `{pattern, ignore_merges, add_bos?}` whose
+/// patterns are compiled at validation; `invalid_component` for a wrong type, an unknown or
+/// missing field, a pattern outside the language, and any of them on `hf_json`.
+#[test]
+fn tokenizer_defaults_and_pre_tokenizer_codes() {
+    use serde_json::json;
+    let tp = "/pipeline/components/tokenizer";
+    let llama3 = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+    let fields = json!({
+        "add_bos": true,
+        "add_eos": null,
+        "pre_tokenizers": {
+            "llama-bpe": {"pattern": llama3, "ignore_merges": true},
+            "qwen2": {"pattern": "\\p{N}|x$|\\$\\{y\\}", "ignore_merges": false, "add_bos": false},
+            "x": {"pattern": "a", "ignore_merges": false, "add_bos": null}
+        }
+    });
+    for kind in ["auto", "gguf"] {
+        let mut v = text_def();
+        let mut c = fields.clone();
+        c["kind"] = json!(kind);
+        set(&mut v, tp, c);
+        assert_valid(&parse(&v));
+    }
+    let with = |field: &str, value: serde_json::Value| {
+        let mut v = text_def();
+        set(&mut v, tp, json!({"kind": "auto", field: value}));
+        parse(&v)
+    };
+    for field in ["add_bos", "add_eos"] {
+        for bad in [json!(1), json!("true"), json!([])] {
+            assert_code(
+                &with(field, bad),
+                "invalid_component",
+                &format!("{tp}/{field}"),
+            );
+        }
+    }
+    let pre = |entry: serde_json::Value| with("pre_tokenizers", json!({ "p": entry }));
+    let ep = format!("{tp}/pre_tokenizers/p");
+    for (entry, pointer) in [
+        (json!("a"), ep.clone()),
+        (json!({"ignore_merges": true}), ep.clone()),
+        (json!({"pattern": "a"}), ep.clone()),
+        (
+            json!({"pattern": "a", "ignore_merges": true, "x": 1}),
+            format!("{ep}/x"),
+        ),
+        (
+            json!({"pattern": 1, "ignore_merges": true}),
+            format!("{ep}/pattern"),
+        ),
+        (
+            json!({"pattern": "a", "ignore_merges": "yes"}),
+            format!("{ep}/ignore_merges"),
+        ),
+        (
+            json!({"pattern": "a", "ignore_merges": true, "add_bos": 0}),
+            format!("{ep}/add_bos"),
+        ),
+        (
+            json!({"pattern": "", "ignore_merges": true}),
+            format!("{ep}/pattern"),
+        ),
+        // Outside the language (pipelines.md §2.3.9): lookaround, a backreference, a word
+        // boundary, an empty-matching alternative, the construct twice, a syntax error.
+        (
+            json!({"pattern": "a(?=b)", "ignore_merges": true}),
+            format!("{ep}/pattern"),
+        ),
+        (
+            json!({"pattern": "(a)\\1", "ignore_merges": true}),
+            format!("{ep}/pattern"),
+        ),
+        (
+            json!({"pattern": "\\bx", "ignore_merges": true}),
+            format!("{ep}/pattern"),
+        ),
+        (
+            json!({"pattern": "a|b*", "ignore_merges": true}),
+            format!("{ep}/pattern"),
+        ),
+        (
+            json!({"pattern": "\\s+(?!\\S)|a|\\s+(?!\\S)", "ignore_merges": true}),
+            format!("{ep}/pattern"),
+        ),
+        (
+            json!({"pattern": "[a", "ignore_merges": true}),
+            format!("{ep}/pattern"),
+        ),
+    ] {
+        assert_code(&pre(entry), "invalid_component", &pointer);
+    }
+    let d = pre(json!({"pattern": "a(?=b)", "ignore_merges": true}));
+    assert!(
+        d.to_string().contains("`p`") && d.to_string().contains("look-around"),
+        "{d}"
+    );
+    assert_code(
+        &with("pre_tokenizers", json!([])),
+        "invalid_component",
+        &format!("{tp}/pre_tokenizers"),
+    );
+    assert_code(
+        &with(
+            "pre_tokenizers",
+            json!({"": {"pattern": "a", "ignore_merges": true}}),
+        ),
+        "invalid_component",
+        &format!("{tp}/pre_tokenizers/"),
+    );
+    for field in ["add_bos", "add_eos", "pre_tokenizers"] {
+        let mut v = text_def();
+        set(
+            &mut v,
+            tp,
+            json!({"kind": "hf_json", field: fields[field].clone()}),
         );
         assert_code(&parse(&v), "invalid_component", &format!("{tp}/{field}"));
     }

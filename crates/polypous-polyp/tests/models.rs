@@ -63,6 +63,11 @@ fn sources() -> Option<Vec<(&'static str, String, PathBuf)>> {
     }
 }
 
+/// Mistral's HF checkpoint (`llama.polyp`'s HF match is `llama` alone, polyp-format.md §9.6).
+fn mistral_hf(model: &str, label: &str) -> bool {
+    model == "mistral_swa" && label == "hf"
+}
+
 fn check(p: &Polyp, source: &ModelSource, mode: Mode, load: &LoadValues) -> ModelCheck {
     p.check_model(
         source,
@@ -103,15 +108,21 @@ fn every_tiny_model_validates_with_the_full_weight_map() {
             "{model} {label}:\n{}",
             r.diagnostics
         );
+        // Mistral's HF checkpoint matches `mistral.polyp`, not `llama.polyp` (polyp-format.md
+        // §9.6, owner decision on PR 206; `mistral.polyp` is #150's): it is checked anyway.
+        let matched = !mistral_hf(model, &label);
         assert!(
-            r.diagnostics
-                .items
-                .iter()
-                .all(|d| d.severity == Severity::Warning && d.code != Code::NotMatched),
+            r.diagnostics.items.iter().all(
+                |d| d.severity == Severity::Warning && (d.code != Code::NotMatched || !matched)
+            ),
             "{model} {label}:\n{}",
             r.diagnostics
         );
-        assert_eq!(r.score, Some(1), "{model} {label}");
+        assert_eq!(
+            r.score,
+            if matched { Some(1) } else { None },
+            "{model} {label}"
+        );
         let g = &r.graphs[0];
         let map = &r.weight_maps[0];
         // One entry per declared param, in declaration order.
@@ -197,6 +208,14 @@ fn the_registry_selects_the_definition_for_every_tiny_model() {
         .unwrap();
     for (model, label, path) in sources {
         let source = ModelSource::open(&path, SourceFormat::Auto).unwrap();
+        if mistral_hf(model, &label) {
+            // Only `mistral.polyp` (#150) matches it.
+            assert_eq!(
+                registry.resolve(&source).unwrap_err().code,
+                Code::NoMatchingDefinition
+            );
+            continue;
+        }
         let s = registry.resolve(&source).unwrap();
         assert_eq!(
             (s.polyp.id(), s.score),

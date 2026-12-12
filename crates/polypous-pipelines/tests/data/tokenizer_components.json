@@ -1,9 +1,27 @@
 {
-  "_comment": "Test data, not a generated fixture (docs/testing-strategy.md 3.14): each definition's components.tokenizer, hand-written from pipelines.md 2.3.6's table, and the definition that loads each fixture family. A test checks every definition that exists (polyps/, or the test copy crates/polypous-polyp/tests/data/llama.polyp) against its entry here.",
+  "_comment": "Test data, not a generated fixture (docs/testing-strategy.md 3.14): each definition's components.tokenizer, hand-written from pipelines.md 2.3.6 (token lists), 2.3.7 (add_bos, add_eos) and 2.3.8 (pre_tokenizers, the LLAMA3 and QWEN2 patterns), and the definition that loads each fixture family, per source where the sources load through different definitions (mistral_v03). A test checks every definition that exists (polyps/, or the test copy crates/polypous-polyp/tests/data/llama.polyp) against its entry here.",
   "definitions": {
     "llama.polyp": {
       "kind": "auto",
-      "eog_tokens": ["<|eot_id|>", "<|eom_id|>", "<|im_end|>", "<|end|>", "<end_of_turn>", "<|endoftext|>", "<|end_of_text|>", "</s>", "<eos>"]
+      "eog_tokens": ["<|eot_id|>", "<|eom_id|>", "<|im_end|>", "<|end|>", "<end_of_turn>", "<|endoftext|>", "<|end_of_text|>", "</s>", "<eos>"],
+      "add_bos": true,
+      "add_eos": false,
+      "pre_tokenizers": {
+        "llama-bpe": {"pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": true},
+        "llama3": {"pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": true},
+        "llama-v3": {"pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": true}
+      }
+    },
+    "mistral.polyp": {
+      "kind": "auto",
+      "eog_tokens": ["<|eot_id|>", "<|eom_id|>", "<|im_end|>", "<|end|>", "<end_of_turn>", "<|endoftext|>", "<|end_of_text|>", "</s>", "<eos>"],
+      "add_bos": true,
+      "add_eos": false,
+      "pre_tokenizers": {
+        "llama-bpe": {"pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": true},
+        "llama3": {"pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": true},
+        "llama-v3": {"pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": true}
+      }
     },
     "qwen2.polyp": {
       "kind": "auto",
@@ -15,21 +33,30 @@
         "pad": ["<|fim_pad|>"],
         "rep": ["<|repo_name|>"],
         "sep": ["<|file_sep|>"]
+      },
+      "add_bos": false,
+      "add_eos": false,
+      "pre_tokenizers": {
+        "qwen2": {"pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": false}
       }
     },
     "gemma2.polyp": {
       "kind": "auto",
-      "eog_tokens": ["<end_of_turn>", "<eos>", "</s>"]
+      "eog_tokens": ["<end_of_turn>", "<eos>", "</s>"],
+      "add_bos": true,
+      "add_eos": false
     },
     "phi3.polyp": {
       "kind": "auto",
       "eog_tokens": ["<|end|>", "<|endoftext|>", "</s>"],
-      "strip_after_special": {"except": ["<unk>", "<s>", "<|endoftext|>"]}
+      "strip_after_special": {"except": ["<unk>", "<s>", "<|endoftext|>"]},
+      "add_bos": true,
+      "add_eos": false
     }
   },
   "families": {
     "llama3": "llama.polyp",
-    "mistral_v03": "llama.polyp",
+    "mistral_v03": {"gguf": "llama.polyp", "hf": "mistral.polyp"},
     "tiny": "llama.polyp",
     "llamacpp_llama_bpe": "llama.polyp",
     "llamacpp_llama_spm": "llama.polyp",

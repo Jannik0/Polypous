@@ -64,4 +64,27 @@ fn schema_is_draft_2020_12_with_every_section() {
             .map(Vec::len),
         Some(6)
     );
+    // The tokenizer component's nullable fields (pipelines.md §2.3.7, §2.3.8) and the chat
+    // template's fallback (§2.4) accept null; `builtin` is no chat template kind.
+    for variant in 0..2 {
+        let props = &schema["$defs"]["TokenizerComponent"]["oneOf"][variant]["properties"];
+        for field in ["add_bos", "add_eos"] {
+            assert_eq!(
+                props[field]["type"],
+                serde_json::json!(["boolean", "null"]),
+                "{field}"
+            );
+        }
+        assert_eq!(props["pre_tokenizers"]["maxProperties"], 64);
+    }
+    assert_eq!(
+        schema["$defs"]["PreTokenizerEntry"]["properties"]["add_bos"]["type"],
+        serde_json::json!(["boolean", "null"])
+    );
+    let chat = &schema["$defs"]["ChatTemplateComponent"]["oneOf"];
+    assert_eq!(chat.as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        chat[0]["properties"]["fallback"]["anyOf"][1]["type"],
+        "null"
+    );
 }

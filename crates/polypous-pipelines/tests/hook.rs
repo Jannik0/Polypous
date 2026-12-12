@@ -36,7 +36,7 @@ fn check(meta: &common::Meta, tokenizer: TokenizerComponent) -> Diagnostics {
 fn builds_the_tokenizer_of_a_gguf_source() {
     for kind in [
         TokenizerComponent::Auto(common::llama_lists()),
-        TokenizerComponent::Gguf(TokenLists::default()),
+        TokenizerComponent::Gguf(common::llama_defaults()),
     ] {
         let out = check(&bpe(), kind);
         assert!(out.items.is_empty(), "{:?}", out.items);
@@ -47,7 +47,7 @@ fn builds_the_tokenizer_of_a_gguf_source() {
 fn reports_unsupported_tokenizer() {
     let out = check(
         &bpe().set("tokenizer.ggml.merges", strs(&["x y"])),
-        TokenizerComponent::Auto(TokenLists::default()),
+        TokenizerComponent::Auto(common::llama_defaults()),
     );
     assert_eq!(out.items.len(), 1);
     let d = &out.items[0];
@@ -57,4 +57,12 @@ fn reports_unsupported_tokenizer() {
     let out = check(&bpe(), TokenizerComponent::HfJson {});
     assert_eq!(out.items[0].code, Code::UnsupportedTokenizer);
     assert!(out.items[0].message.contains("doesn't fit"));
+    // Without the definition's data (§2.3.7, §2.3.8): no `pre_tokenizers` entry for the file.
+    let out = check(&bpe(), TokenizerComponent::Auto(TokenLists::default()));
+    assert_eq!(out.items[0].code, Code::UnsupportedTokenizer);
+    assert!(
+        out.items[0].message.contains("`llama-bpe`"),
+        "{}",
+        out.items[0].message
+    );
 }

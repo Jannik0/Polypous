@@ -12,7 +12,7 @@
 
   "match": [
     { "source": "gguf", "metadata": { "general.architecture": "llama" } },
-    { "source": "hf", "config": { "model_type": ["llama", "mistral"] } }
+    { "source": "hf", "config": { "model_type": ["llama"] } }
   ],
 
   "hyperparameters": {
@@ -171,8 +171,14 @@
     "context": { "dim": "ctx", "limit": "${max_ctx}", "default": "${min(max_ctx, 4096)}" },
     "components": {
       "tokenizer": { "kind": "auto", "eog_tokens": ["<|eot_id|>", "<|eom_id|>", "<|im_end|>", "<|end|>",
-                     "<end_of_turn>", "<|endoftext|>", "<|end_of_text|>", "</s>", "<eos>"] },
-      "chat_template": { "kind": "from_model", "fallback": "llama3" },
+                     "<end_of_turn>", "<|endoftext|>", "<|end_of_text|>", "</s>", "<eos>"],
+                     "add_bos": true, "add_eos": false,
+                     "pre_tokenizers": {
+                       "llama-bpe": { "pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": true },
+                       "llama3":    { "pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": true },
+                       "llama-v3":  { "pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}{1,3}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": true }
+                     } },
+      "chat_template": { "kind": "from_model", "fallback": { "template": "{{ bos_token }}{% for m in messages %}{{ '<|start_header_id|>' + m['role'] + '<|end_header_id|>\\n\\n' + m['content'] | trim + '<|eot_id|>' }}{% endfor %}{% if add_generation_prompt %}{{ '<|start_header_id|>assistant<|end_header_id|>\\n\\n' }}{% endif %}" } },
       "sampler": { "kind": "standard" }
     },
     "defaults": { "temperature": 0.8, "top_p": 0.95 }

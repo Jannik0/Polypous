@@ -14,6 +14,8 @@
 //! - [`expr`], [`template`]: the expression language (§5).
 //! - [`model`]: the typed file, and [`model::schema_json`], the JSON Schema (§3.5).
 //! - [`diag`]: the codes of §3.4.
+//! - [`split_pattern::SplitPattern`]: the pre-tokenizer pattern language and its compile limits
+//!   (`pipelines.md` §2.3.9), checked when a definition is validated.
 //!
 //! Pure Rust, with no GPU or Burn dependency. `.polyp` files are data only (ADR-0006). See
 //! `docs/architecture.md` §2 and `docs/specs/polyp-format.md`.
@@ -35,6 +37,7 @@ pub mod pipeline;
 pub mod polyp;
 pub mod registry;
 pub mod source;
+pub mod split_pattern;
 pub mod template;
 pub mod validate;
 pub mod version;

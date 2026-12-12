@@ -13,7 +13,7 @@ use polypous_ir::json::Value;
 use polypous_ir::model::{InputRef, Node, NodeKind, StateEntry};
 use polypous_ir::{Dtype, DtypeSpec, ValidateOptions};
 
-use crate::check::{BUILTIN_CHAT_TEMPLATES, default_range_error};
+use crate::check::default_range_error;
 use crate::diag::{Code, Diagnostic, Diagnostics};
 use crate::expr::Val;
 use crate::hyper::{EvalEnv, Hyperparameters, LoadValues};
@@ -23,7 +23,7 @@ use crate::limits::{
 };
 use crate::model::{
     ChatTemplateComponent, Components, Defaults, NullableInt, NumberOrExpr, Pipeline, SourceKind,
-    TokenizerComponent,
+    TokenLists, TokenizerComponent,
 };
 use crate::source::ModelSource;
 use crate::template::{Shorthand, Template};
@@ -167,30 +167,6 @@ pub(crate) fn evaluate(
     }
     if let Some(d) = &pl.defaults {
         values.defaults = evaluate_defaults(d, &env, out);
-    }
-    if let Some(c) = &pl.components {
-        let names = match &c.chat_template {
-            ChatTemplateComponent::Builtin { name } => {
-                Some((name, "/pipeline/components/chat_template/name"))
-            }
-            ChatTemplateComponent::FromModel {
-                fallback: Some(name),
-            } => Some((name, "/pipeline/components/chat_template/fallback")),
-            _ => None,
-        };
-        if let Some((name, p)) = names
-            && let Some(v) = eval_str(name, p, &env, out)
-            && !BUILTIN_CHAT_TEMPLATES.contains(&v.as_str())
-        {
-            out.error(
-                Code::InvalidComponent,
-                p,
-                format!(
-                    "unknown built-in chat template `{v}` ({})",
-                    BUILTIN_CHAT_TEMPLATES.join(", ")
-                ),
-            );
-        }
     }
     values
 }
@@ -498,7 +474,9 @@ pub(crate) fn check_components(
         }
     };
     match kind {
-        SourceKind::Gguf => check_gguf_tokenizer(source, tp, out),
+        SourceKind::Gguf => {
+            check_gguf_tokenizer(source, components.tokenizer.token_lists(), tp, out);
+        }
         SourceKind::Hf => match source.tokenizer_json() {
             None => out.push(
                 Diagnostic::error(
@@ -534,7 +512,7 @@ pub(crate) fn check_components(
     }
 }
 
-fn check_gguf_tokenizer(source: &ModelSource, tp: &str, out: &mut Diagnostics) {
+fn check_gguf_tokenizer(source: &ModelSource, lists: &TokenLists, tp: &str, out: &mut Diagnostics) {
     let bad = |out: &mut Diagnostics, m: String| out.error(Code::UnsupportedTokenizer, tp, m);
     let model = match source.gguf_meta("tokenizer.ggml.model") {
         Some(MetadataValue::String(s)) => s.to_string(),
@@ -569,13 +547,25 @@ fn check_gguf_tokenizer(source: &ModelSource, tp: &str, out: &mut Diagnostics) {
             "the GGUF file has no `tokenizer.ggml.tokens`",
         ),
     }
+    // The `pre_tokenizers` entry of a `gpt2` tokenizer (pipelines.md §2.3.8).
+    let mut entry_add_bos = None;
     if model == "gpt2" {
         match source.gguf_meta("tokenizer.ggml.pre") {
-            Some(MetadataValue::String("llama-bpe" | "llama3" | "llama-v3" | "qwen2")) => {}
-            Some(MetadataValue::String(p)) => {
-                bad(out, format!("the pre-tokenizer `{p}` is not supported"))
-            }
-            _ => bad(out, "a `gpt2` tokenizer needs `tokenizer.ggml.pre`".into()),
+            Some(MetadataValue::String(p)) => match lists.pre_tokenizers.get(p) {
+                Some(e) => entry_add_bos = e.add_bos,
+                None => bad(
+                    out,
+                    format!(
+                        "the definition has no `pre_tokenizers` entry for the pre-tokenizer `{p}` (`tokenizer.ggml.pre`){}",
+                        known_pre(lists)
+                    ),
+                ),
+            },
+            Some(_) => bad(out, "`tokenizer.ggml.pre` is not a string".into()),
+            None => bad(
+                out,
+                "a `gpt2` tokenizer needs `tokenizer.ggml.pre`; Polypous doesn't guess one".into(),
+            ),
         }
         match source.gguf_meta("tokenizer.ggml.merges") {
             Some(MetadataValue::Array(a)) if a.element_type() == ValueType::String => {}
@@ -602,6 +592,32 @@ fn check_gguf_tokenizer(source: &ModelSource, tp: &str, out: &mut Diagnostics) {
             bad(out, format!("`{k}` must be an integer"));
         }
     }
+    // Whether BOS and EOS are added (pipelines.md §2.3.7): the metadata key, then (BOS of `gpt2`)
+    // the `pre_tokenizers` entry, then the component; neither is `unsupported_tokenizer`.
+    for (key, field, entry, component) in [
+        ("add_bos_token", "add_bos", entry_add_bos, lists.add_bos),
+        ("add_eos_token", "add_eos", None, lists.add_eos),
+    ] {
+        let k = format!("tokenizer.ggml.{key}");
+        match source.gguf_meta(&k) {
+            Some(MetadataValue::Bool(_)) => {}
+            Some(_) => bad(out, format!("`{k}` must be a bool")),
+            None if entry.or(component).is_some() => {}
+            None => bad(
+                out,
+                format!("the file has no {k} and the definition no {field}"),
+            ),
+        }
+    }
+}
+
+/// The `pre_tokenizers` keys of the definition, for a message.
+fn known_pre(lists: &TokenLists) -> String {
+    if lists.pre_tokenizers.is_empty() {
+        return "; it has none".into();
+    }
+    let keys: Vec<&str> = lists.pre_tokenizers.keys().map(String::as_str).collect();
+    format!(" ({})", keys.join(", "))
 }
 
 fn check_model_chat_template(source: &ModelSource, out: &mut Diagnostics) {

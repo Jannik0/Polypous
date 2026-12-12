@@ -66,6 +66,12 @@ pub const MAX_COMPONENTS: usize = 16;
 pub const MAX_TOKEN_LIST_ITEMS: usize = 64;
 /// Longest token text of the tokenizer component, in bytes (§3.3; pipelines.md §2.3.6).
 pub const MAX_TOKEN_TEXT_BYTES: usize = 4096;
+/// Most `pre_tokenizers` entries of the tokenizer component (§3.3; pipelines.md §2.3.8).
+pub const MAX_PRE_TOKENIZERS: usize = 64;
+/// Longest `pre_tokenizers` key, in bytes (§3.3; pipelines.md §2.3.8).
+pub const MAX_PRE_TOKENIZER_KEY_BYTES: usize = 256;
+/// Longest `pre_tokenizers` pattern, in bytes (§3.3; pipelines.md §2.3.8).
+pub const MAX_PRE_TOKENIZER_PATTERN_BYTES: usize = 4096;
 /// Longest `else` chain (§9.3).
 pub const MAX_ELSE_CHAIN: usize = 64;
 /// Longest `checks` message after interpolation (§8.5).
