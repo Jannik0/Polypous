@@ -591,16 +591,16 @@ first and after the last, when not empty, is a piece too; together they cover th
   quadratic in the worst case (its documented example `.*[^A-Z]|[A-Z]` takes 1.3 s for 40,000
   characters, about 3.5 hours for 4 MiB). So the split is `O(n)` in the text's length for every
   pattern.
-- M3's patterns stay far below the budget (informative; measured on a prototype of this splitter,
+- M3's patterns stay far below the budget (informative; measured on the implementation, PR 210,
   `--release`, for the Llama 3 and Qwen2.5 patterns and `tokenizers`' GPT-2 `ByteLevel` pattern,
-  whose pieces also equal fancy-regex's on every corpus case and every random string below): on
+  whose pieces also equal fancy-regex's on every corpus case and on 20,000 random strings): on
   the 105 corpus cases (testing-strategy.md §3.14) the bytes examined are at most
-  6.7 × the text (total 4.3 ×); on 20,000 random strings of up to 40 characters from white space,
-  letters, digits, apostrophes and punctuation at most 9.5 × (short texts, so under the `1 MiB`
-  constant); on 4 MiB of each of spaces, `" \n\t"` runs, `"a "`, `"  a"`, digits, punctuation,
-  U+3000 and `"é "` at most 7.4 ×, in at most 113 ms. 1,000,000 spaces then `x yz` give the three
+  7.4 × the text; on 4 MiB of each of spaces, `" \n\t"` runs, `"a "`, `"  a"`, digits,
+  punctuation, U+3000 and `"é "` at most 8.4 ×, in at most 150 ms. (The prototype this section was
+  written from gave 6.7 × and 7.4 ×, and at most 9.5 × on random strings of up to 40 characters,
+  short texts under the `1 MiB` constant.) 1,000,000 spaces then `x yz` give the three
   pieces `[0, 999999)`, `[999999, 1000001)`, `[1000001, 1000004)` in 7 ms, where `tokenizers` today
-  gives one piece (M3-9). `.*[^A-Z]|[A-Z]` on 1 MiB of `A` exceeds the budget after 66 ms.
+  gives one piece (M3-9). `.*[^A-Z]|[A-Z]` on 1 MiB of `A` exceeds the budget after 64 ms.
 
 ### 2.4 Chat template
 
