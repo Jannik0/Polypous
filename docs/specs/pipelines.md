@@ -385,17 +385,20 @@ built: each list (`eog_tokens`, each group of `fim_tokens`, `except`) has at mos
 `invalid_component`, a longer one `string_too_long`). Token texts are taken verbatim: they are not
 template strings (polyp-format.md §11.1), so `$` needs no escaping.
 
-**Values for M3's families** (informative). Each definition lists exactly the texts that llama.cpp
-finds by text at the D4 commit in the vocabularies it loads, so ids, EOG sets, token types and
-pieces are llama.cpp's (the tokenizer fixtures of testing-strategy.md §3.14). A definition that
-loads several families lists the union: a text that a vocabulary doesn't contain has no effect on
-it, and llama.cpp applies all its names to every vocabulary.
+**Values for M3's families** (informative). Each definition lists at least the texts that
+llama.cpp finds by text at the D4 commit in the vocabularies it loads, and only texts of llama.cpp's
+lists, so ids, EOG sets, token types and pieces are llama.cpp's (the tokenizer fixtures of
+testing-strategy.md §3.14). A definition that loads several families lists the union: a text that a
+vocabulary doesn't contain has no effect on it, and llama.cpp applies all its names to every
+vocabulary. `llama.polyp`, which also loads community fine-tunes of the Llama architecture (ChatML
+ones, for example), lists the nine EOG texts that Polypous applied to every GGUF file before
+these lists existed (owner decision on PR 202), so such files keep llama.cpp's behavior.
 
 | Definition | Vocabularies (fixture families) | Values |
 |---|---|---|
-| `llama.polyp` | Llama 3 (`<\|eot_id\|>` 128009, `<\|end_of_text\|>` 128001), Llama 3.1 and 3.2 (also `<\|eom_id\|>`), Mistral v0.3 and Llama 2 (`</s>` 2), the tiny models (`<\|end_of_text\|>` 1); `llama3`, `mistral_v03`, `tiny`, `llamacpp_llama_bpe`, `llamacpp_llama_spm` | `"eog_tokens": ["<\|eot_id\|>", "<\|eom_id\|>", "<\|end_of_text\|>", "</s>"]` |
+| `llama.polyp` | Llama 3 (`<\|eot_id\|>` 128009, `<\|end_of_text\|>` 128001), Llama 3.1 and 3.2 (also `<\|eom_id\|>`), Mistral v0.3 and Llama 2 (`</s>` 2), the tiny models (`<\|end_of_text\|>` 1); `llama3`, `mistral_v03`, `tiny`, `llamacpp_llama_bpe`, `llamacpp_llama_spm` | `"eog_tokens": ["<\|eot_id\|>", "<\|eom_id\|>", "<\|im_end\|>", "<\|end\|>", "<end_of_turn>", "<\|endoftext\|>", "<\|end_of_text\|>", "</s>", "<eos>"]` |
 | `qwen2.polyp` | Qwen2.5 (`<\|im_end\|>` 151645, `<\|endoftext\|>` 151643, `</s>` 128247, a normal token in the file; FIM 151659–151664, no FIM keys in the file); `qwen25`, `llamacpp_qwen2` (no FIM tokens) | `"eog_tokens": ["<\|im_end\|>", "<\|endoftext\|>", "</s>"]`, `"fim_tokens": {"pre": ["<\|fim_prefix\|>"], "suf": ["<\|fim_suffix\|>"], "mid": ["<\|fim_middle\|>"], "pad": ["<\|fim_pad\|>"], "rep": ["<\|repo_name\|>"], "sep": ["<\|file_sep\|>"]}` |
-| `gemma2.polyp` | Gemma 2 (`<eos>` 1, `<end_of_turn>` 107, `</s>` 213, user-defined in the file); `gemma2` | `"eog_tokens": ["<end_of_turn>", "<eos>", "</s>"]` |
+| `gemma2.polyp` | Gemma 2 (`<eos>` 1, `<end_of_turn>` 107, `</s>` 213, user-defined in the file; kept for parity, like Qwen2.5's, owner decision on PR 202); `gemma2` | `"eog_tokens": ["<end_of_turn>", "<eos>", "</s>"]` |
 | `phi3.polyp` | Phi-3 (`<\|end\|>` 32007 and `<\|endoftext\|>` 32000, user-defined in the publisher's file, `</s>` 2); `phi3`, `llamacpp_phi_3` | `"eog_tokens": ["<\|end\|>", "<\|endoftext\|>", "</s>"]`, `"strip_after_special": {"except": ["<unk>", "<s>", "<\|endoftext\|>"]}` |
 
 No M3 vocabulary has a FIM metadata key, and only Qwen2.5 has FIM tokens. llama.cpp applies its

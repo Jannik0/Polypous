@@ -114,7 +114,8 @@ model source. Loading a model with a definition runs the steps of §12 in a fixe
     "io": { "tokens": "tokens", "past": "past", "logits": "logits" },
     "context": { "dim": "ctx", "limit": "${max_ctx}", "default": "${min(max_ctx, 4096)}" },
     "components": {
-      "tokenizer":     { "kind": "auto", "eog_tokens": ["<|eot_id|>", "<|eom_id|>", "<|end_of_text|>", "</s>"] },
+      "tokenizer":     { "kind": "auto", "eog_tokens": ["<|eot_id|>", "<|eom_id|>", "<|im_end|>", "<|end|>",
+                         "<end_of_turn>", "<|endoftext|>", "<|end_of_text|>", "</s>", "<eos>"] },
       "chat_template": { "kind": "from_model", "fallback": "llama3" },
       "sampler":       { "kind": "standard" }
     },
