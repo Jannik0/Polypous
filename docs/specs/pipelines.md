@@ -396,7 +396,8 @@ these lists existed (owner decision on PR 202), so such files keep llama.cpp's b
 
 | Definition | Vocabularies (fixture families) | Values |
 |---|---|---|
-| `llama.polyp` | Llama 3 (`<\|eot_id\|>` 128009, `<\|end_of_text\|>` 128001), Llama 3.1 and 3.2 (also `<\|eom_id\|>`), Mistral v0.3 and Llama 2 (`</s>` 2), the tiny models (`<\|end_of_text\|>` 1); `llama3`, `mistral_v03`, `tiny`, `llamacpp_llama_bpe`, `llamacpp_llama_spm` | `"eog_tokens": ["<\|eot_id\|>", "<\|eom_id\|>", "<\|im_end\|>", "<\|end\|>", "<end_of_turn>", "<\|endoftext\|>", "<\|end_of_text\|>", "</s>", "<eos>"]` |
+| `llama.polyp` | Llama 3 (`<\|eot_id\|>` 128009, `<\|end_of_text\|>` 128001), Llama 3.1 and 3.2 (also `<\|eom_id\|>`), Llama 2 and Mistral v0.3's GGUF (`</s>` 2; the converter writes Mistral as architecture `llama`, polyp-format.md §9.6), the tiny models (`<\|end_of_text\|>` 1); `llama3`, `mistral_v03` (`gguf`), `tiny`, `llamacpp_llama_bpe`, `llamacpp_llama_spm` | `"eog_tokens": ["<\|eot_id\|>", "<\|eom_id\|>", "<\|im_end\|>", "<\|end\|>", "<end_of_turn>", "<\|endoftext\|>", "<\|end_of_text\|>", "</s>", "<eos>"]` |
+| `mistral.polyp` | Mistral v0.3 (`</s>` 2) from HF, where `hf_json` ignores the lists, and from GGUF when selected explicitly; `mistral_v03` (`hf`) | `"eog_tokens": ["<\|eot_id\|>", "<\|eom_id\|>", "<\|im_end\|>", "<\|end\|>", "<end_of_turn>", "<\|endoftext\|>", "<\|end_of_text\|>", "</s>", "<eos>"]`, as `llama.polyp`, so a GGUF selected explicitly behaves as through `llama.polyp` |
 | `qwen2.polyp` | Qwen2.5 (`<\|im_end\|>` 151645, `<\|endoftext\|>` 151643, `</s>` 128247, a normal token in the file; FIM 151659–151664, no FIM keys in the file); `qwen25`, `llamacpp_qwen2` (no FIM tokens) | `"eog_tokens": ["<\|im_end\|>", "<\|endoftext\|>", "</s>"]`, `"fim_tokens": {"pre": ["<\|fim_prefix\|>"], "suf": ["<\|fim_suffix\|>"], "mid": ["<\|fim_middle\|>"], "pad": ["<\|fim_pad\|>"], "rep": ["<\|repo_name\|>"], "sep": ["<\|file_sep\|>"]}` |
 | `gemma2.polyp` | Gemma 2 (`<eos>` 1, `<end_of_turn>` 107, `</s>` 213, user-defined in the file; kept for parity, like Qwen2.5's, owner decision on PR 202); `gemma2` | `"eog_tokens": ["<end_of_turn>", "<eos>", "</s>"]` |
 | `phi3.polyp` | Phi-3 (`<\|end\|>` 32007 and `<\|endoftext\|>` 32000, user-defined in the publisher's file, `</s>` 2); `phi3`, `llamacpp_phi_3` | `"eog_tokens": ["<\|end\|>", "<\|endoftext\|>", "</s>"]`, `"strip_after_special": {"except": ["<unk>", "<s>", "<\|endoftext\|>"]}` |
@@ -458,7 +459,8 @@ BOS yes, `qwen2`: BOS no; EOS no), so files without the keys behave as in llama.
 
 | Definition | Files without a key (fixture families) | Values |
 |---|---|---|
-| `llama.polyp` | Llama 3's GGUF (neither key), llama.cpp's `llama-bpe` vocabulary (neither); Mistral v0.3, the tiny models and `llama-spm` have both | `"add_bos": true, "add_eos": false` |
+| `llama.polyp` | Llama 3's GGUF (neither key), llama.cpp's `llama-bpe` vocabulary (neither); Mistral v0.3's GGUF, the tiny models and `llama-spm` have both | `"add_bos": true, "add_eos": false` |
+| `mistral.polyp` | none (Mistral v0.3's GGUF has both); the `llama` defaults, for a GGUF selected explicitly | `"add_bos": true, "add_eos": false` |
 | `qwen2.polyp` | Qwen2.5 (no `add_eos_token`), llama.cpp's `qwen2` vocabulary (neither) | `"add_bos": false, "add_eos": false` |
 | `gemma2.polyp` | none (Gemma 2 has both); the values are the `llama` defaults | `"add_bos": true, "add_eos": false` |
 | `phi3.polyp` | none (Phi-3 and llama.cpp's `phi-3` vocabulary have both); the `llama` defaults | `"add_bos": true, "add_eos": false` |
@@ -490,8 +492,8 @@ templates) that render exactly like the model template named, on every conversat
 fixtures (testing-strategy.md §3.14) with that family's `bos_token` and `eos_token`, errors
 included; ChatML equals Qwen2.5's template only on conversations with a system message (Qwen2.5
 adds a default one). In the `.polyp` the text is a JSON string, so the `\n` inside its Jinja string
-literals is written `\\n`. The Mistral text is for a later definition that loads Mistral files
-without a template; `llama.polyp`, which loads Mistral v0.3 too, has Llama 3's.
+literals is written `\\n`. Mistral GGUF files load through `llama.polyp` (polyp-format.md §9.6),
+whose fallback is Llama 3's; Mistral v0.3's GGUF has its own template, so it isn't used there.
 
 | Definition | Fallback | Renders like |
 |---|---|---|
@@ -499,7 +501,7 @@ without a template; `llama.polyp`, which loads Mistral v0.3 too, has Llama 3's.
 | `qwen2.polyp` | ChatML | Qwen2.5-0.5B-Instruct's HF template, with a system message |
 | `gemma2.polyp` | Gemma | gemma-2-2b-it (HF and GGUF template) |
 | `phi3.polyp` | Phi-3 | Phi-3-mini-4k-instruct's GGUF template |
-| (none in M3) | Mistral | Mistral-7B-Instruct-v0.3's GGUF template |
+| `mistral.polyp` | Mistral | Mistral-7B-Instruct-v0.3's GGUF template |
 
 Llama 3:
 

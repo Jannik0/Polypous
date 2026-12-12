@@ -41,13 +41,13 @@ model source. Loading a model with a definition runs the steps of §12 in a fixe
   "id": "polypous.llama",
   "version": "1.0.0",
   "name": "Llama-style decoder-only transformer",
-  "description": "Llama 2 and 3, Mistral and compatible models.",
+  "description": "Llama 2 and 3 and compatible models (also Mistral GGUF files, written as `llama`).",
   "license": "MIT",
   "requires": { "polypous": "^0.1.0", "opsets": { "core": 1, "nn": 1, "transformer": 1 } },
 
   "match": [
     { "source": "gguf", "metadata": { "general.architecture": ["llama"] } },
-    { "source": "hf", "config": { "model_type": ["llama", "mistral"] } }
+    { "source": "hf", "config": { "model_type": ["llama"] } }
   ],
 
   "hyperparameters": {
@@ -753,6 +753,20 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   window): the Graph IR rejects `window` without `mask: "sliding"`, so the template has two
   attention nodes, one with `"when": "sliding_window > 0"` and one with `"when": "sliding_window == 0"`,
   each with `else` naming the other.
+- **Mistral** (owner decision on PR 206): `mistral.polyp` matches HF only
+  (`{ "source": "hf", "config": { "model_type": ["mistral"] } }`), and `llama.polyp`'s HF match is
+  `model_type` `llama` alone. The converter at the D4 commit writes Mistral GGUF files as
+  `general.architecture` `llama` with no Mistral-only key (Mistral v0.3's community file differs from
+  a Llama 2 file only in values such as `general.name` and `llama.vocab_size`; the tiny `mistral_swa`
+  GGUF has no `general.name`), and `match` compares values only (§7.1), so Mistral GGUF files load
+  through `llama.polyp`, whose values stay Mistral-compatible (pipelines.md §2.3.6, §2.3.7).
+  Selecting `mistral.polyp` for a GGUF is explicit only (`LoadOptions.definition:
+  "polypous.mistral"`, §7.2), so the file has GGUF rules and values too. Its window is the
+  hyperparameter `{ "type": "int", "from": { "hf": "sliding_window" }, "default": "0" }`:
+  `config.json`'s `sliding_window` is an integer or null, and null or absent is full attention
+  (§8.2); GGUF files have no window key, so a GGUF loads as full attention, which is what llama.cpp
+  does with them (testing-strategy.md §3.13). The two attention variants are those of the previous
+  item.
 - **Gemma 2's attention scale** is `query_pre_attn_scalar^-0.5`. transformers' config has the key;
   GGUF files don't (llama.cpp derives it from the model size). The definition reads
   `"from": { "hf": "query_pre_attn_scalar" }` with a `default` expression for GGUF
