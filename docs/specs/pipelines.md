@@ -132,8 +132,8 @@ do; there the field must be absent.
 
 | Kind | Source | Fields |
 |---|---|---|
-| `auto` | `gguf` for a GGUF source, `hf_json` for an HF directory | — |
-| `gguf` | The GGUF file's `tokenizer.ggml.*` metadata | — |
+| `auto` | `gguf` for a GGUF source, `hf_json` for an HF directory | `eog_tokens`, `fim_tokens`, `strip_after_special` (§2.3.6), used when it resolves to `gguf` |
+| `gguf` | The GGUF file's `tokenizer.ggml.*` metadata | `eog_tokens`, `fim_tokens`, `strip_after_special` (§2.3.6) |
 | `hf_json` | The HF directory's `tokenizer.json` (with `tokenizer_config.json`, `generation_config.json`) | — |
 
 A kind that doesn't fit the model's source, or a tokenizer this section doesn't support, fails the
@@ -154,8 +154,9 @@ and whether `encode` adds them; and the **EOG set** (§2.3.4).
 #### 2.3.1 `gguf`
 
 The reference is llama.cpp's `llama_vocab` (`src/llama-vocab.cpp`) at the D4 commit: token ids must
-be identical to its `llama_tokenize(text, add_special, parse_special = true)`. Metadata read
-(types as GGUF; integer ids may have any integer type):
+be identical to its `llama_tokenize(text, add_special, parse_special = true)`, given a definition
+whose tokenizer component carries the token lists llama.cpp detects for the family (§2.3.6).
+Metadata read (types as GGUF; integer ids may have any integer type):
 
 | Key | Type | Required | Use |
 |---|---|---|---|
@@ -169,43 +170,35 @@ be identical to its `llama_tokenize(text, add_special, parse_special = true)`. M
 | `tokenizer.ggml.add_bos_token`, `add_eos_token` | `BOOL` | no | Defaults below |
 | `tokenizer.ggml.add_space_prefix` | `BOOL` | no | `llama` only; default `true` |
 | `tokenizer.ggml.metaspace.prepend_scheme` | `STRING` | no | `llama` only: `first`, or anything else (`always`, `never`, absent) meaning "not `first`" |
-| `general.name` | `STRING` | no | The Phi-3 rule below |
 
 The lengths of these arrays are checked from the header before they are read.
 
 **Tokens.** Token `i` has text `tokens[i]` (an empty text becomes `[EMPTY_i]`, as in llama.cpp)
 and type `token_type[i]` (a byte token is type 6 with a `<0xXX>` text; a type outside 1–6 is
 undefined: not special and not part of merges). Looking up a text gives the **last** id with that
-text. **Forced control:** as llama.cpp does when it loads a vocabulary, the tokens it finds **by
-name** become control tokens whatever their file type: the end-of-generation names and the FIM pad,
-repo and file-separator tokens of §2.3.4, and the FIM prefix, suffix and middle tokens below. Tokens
-given by a metadata key keep their file type. **Special tokens** are the control (file type or
-forced), user-defined and unknown tokens; control and unknown tokens are **control-like** (empty
-piece, §2.3.5).
+text. **Forced control:** the tokens that the definition's token lists name (§2.3.6: the
+`eog_tokens` and the FIM tokens found by text) become control tokens whatever their file type, as
+llama.cpp does for the tokens it finds by text. Tokens given by a metadata key keep their file type.
+**Special tokens** are the control (file type or forced), user-defined and unknown tokens; control
+and unknown tokens are **control-like** (empty piece, §2.3.5).
 
-**FIM prefix, suffix and middle tokens** (llama.cpp's `llama_vocab::impl::load` at the D4 commit;
-they become control, not EOG, which changes their pieces and their matching with
-`parse_special_in_content: false`, for example in Qwen2.5). Each comes from its metadata key when
-present and valid (`tokenizer.ggml.fim_pre_token_id`, `fim_suf_token_id`, `fim_mid_token_id`, or
-the older `prefix_token_id`, `suffix_token_id`, `middle_token_id`), and is then not forced;
-otherwise it is the token of the first name of its list that is a token, in list order (§2.3.4
-says why not llama.cpp's hash order):
-- prefix: `<|fim_prefix|>`, `<fim-prefix>`, `<fim_prefix>`, `<｜fim▁begin｜>`, `<PRE>`, `▁<PRE>`,
-  `<|code_prefix|>`, `<|prefix|>`, `<|plamo:fim_prefix|>`;
-- suffix: `<|fim_suffix|>`, `<fim-suffix>`, `<fim_suffix>`, `<｜fim▁hole｜>`, `<SUF>`, `▁<SUF>`,
-  `<|code_suffix|>`, `<|suffix|>`, `<|plamo:fim_suffix|>`;
-- middle: `<|fim_middle|>`, `<fim-middle>`, `<fim_middle>`, `<｜fim▁end｜>`, `<MID>`, `▁<MID>`,
-  `<|code_middle|>`, `<|middle|>`, `<|plamo:fim_middle|>`.
+**FIM tokens.** The six FIM tokens are prefix, suffix and middle, which become control but not EOG
+(this changes their pieces and their matching with `parse_special_in_content: false`, for example
+in Qwen2.5), and pad, repo and file separator, which are also EOG (§2.3.4). Each comes from its
+metadata key when present and valid (`tokenizer.ggml.fim_pre_token_id`, `fim_suf_token_id`,
+`fim_mid_token_id`, or the older `prefix_token_id`, `suffix_token_id`, `middle_token_id`;
+`fim_pad_token_id`, `fim_rep_token_id`, `fim_sep_token_id`), and is then not forced; otherwise it is
+found by text from the definition's `fim_tokens` (§2.3.6), or there is none.
 
 **`encode(text, add_special)`:**
 
 1. **Split out special tokens.** Start with the whole text as one raw fragment. For each special
    token, longest text first (ties: smaller id first), split every raw fragment at every
    non-overlapping occurrence of its text, left to right, into raw text, the token, raw text. Empty
-   raw fragments are dropped. **Phi-3 rule** (llama.cpp's per-model attribute): if `general.name`
-   lower-cased in ASCII (as llama.cpp) contains `phi-3` or `phi3`, every special token except `<unk>`, `<s>` and
-   `<|endoftext|>` removes the ASCII whitespace (space, `\t`, `\n`, `\v`, `\f`, `\r`) at the
-   start of the raw fragment that follows it.
+   raw fragments are dropped. **Strip after special tokens:** if the definition sets
+   `strip_after_special` (§2.3.6), every special token except the ones its `except` list names
+   removes the ASCII whitespace (space, `\t`, `\n`, `\v`, `\f`, `\r`) at the start of the raw
+   fragment that follows it (llama.cpp's `RSTRIP` attribute).
 2. **BOS:** if `add_special` and the tokenizer adds BOS, the BOS id comes first.
 3. **Each fragment** in order: a special token gives its id; a raw fragment is tokenized by the
    model:
@@ -299,24 +292,14 @@ graph's logits dim covers (polyp-format.md §11.2).
 
 The **EOG set** is the ids that end generation:
 - `gguf`: `eos_token_id`, `eot_token_id` and `eom_token_id` when present (keeping their file
-  type); the **FIM pad, repo and file-separator tokens**; and the token of each of the names `<|eot_id|>`, `<|eom_id|>`,
-  `<|im_end|>`, `<|end|>`, `<end_of_turn>`, `<|endoftext|>`, `<|end_of_text|>`, `</s>`, `<eos>` (the
-  subset of llama.cpp's name list that M3's families use; each name maps to the last id with that
-  text, like every lookup of §2.3.1; each becomes a control token, §2.3.1). This matters: community GGUF files of Llama-3-8B-Instruct set
-  `eos_token_id` to either `128001` (`<|end_of_text|>`) or `128009` (`<|eot_id|>`); with the names,
-  both stop at the end of a chat turn.
-  - The three FIM tokens are llama.cpp's (`llama_vocab::impl::load` at the D4 commit). Each comes
-    from its metadata key (`tokenizer.ggml.fim_pad_token_id`, `fim_rep_token_id`,
-    `fim_sep_token_id`) when present and valid; otherwise it is the token of the first name of its
-    list that is a token: pad `<|fim_pad|>`, `<fim-pad>`, `<fim_pad>`, `<PAD>`, `[PAD]`; repo
-    `<|fim_repo|>`, `<|repo_name|>`, `<fim-repo>`, `<REPO>`, `<reponame>`; file separator
-    `<|file_sep|>`, `<|plamo:file_separator|>`. A token found by name becomes a control token (so
-    it is special and control-like, §2.3.1); one given by its key keeps its file type.
-  - llama.cpp scans its text-to-id hash map, whose iteration order the C++ standard leaves
-    unspecified, so when a vocabulary holds two names of one list its choice isn't defined;
-    Polypous takes the list order. The two agree whenever a vocabulary has at most one name of each
-    list, which holds for M3's models.
-  - Qwen2.5's GGUF EOG set is therefore `[128247, 151643, 151645, 151662, 151663, 151664]`.
+  type); the **FIM pad, repo and file-separator tokens** (§2.3.1: from their metadata keys, keeping
+  their file type, or found by text from the definition's `fim_tokens`, forced control); and the
+  token of each text of the definition's **`eog_tokens`** that is a token (§2.3.6; forced control).
+  This matters: community GGUF files of Llama-3-8B-Instruct set `eos_token_id` to either `128001`
+  (`<|end_of_text|>`) or `128009` (`<|eot_id|>`); with `llama.polyp`'s `eog_tokens`, both stop at
+  the end of a chat turn.
+  - With `qwen2.polyp`'s lists (§2.3.6), Qwen2.5's GGUF EOG set is
+    `[128247, 151643, 151645, 151662, 151663, 151664]`.
 - `hf_json`: the ids of `generation_config.json`'s `eos_token_id`, `config.json`'s `eos_token_id`
   (each an integer or an array of integers) and the EOS token of `tokenizer_config.json`.
 
@@ -354,12 +337,95 @@ incomplete sequence at the end is held back while generation continues (§2.6.5)
 
 **References:** `gguf`: llama.cpp's per-token pieces at the D4 commit, `llama_token_to_piece(id,
 buf, len, lstrip, special = false)` concatenated, with `lstrip` as above (owner decision for M3,
-#148). Its pieces follow the GGUF token types of §2.3.1 (forced control included), which can
-differ from the HF tokenizer's types for the same model (Phi-3's `<|user|>` and `<|assistant|>` are
-user-defined in GGUF and special in HF; `</s>` is control in Phi-3's GGUF and an EOG name for
-Qwen2.5 and Gemma 2), so a GGUF reply text is not compared with transformers. `hf_json`:
-transformers' `decode(skip_special_tokens=True)` of the reply, equal for valid UTF-8 output (it
+#148). Its pieces follow the GGUF token types of §2.3.1 (forced control by the definition's lists
+included, §2.3.6), which can differ from the HF tokenizer's types for the same model (Phi-3's
+`<|user|>` and `<|assistant|>` are user-defined in GGUF and special in HF; `</s>` is control in
+Phi-3's GGUF and one of the `eog_tokens` for Qwen2.5 and Gemma 2), so a GGUF reply text is not
+compared with transformers. `hf_json`: transformers' `decode(skip_special_tokens=True)` of the reply, equal for valid UTF-8 output (it
 applies no clean-up to M3's families either: the Llama 3 HF fixture keeps " .").
+
+#### 2.3.6 Token lists of the definition
+
+GGUF files often lack metadata for the tokens that end a turn or fill in the middle, and llama.cpp
+finds those tokens by their texts, with name lists and per-model rules compiled into it. Polypous
+has no such lists: a family's `.polyp` declares them as data (ADR-0006), so a new family needs no
+Polypous change. The file's metadata stays the primary source (its token types and the id keys of
+§2.3.1); the lists only add to it. The fields are optional, on the tokenizer components `auto` and
+`gguf`:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `eog_tokens` | array of token texts | `[]` | Every text that is a token puts that token into the EOG set (§2.3.4) and makes it a control token |
+| `fim_tokens` | object: group → array of token texts | `{}` | Groups `pre`, `suf`, `mid` (control, not EOG) and `pad`, `rep`, `sep` (control and EOG), named after their keys `tokenizer.ggml.fim_<group>_token_id` (§2.3.1). Another group is `invalid_component` |
+| `strip_after_special` | object `{"except": array of token texts}`, or null | null | Turns on the strip of §2.3.1 step 1: every special token except the ones `except` names removes the whitespace at the start of the raw fragment after it. `except` is required (it may be empty) |
+
+How the texts are used (when the tokenizer is built, after the token types are read):
+- A text is **looked up** like every text of §2.3.1: it gives the **last** id with that text, or
+  nothing. A text that isn't a token is **ignored without a diagnostic** (logged at `debug`), as
+  llama.cpp ignores the names it doesn't find: one definition serves many models (`llama.polyp`
+  lists the texts of Llama 3 and Mistral), so a missing text is the normal case, unlike an id key
+  outside the vocabulary (a defect of the file, warned about in §2.3.1).
+- **`eog_tokens`**: every listed text that is a token, in any order; duplicates have no effect.
+  These ids join the EOG set whatever the metadata says, as llama.cpp's EOG names do.
+- **`fim_tokens`**: each group is used only when its metadata key (§2.3.1) is absent or ignored;
+  then the group's token is the one of its **first** text, in list order, that is a token. (llama.cpp
+  scans its text-to-id hash map, whose iteration order the C++ standard leaves unspecified, so when
+  a vocabulary holds two texts of one of its lists, its choice isn't defined; the two agree whenever
+  a vocabulary has at most one text of a group, which holds for M3's models.)
+- **`strip_after_special.except`**: the ids of its texts that are tokens. Which tokens are special
+  is decided after the forced control of `eog_tokens` and `fim_tokens`.
+- The lists are used only by `gguf`. A component `auto` on an HF source ignores them (`hf_json`
+  needs none: `tokenizer.json` gives every added token's `special` flag and its `lstrip`/`rstrip`,
+  and `generation_config.json` the end-of-generation ids; HF `tokenizers` and transformers have no
+  per-model text lists); on `hf_json` the fields are `invalid_component`.
+
+**Limits**, checked when the definition is validated (polyp-format.md §3.3), before the tokenizer is
+built: each list (`eog_tokens`, each group of `fim_tokens`, `except`) has at most 64 texts
+(`too_many_items`); each text is 1–4,096 bytes, the token-text limit of §2.3.1 (an empty text is
+`invalid_component`, a longer one `string_too_long`). Token texts are taken verbatim: they are not
+template strings (polyp-format.md §11.1), so `$` needs no escaping.
+
+**Values for M3's families** (informative). Each definition lists exactly the texts that llama.cpp
+finds by text at the D4 commit in the vocabularies it loads, so ids, EOG sets, token types and
+pieces are llama.cpp's (the tokenizer fixtures of testing-strategy.md §3.14). A definition that
+loads several families lists the union: a text that a vocabulary doesn't contain has no effect on
+it, and llama.cpp applies all its names to every vocabulary.
+
+| Definition | Vocabularies (fixture families) | Values |
+|---|---|---|
+| `llama.polyp` | Llama 3 (`<\|eot_id\|>` 128009, `<\|end_of_text\|>` 128001), Llama 3.1 and 3.2 (also `<\|eom_id\|>`), Mistral v0.3 and Llama 2 (`</s>` 2), the tiny models (`<\|end_of_text\|>` 1); `llama3`, `mistral_v03`, `tiny`, `llamacpp_llama_bpe`, `llamacpp_llama_spm` | `"eog_tokens": ["<\|eot_id\|>", "<\|eom_id\|>", "<\|end_of_text\|>", "</s>"]` |
+| `qwen2.polyp` | Qwen2.5 (`<\|im_end\|>` 151645, `<\|endoftext\|>` 151643, `</s>` 128247, a normal token in the file; FIM 151659–151664, no FIM keys in the file); `qwen25`, `llamacpp_qwen2` (no FIM tokens) | `"eog_tokens": ["<\|im_end\|>", "<\|endoftext\|>", "</s>"]`, `"fim_tokens": {"pre": ["<\|fim_prefix\|>"], "suf": ["<\|fim_suffix\|>"], "mid": ["<\|fim_middle\|>"], "pad": ["<\|fim_pad\|>"], "rep": ["<\|repo_name\|>"], "sep": ["<\|file_sep\|>"]}` |
+| `gemma2.polyp` | Gemma 2 (`<eos>` 1, `<end_of_turn>` 107, `</s>` 213, user-defined in the file); `gemma2` | `"eog_tokens": ["<end_of_turn>", "<eos>", "</s>"]` |
+| `phi3.polyp` | Phi-3 (`<\|end\|>` 32007 and `<\|endoftext\|>` 32000, user-defined in the publisher's file, `</s>` 2); `phi3`, `llamacpp_phi_3` | `"eog_tokens": ["<\|end\|>", "<\|endoftext\|>", "</s>"]`, `"strip_after_special": {"except": ["<unk>", "<s>", "<\|endoftext\|>"]}` |
+
+No M3 vocabulary has a FIM metadata key, and only Qwen2.5 has FIM tokens. llama.cpp applies its
+Phi-3 strip when `general.name` contains `phi-3` or `phi3` (ASCII lower-cased; both M3 Phi-3 files
+are named `Phi3`); `phi3.polyp` applies it to every model it loads, which differs from llama.cpp
+only for a Phi-3-architecture file whose name has neither, where it follows the HF tokenizer
+(Phi-3's `tokenizer.json` sets `rstrip` on these tokens).
+
+**Where a new family's values come from** (informative): the texts of llama.cpp's lists at the D4
+commit (`llama_vocab::impl::load`) that the family's vocabulary contains. Its EOG list there is
+`<|eot_id|>`, `<|eot|>`, `<|im_end|>`, `<|end|>`, `<|return|>`, `<|call|>`, `<|flush|>`,
+`<|calls|>`, `<end_of_turn>`, `<|endoftext|>`, `</s>`, `<|eom_id|>`, `<EOT>`, `_<EOT>`, `[EOT]`,
+`[EOS]`, `<|end_of_text|>`, `<end_of_utterance>`, `<eos>`, `<turn|>`, `<|tool_response>`,
+`<｜end▁of▁sentence｜>`, `[e~[`, `<|ifm|im_end|>` (its end-of-turn and end-of-message lists are
+subsets); its FIM lists, in its order:
+- `pre`: `<|fim_prefix|>`, `<fim-prefix>`, `<fim_prefix>`, `<｜fim▁begin｜>`, `<PRE>`, `▁<PRE>`,
+  `<|code_prefix|>`, `<|prefix|>`, `<|plamo:fim_prefix|>`;
+- `suf`: `<|fim_suffix|>`, `<fim-suffix>`, `<fim_suffix>`, `<｜fim▁hole｜>`, `<SUF>`, `▁<SUF>`,
+  `<|code_suffix|>`, `<|suffix|>`, `<|plamo:fim_suffix|>`;
+- `mid`: `<|fim_middle|>`, `<fim-middle>`, `<fim_middle>`, `<｜fim▁end｜>`, `<MID>`, `▁<MID>`,
+  `<|code_middle|>`, `<|middle|>`, `<|plamo:fim_middle|>`;
+- `pad`: `<|fim_pad|>`, `<fim-pad>`, `<fim_pad>`, `<PAD>`, `[PAD]`;
+- `rep`: `<|fim_repo|>`, `<|repo_name|>`, `<fim-repo>`, `<REPO>`, `<reponame>`;
+- `sep`: `<|file_sep|>`, `<|plamo:file_separator|>`.
+
+llama.cpp's other per-model rules at the D4 commit (an `LSTRIP` `<mask>` for some BERT models,
+gpt-oss's user-defined `<|channel|>` and its `<|end|>` removal, Gemma 4's normal `</s>`) concern
+families Polypous doesn't support; one that needs them needs a spec change first. The `gpt2`
+pre-tokenizer table of §2.3.1 stays in Polypous: a regex from a definition would need its own
+review against catastrophic backtracking.
 
 ### 2.4 Chat template
 
@@ -610,7 +676,8 @@ versions pinned in `tools/reference`:
   parsed, with and without `add_special`) on llama.cpp's `ggml-vocab-{llama-bpe,qwen2,llama-spm,phi-3}`
   test inputs and on a Polypous corpus (Unicode, whitespace runs, upper-case contractions, digit
   runs, control characters, special tokens next to text and whitespace), for the vocabularies of
-  the M3 models' GGUF files. `hf_json`: ids identical to Python `tokenizers` on the same corpus for
+  the M3 models' GGUF files, each with the token lists of the definition that loads it (§2.3.6).
+  `hf_json`: ids identical to Python `tokenizers` on the same corpus for
   the M3 models' `tokenizer.json`. Detokenization: the reply text of every corpus case equals
   llama.cpp's per-token pieces (§2.3.5, `llama_token_to_piece` with the first-piece `lstrip`, no
   clean-up) for `gguf`, and transformers' `decode(skip_special_tokens=True)` for `hf_json`.

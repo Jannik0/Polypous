@@ -114,7 +114,7 @@ model source. Loading a model with a definition runs the steps of §12 in a fixe
     "io": { "tokens": "tokens", "past": "past", "logits": "logits" },
     "context": { "dim": "ctx", "limit": "${max_ctx}", "default": "${min(max_ctx, 4096)}" },
     "components": {
-      "tokenizer":     { "kind": "auto" },
+      "tokenizer":     { "kind": "auto", "eog_tokens": ["<|eot_id|>", "<|eom_id|>", "<|end_of_text|>", "</s>"] },
       "chat_template": { "kind": "from_model", "fallback": "llama3" },
       "sampler":       { "kind": "standard" }
     },
@@ -180,7 +180,7 @@ counts before expanding (§9.4).
 | File size | ≤ 16 MiB | `document_too_large` |
 | JSON values (scalars, arrays and objects; object keys don't count) | ≤ 1,000,000 | `document_too_large` |
 | JSON nesting depth | ≤ 128 | `json_too_deep` |
-| Any JSON string (also object keys) | ≤ 256 KiB; expression and template strings ≤ 4,096 bytes; chat templates (§11.2) ≤ 256 KiB | `string_too_long` |
+| Any JSON string (also object keys) | ≤ 256 KiB; expression and template strings ≤ 4,096 bytes; chat templates (§11.2) ≤ 256 KiB; token texts of the tokenizer component (§11.2) ≤ 4,096 bytes | `string_too_long` |
 | `match` alternatives; conditions per alternative | ≤ 64; ≤ 64 | `too_many_items` |
 | Hyperparameters | ≤ 256 | `too_many_items` |
 | `checks` | ≤ 64 | `too_many_items` |
@@ -192,6 +192,7 @@ counts before expanding (§9.4).
 | String values produced by expressions | ≤ 65,536 bytes | `evaluation_error` |
 | Array hyperparameters (`int[]`, `float[]`) | ≤ 65,536 elements | `metadata_type` |
 | Pipeline components | ≤ 16 | `too_many_items` |
+| Token texts per list of the tokenizer component (`eog_tokens`, each `fim_tokens` group, `strip_after_special.except`; §11.2) | ≤ 64 | `too_many_items` |
 | An instantiated graph | the limits of graph-ir.md §4.3 | the Graph IR's codes (§9.4) |
 
 `too_many_items` reports the pointer of the list or object.
@@ -935,10 +936,10 @@ host values and the runtime calls.
 
 Values in `io`, `context`, `components` and `defaults` are JSON values of their field's type; the
 strings among them are template strings (§5.1), evaluated after the hyperparameters, so a number
-may also be written as a whole-string expression (`"${min(max_ctx, 4096)}"`). The one exception
-is the `template` of an `inline` chat template (pipelines.md §2.4), which is Jinja text and taken
-verbatim. The task `graph` has no other fields: the model is used through
-`Model::run` (public-api.md §1.3).
+may also be written as a whole-string expression (`"${min(max_ctx, 4096)}"`). The exceptions are
+the `template` of an `inline` chat template (pipelines.md §2.4), which is Jinja text, and the token
+texts of the tokenizer component (pipelines.md §2.3.6); both are taken verbatim. The task `graph`
+has no other fields: the model is used through `Model::run` (public-api.md §1.3).
 
 A component is an object with `kind` (a component kind of the role, [pipelines.md §2](pipelines.md#2-task-text-generation);
 an unknown kind is `unknown_component`) and the kind's fields (a wrong field or value is
@@ -973,6 +974,15 @@ so the load option always takes effect. A session binds `b` to `1` and `context.
 **`components`**: the roles `tokenizer`, `chat_template` and `sampler`, with the kinds and fields of
 [pipelines.md §2.3–§2.5](pipelines.md#23-tokenizer).
 
+The **tokenizer component** of kind `auto` or `gguf` may carry the family's token lists
+([pipelines.md §2.3.6](pipelines.md#236-token-lists-of-the-definition)): `eog_tokens` (texts of
+end-of-generation tokens), `fim_tokens` (the FIM groups `pre`, `suf`, `mid`, `pad`, `rep`, `sep`,
+each a list of texts) and `strip_after_special` (`{"except": [texts]}`). They hold the per-family
+knowledge that llama.cpp compiles in, as data, so a new family needs no Polypous change; the model
+file's metadata stays the primary source. Their limits (§3.3) are checked when the definition is
+validated, without a model; an empty text, a `fim_tokens` group other than those six, or a list on
+kind `hf_json` is `invalid_component`.
+
 **`defaults`**: optional request defaults, each with the type and range of the request field of the
 same name ([pipelines.md §2.1](pipelines.md#21-requests)): `max_tokens`, `temperature`, `top_k`,
 `top_p`, `min_p`, `repeat_penalty`, `repeat_last_n`. A request field that is absent takes the
@@ -997,8 +1007,9 @@ this order, stopping at the first error:
 4. **Instantiate** the pipeline's graph (§9.4) with the load's compute dtype. (`polyp validate`
    instantiates every graph of the file.)
 5. **Pipeline:** the graph contract and the context values (§11.2).
-6. **Components:** build the tokenizer, read the EOG ids, compile the chat template, configure the
-   sampler ([pipelines.md §2](pipelines.md#2-task-text-generation)).
+6. **Components:** build the tokenizer (with the tokenizer component's token lists for a `gguf`
+   tokenizer), read the EOG ids, compile the chat template, configure the sampler
+   ([pipelines.md §2](pipelines.md#2-task-text-generation)).
 7. **Resolve the weight map** (§10.6).
 8. **Plan** the graph for the device (runtime.md §1).
 9. **Load the weights** from the resolved map (runtime.md §2).
