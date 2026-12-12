@@ -24,6 +24,9 @@ entry point. Human contributors: see [CONTRIBUTING.md](CONTRIBUTING.md). The rul
   No Burn types in any other crate's API.
 - **`polypous-ir`, `polypous-formats`, `polypous-polyp` stay pure Rust** with no GPU or Burn dependency.
 - **`.polyp` files are data only** ([ADR-0006](docs/adr/0006-polyp-files-are-data-only.md)). Never add a way to run code from them.
+- **Inference stays model-agnostic** ([ADR-0016](docs/adr/0016-model-agnostic-inference.md)). All model-specific information
+  (special tokens, templates, regexes, defaults, per-model rules) comes from the model files or the model's `.polyp`.
+  Never branch on a model's name, architecture or family in code; add data to the `.polyp` (and a generic op if needed).
 - **Public API rules** in [docs/specs/public-api.md §2](docs/specs/public-api.md#2-wrapper-friendliness-rules-binding-for-all-public-items) apply to every public item of the `polypous` crate.
 - **No panics on untrusted input.** Model files, `.polyp` files and graphs are untrusted. Check sizes
   before allocating. `unwrap()`/`expect()` only where an invariant is proven locally (comment why).

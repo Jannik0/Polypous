@@ -1,0 +1,64 @@
+# ADR-0016: Model-agnostic inference
+
+- **Status:** Accepted (2026-12-12)
+- **Date:** 2026-12-12
+- **Deciders:** project owner (+ authoring agent)
+- **Supersedes / Superseded by:** —
+
+## Context
+
+Polypous runs many model families with one code base: architecture families are data-only `.polyp`
+files ([ADR-0006](0006-polyp-files-are-data-only.md)), and the model files (GGUF, safetensors with
+`config.json` and the tokenizer files) carry the weights and most of the metadata. During #148 the
+tokenizer spec still held per-model knowledge in code (llama.cpp's end-of-generation and
+fill-in-the-middle name lists, the Phi-3 whitespace rule keyed on `general.name`). The owner moved
+it into the `.polyp` (PR 202, PR 203) and made the principle a rule.
+
+## Decision
+
+**Polypous stays generic and model-agnostic. All model-specific information required for inference
+comes from the model files themselves or from the model's `.polyp`.**
+
+- **Generic (code):** algorithms and formats that are not tied to one model: file formats (GGUF,
+  safetensors), quantization formats and kernels, the IR ops (including parameterized variants such
+  as a RoPE scaling formula, selected and parameterized by the `.polyp`), tokenizer algorithms
+  (byte-level BPE, SentencePiece-style BPE, the `tokenizers` crate), the chat-template engine, the
+  sampler, the runtime and placement.
+- **Model-specific (data):** everything that differs between models or families: architecture and
+  hyperparameters, weight names and transforms, vocabularies and merges, special tokens and their
+  roles, pre-tokenizer patterns, BOS/EOS defaults, chat templates, request defaults, and any rule
+  that applies only to some models. It comes from the model files, or, where they lack it, from the
+  family's `.polyp`.
+- **No model detection in code:** code never branches on a model's name, architecture string or
+  family (for example `general.name` or `general.architecture`) to change behavior. Selecting a
+  `.polyp` by its `match` rules is data, not code.
+- **Adding a model family** needs a `.polyp` (and, if it needs new computation, a generic op or
+  algorithm), never a model-specific branch.
+- **References keep their role:** where llama.cpp or transformers apply per-model heuristics, a
+  family's `.polyp` carries the values that reproduce them, and the reference tests prove it.
+
+## Consequences
+
+- Specs and code that hold model-specific data are bugs against this ADR; they move to the `.polyp`
+  (with the limits and codes of polyp-format.md) or to what the model files provide.
+- `.polyp` files get richer, so their limits, validation and the data-only rule (ADR-0006, no code,
+  bounded work) matter more. Data that a generic engine interprets (for example a regular
+  expression) needs a bounded engine and size limits.
+- Test fixtures that exercise per-family behavior take the family's values from its `.polyp` (or
+  test data checked against it), as the tokenizer fixtures do since PR 203.
+
+## Known gaps at acceptance
+
+The audit of 2026-12-12 found three places that still hold model-specific data; they are being moved:
+
+- **The GGUF pre-tokenizer table** (pipelines.md §2.3.1): `tokenizer.ggml.pre` names (`llama-bpe`,
+  `llama3`, `llama-v3`, `qwen2`) map to built-in split regexes, `ignore_merges` and BOS defaults in
+  `polypous-pipelines` and `polypous-polyp`.
+- **BOS/EOS defaults** when a GGUF file has no `add_bos_token`/`add_eos_token` (by tokenizer type
+  and pre-tokenizer).
+- **The built-in chat templates** (pipelines.md §2.4: `llama3`, `chatml`, `mistral`, `gemma`,
+  `phi3`), selected by name from a `.polyp`. Only the names are in code so far; the rendering is
+  #149's.
+
+status.md §4 lists them until they are fixed.
+
