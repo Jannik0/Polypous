@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 const SEED_BYTES: u64 = 0x5eed_0f00_d5ee_d001;
 const SEED_TREE: u64 = 0x5eed_7a3e_0000_0002;
 const SEED_EXPR: u64 = 0x5eed_e4b1_0000_0003;
+const SEED_PATTERN: u64 = 0x5eed_5917_0000_0004;
 
 /// SplitMix64.
 struct Rng(u64);
@@ -84,6 +85,11 @@ const FRAGMENTS: &[&str] = &[
     "else",
     "expand",
     "${n_layers}",
+    "\\s+(?!\\S)",
+    "(?!",
+    "|",
+    "(?i)",
+    "[^\\p{L}",
 ];
 
 fn mutate_bytes(rng: &mut Rng, text: &str) -> Vec<u8> {
@@ -128,8 +134,24 @@ fn random_value(rng: &mut Rng, depth: usize) -> Value {
         ),
         7 => {
             let keys = [
-                "when", "else", "expand", "name", "id", "op", "inputs", "params", "shape", "kind",
-                "_comment", "meta",
+                "when",
+                "else",
+                "expand",
+                "name",
+                "id",
+                "op",
+                "inputs",
+                "params",
+                "shape",
+                "kind",
+                "_comment",
+                "meta",
+                "pre_tokenizers",
+                "pattern",
+                "ignore_merges",
+                "add_bos",
+                "add_eos",
+                "template",
             ];
             Value::Object(
                 (0..rng.below(4))
@@ -492,6 +514,91 @@ fn expr_fuzz(iterations: usize) {
     );
 }
 
+/// Pieces of split patterns (pipelines.md §2.3.9): the construct, lookaround, flags, classes,
+/// repetitions, anchors, word boundaries, escapes and unbalanced brackets.
+const PATTERN_PIECES: &[&str] = &[
+    r"\s+(?!\S)",
+    r"\s+",
+    r"\s*[\r\n]+",
+    r"(?i:'s|'t)",
+    r"[^\r\n\p{L}\p{N}]?\p{L}+",
+    r"\p{N}{1,3}",
+    r" ?[^\s\p{L}\p{N}]+",
+    "|",
+    "(",
+    ")",
+    "(?:",
+    "(?!",
+    "(?=",
+    "(?<=",
+    "(?i)",
+    "(?-u)",
+    "(?x)",
+    "[",
+    "]",
+    "[^",
+    "\\",
+    r"\b",
+    r"\B",
+    r"\1",
+    "^",
+    "$",
+    "*",
+    "+",
+    "?",
+    "{2,}",
+    "{100}",
+    "a",
+    ".",
+    r"\x{FF}",
+    r"\p{Greek}",
+    "#",
+    " ",
+    "é",
+];
+
+/// Random split patterns, alone and as a `pre_tokenizers` entry of a definition: a compile result
+/// or a diagnostic, never a panic; whatever compiles has its parts around at most one construct.
+fn pattern_fuzz(iterations: usize) {
+    use polypous_polyp::split_pattern::{SplitPart, SplitPattern};
+    let mut rng = Rng(SEED_PATTERN);
+    let mut compiled = 0;
+    for _ in 0..iterations {
+        let pattern: String = (0..1 + rng.below(8))
+            .map(|_| *rng.pick(PATTERN_PIECES))
+            .collect();
+        if let Ok(p) = SplitPattern::compile(&pattern) {
+            compiled += 1;
+            let runs = p
+                .parts()
+                .iter()
+                .filter(|x| matches!(x, SplitPart::WhiteSpaceRun))
+                .count();
+            assert!(runs <= 1 && p.parts().len() <= 3, "{pattern}");
+        }
+        if rng.below(8) == 0 {
+            let mut v = text_def();
+            set(
+                &mut v,
+                "/pipeline/components/tokenizer",
+                json!({"kind": "auto", "add_bos": true, "pre_tokenizers": {
+                    "p": {"pattern": pattern, "ignore_merges": rng.below(2) == 0}
+                }}),
+            );
+            let _ = Polyp::parse(v.to_string().as_bytes());
+        }
+    }
+    assert!(
+        compiled > iterations / 20,
+        "the generator should produce valid patterns ({compiled})"
+    );
+}
+
+#[test]
+fn random_split_patterns_never_panic() {
+    pattern_fuzz(5_000);
+}
+
 #[test]
 fn malformed_files_never_panic() {
     byte_fuzz(3_000);
@@ -513,4 +620,5 @@ fn long_fuzz() {
     byte_fuzz(200_000);
     tree_fuzz(100_000);
     expr_fuzz(2_000_000);
+    pattern_fuzz(200_000);
 }

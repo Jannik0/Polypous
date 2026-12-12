@@ -504,3 +504,52 @@ fn tokenizer_token_lists() {
         assert_code(&parse(&v), "invalid_component", &format!("{tp}{pointer}/1"));
     }
 }
+
+/// The `pre_tokenizers` of the tokenizer component (§3.3; pipelines.md §2.3.8, §2.3.9): at most 64
+/// entries, keys 1–256 bytes, patterns 1–4,096 bytes and within the compile limits (NFA ≤ 1 MiB,
+/// nesting ≤ 64).
+#[test]
+fn tokenizer_pre_tokenizers() {
+    let tp = "/pipeline/components/tokenizer/pre_tokenizers";
+    let entry = |pattern: &str| json!({ "pattern": pattern, "ignore_merges": true });
+    let entries = |n: usize| {
+        let mut m = serde_json::Map::new();
+        for i in 0..n {
+            m.insert(format!("p{i}"), entry("a"));
+        }
+        Value::Object(m)
+    };
+    let mut v = text_def();
+    set(&mut v, tp, entries(64));
+    assert_valid(&parse(&v));
+    set(&mut v, tp, entries(65));
+    assert_code(&parse(&v), "too_many_items", tp);
+    // Keys: 256 bytes and one more (a multi-byte character included).
+    let key = format!("{}€", "k".repeat(256 - 3));
+    set(&mut v, tp, json!({ key.clone(): entry("a") }));
+    assert_valid(&parse(&v));
+    let long = format!("{key}k");
+    set(&mut v, tp, json!({ long.clone(): entry("a") }));
+    assert_code(&parse(&v), "string_too_long", &format!("{tp}/{long}"));
+    // Patterns: 4,096 bytes and one more.
+    let at = format!("{}€", "a".repeat(4096 - 3));
+    set(&mut v, tp, json!({ "p": entry(&at) }));
+    assert_valid(&parse(&v));
+    set(&mut v, tp, json!({ "p": entry(&format!("{at}a")) }));
+    assert_code(&parse(&v), "string_too_long", &format!("{tp}/p/pattern"));
+    // Nesting: 64 groups and one more.
+    let nested = |n: usize| format!("{}a{}", "(".repeat(n), ")".repeat(n));
+    set(&mut v, tp, json!({ "p": entry(&nested(64)) }));
+    assert_valid(&parse(&v));
+    set(&mut v, tp, json!({ "p": entry(&nested(65)) }));
+    let d = parse(&v);
+    assert_code(&d, "invalid_component", &format!("{tp}/p/pattern"));
+    assert!(d.to_string().contains("nest"), "{d}");
+    // The NFA size: a counted repetition far over 1 MiB, in a pattern of a few bytes.
+    set(&mut v, tp, json!({ "p": entry(r"\w{1000}") }));
+    let d = parse(&v);
+    assert_code(&d, "invalid_component", &format!("{tp}/p/pattern"));
+    assert!(d.to_string().contains("limits"), "{d}");
+    set(&mut v, tp, json!({ "p": entry(r"\w{20}") }));
+    assert_valid(&parse(&v));
+}

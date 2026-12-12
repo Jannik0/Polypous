@@ -1,21 +1,28 @@
 //! The `hf_json` tokenizer (`docs/specs/pipelines.md` §2.3.2): the directory's `tokenizer.json`
 //! loaded with the `tokenizers` crate (the single source of truth for ids), BOS/EOS from
 //! `tokenizer_config.json`, the EOG set from `generation_config.json`, `config.json` and the EOS
-//! token (§2.3.4).
+//! token (§2.3.4). Regex `Split` pre-tokenizers run on the bounded splitter (§2.3.9) instead of
+//! `tokenizers`' regex engine, and only the components §2.3.2 lists are accepted.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use polypous_polyp::split_pattern::SplitPattern;
 use serde_json::{Map, Value};
 use tokenizers::Model;
 use tokenizers::models::ModelWrapper;
 use tokenizers::pre_tokenizers::PreTokenizerWrapper;
 use tokenizers::pre_tokenizers::metaspace::PrependScheme;
-use tokenizers::{Encoding, OffsetReferential, OffsetType, Token, Tokenizer as TkTokenizer};
+use tokenizers::pre_tokenizers::split::SplitPattern as TkSplitPattern;
+use tokenizers::{
+    Encoding, OffsetReferential, OffsetType, SplitDelimiterBehavior, Token,
+    Tokenizer as TkTokenizer, TokenizerBuilder,
+};
 
 use super::bytelevel::CharToByte;
 use super::json::{parse_object, scan_tokenizer_json};
+use super::split::{PreTok, Splitter, Tk, encode_error};
 use super::{
     Common, Engine, Fragment, MAX_ADDED_TOKENS, MAX_MERGES, MAX_VOCAB, SpecialToken, Strip,
     Tokenizer, TokenizerError, build_pieces, byte_token, finish_eog,
@@ -41,13 +48,13 @@ enum Decoding {
 /// `Metaspace` pre-tokenizer with `prepend_scheme: "first"`, the scheme `never` for a fragment
 /// that doesn't start the text.
 struct Variants {
-    plain: OnceLock<TkTokenizer>,
-    never: OnceLock<TkTokenizer>,
-    never_plain: OnceLock<TkTokenizer>,
+    plain: OnceLock<Tk>,
+    never: OnceLock<Tk>,
+    never_plain: OnceLock<Tk>,
 }
 
 pub(crate) struct HfTokenizer {
-    tok: TkTokenizer,
+    tok: Tk,
     n_vocab: u32,
     /// Ids of the added tokens with `special: true`.
     special: HashSet<u32>,
@@ -211,28 +218,208 @@ fn eos_ids(
     }
 }
 
-fn has_metaspace_first(p: &PreTokenizerWrapper) -> bool {
+fn has_metaspace_first(p: &PreTok) -> bool {
+    fn wrapped(p: &PreTokenizerWrapper) -> bool {
+        match p {
+            PreTokenizerWrapper::Metaspace(m) => m.get_prepend_scheme() == PrependScheme::First,
+            PreTokenizerWrapper::Sequence(s) => AsRef::<[PreTokenizerWrapper]>::as_ref(s)
+                .iter()
+                .any(wrapped),
+            _ => false,
+        }
+    }
     match p {
-        PreTokenizerWrapper::Metaspace(m) => m.get_prepend_scheme() == PrependScheme::First,
-        PreTokenizerWrapper::Sequence(s) => AsRef::<[PreTokenizerWrapper]>::as_ref(s)
-            .iter()
-            .any(has_metaspace_first),
-        _ => false,
+        PreTok::Wrapped(w) => wrapped(w),
+        PreTok::Sequence(items) => items.iter().any(has_metaspace_first),
+        PreTok::Split(_) => false,
     }
 }
 
-fn set_metaspace_never(p: &mut PreTokenizerWrapper) {
-    match p {
-        PreTokenizerWrapper::Metaspace(m) if m.get_prepend_scheme() == PrependScheme::First => {
-            m.set_prepend_scheme(PrependScheme::Never);
-        }
-        PreTokenizerWrapper::Sequence(s) => {
-            for p in AsMut::<[PreTokenizerWrapper]>::as_mut(s) {
-                set_metaspace_never(p);
+fn set_metaspace_never(p: &mut PreTok) {
+    fn wrapped(p: &mut PreTokenizerWrapper) {
+        match p {
+            PreTokenizerWrapper::Metaspace(m) if m.get_prepend_scheme() == PrependScheme::First => {
+                m.set_prepend_scheme(PrependScheme::Never);
             }
+            PreTokenizerWrapper::Sequence(s) => {
+                for p in AsMut::<[PreTokenizerWrapper]>::as_mut(s) {
+                    wrapped(p);
+                }
+            }
+            _ => {}
         }
-        _ => {}
     }
+    match p {
+        PreTok::Wrapped(w) => wrapped(w),
+        PreTok::Sequence(items) => items.iter_mut().for_each(set_metaspace_never),
+        PreTok::Split(_) => {}
+    }
+}
+
+/// The JSON `type` of a component.
+fn component_type(v: &Value) -> &str {
+    v.get("type").and_then(Value::as_str).unwrap_or("(no type)")
+}
+
+/// Checks `tokenizer.json`'s `pre_tokenizer` against §2.3.2's list before `tokenizers` builds
+/// it: none, `Sequence`, `Split`, `ByteLevel` with `use_regex: false`, `Metaspace`. A `Split` with
+/// a `Regex` pattern must be `Isolated`, not inverted and in the language of §2.3.9; its splitter
+/// is compiled here, by pattern.
+fn check_pre_tokenizer(
+    v: &Value,
+    splitters: &mut HashMap<String, Arc<Splitter>>,
+) -> Result<(), TokenizerError> {
+    match component_type(v) {
+        "Sequence" => {
+            let items = v
+                .get("pretokenizers")
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    unsupported(
+                        "tokenizer.json: a `Sequence` pre-tokenizer without `pretokenizers`",
+                    )
+                })?;
+            for item in items {
+                check_pre_tokenizer(item, splitters)?;
+            }
+            Ok(())
+        }
+        "Split" => {
+            let Some(regex) = v
+                .get("pattern")
+                .and_then(|p| p.get("Regex"))
+                .and_then(Value::as_str)
+            else {
+                // A `String` pattern is a literal, matched by the `regex` crate's engine, which
+                // can't fail (§2.3.2): it stays with `tokenizers`.
+                return Ok(());
+            };
+            let behavior = v.get("behavior").and_then(Value::as_str);
+            let invert = v.get("invert").and_then(Value::as_bool);
+            if behavior != Some("Isolated") || invert != Some(false) {
+                return Err(unsupported(format!(
+                    "tokenizer.json: the `Split` pre-tokenizer with the pattern {regex:?} must have `behavior: \"Isolated\"` and `invert: false` (pipelines.md §2.3.2)"
+                )));
+            }
+            if !splitters.contains_key(regex) {
+                let origin = "tokenizer.json's `Split` pre-tokenizer".to_string();
+                let compiled = SplitPattern::compile(regex).map_err(|e| {
+                    unsupported(format!(
+                        "tokenizer.json: the `Split` pattern {regex:?} is not a split pattern (pipelines.md §2.3.9): {e}"
+                    ))
+                })?;
+                let splitter = Splitter::new(&compiled, origin).map_err(|e| {
+                    unsupported(format!(
+                        "tokenizer.json: the `Split` pattern {regex:?}: {e}"
+                    ))
+                })?;
+                splitters.insert(regex.to_string(), Arc::new(splitter));
+            }
+            Ok(())
+        }
+        // `use_regex` defaults to true in `tokenizers`.
+        "ByteLevel" if v.get("use_regex").and_then(Value::as_bool) == Some(false) => Ok(()),
+        "ByteLevel" => Err(unsupported(
+            "tokenizer.json: the `ByteLevel` pre-tokenizer with `use_regex: true` runs `tokenizers`' built-in regex, which can fail silently (pipelines.md §2.3.2, M3-9)",
+        )),
+        "Metaspace" => Ok(()),
+        other => Err(unsupported(format!(
+            "tokenizer.json: the pre-tokenizer `{other}` is not supported (none, Sequence, Split, ByteLevel with use_regex false, Metaspace; pipelines.md §2.3.2)"
+        ))),
+    }
+}
+
+/// Checks `tokenizer.json`'s `normalizer` (§2.3.2): no `Replace` with a `Regex` pattern, also
+/// inside a `Sequence`.
+fn check_normalizer(v: &Value) -> Result<(), TokenizerError> {
+    match component_type(v) {
+        "Sequence" => {
+            for item in v
+                .get("normalizers")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice)
+            {
+                check_normalizer(item)?;
+            }
+            Ok(())
+        }
+        "Replace" => match v
+            .get("pattern")
+            .and_then(|p| p.get("Regex"))
+            .and_then(Value::as_str)
+        {
+            Some(regex) => Err(unsupported(format!(
+                "tokenizer.json: the `Replace` normalizer with the regex pattern {regex:?} is not supported (only `String` patterns, pipelines.md §2.3.2)"
+            ))),
+            None => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
+/// `tokenizers`' pre-tokenizer with every regex `Split` on its splitter (checked and compiled by
+/// [`check_pre_tokenizer`]).
+fn convert_pre_tokenizer(
+    p: &PreTokenizerWrapper,
+    splitters: &HashMap<String, Arc<Splitter>>,
+) -> Result<PreTok, TokenizerError> {
+    match p {
+        PreTokenizerWrapper::Sequence(s) => Ok(PreTok::Sequence(
+            AsRef::<[PreTokenizerWrapper]>::as_ref(s)
+                .iter()
+                .map(|p| convert_pre_tokenizer(p, splitters))
+                .collect::<Result<_, _>>()?,
+        )),
+        PreTokenizerWrapper::Split(split) => match &split.pattern {
+            TkSplitPattern::Regex(r) => {
+                if split.behavior != SplitDelimiterBehavior::Isolated || split.invert {
+                    return Err(unsupported(format!(
+                        "tokenizer.json: the `Split` pattern {r:?} must be `Isolated` and not inverted"
+                    )));
+                }
+                splitters
+                    .get(r)
+                    .map(|s| PreTok::Split(Arc::clone(s)))
+                    .ok_or_else(|| {
+                        unsupported(format!(
+                            "tokenizer.json: the `Split` pattern {r:?} was not checked"
+                        ))
+                    })
+            }
+            TkSplitPattern::String(_) => Ok(PreTok::Wrapped(p.clone())),
+        },
+        PreTokenizerWrapper::ByteLevel(b) if b.use_regex => Err(unsupported(
+            "tokenizer.json: the `ByteLevel` pre-tokenizer with `use_regex: true` is not supported",
+        )),
+        PreTokenizerWrapper::ByteLevel(_) | PreTokenizerWrapper::Metaspace(_) => {
+            Ok(PreTok::Wrapped(p.clone()))
+        }
+        _ => Err(unsupported(
+            "tokenizer.json: a pre-tokenizer that pipelines.md §2.3.2 doesn't list",
+        )),
+    }
+}
+
+/// The tokenizer `tokenizers` loaded, rebuilt with [`PreTok`] as its pre-tokenizer.
+fn rebuild(
+    tok: &TkTokenizer,
+    splitters: &HashMap<String, Arc<Splitter>>,
+) -> Result<Tk, TokenizerError> {
+    let pre = tok
+        .get_pre_tokenizer()
+        .map(|p| convert_pre_tokenizer(p, splitters))
+        .transpose()?;
+    TokenizerBuilder::new()
+        .with_model(tok.get_model().clone())
+        .with_normalizer(tok.get_normalizer().cloned())
+        .with_pre_tokenizer(pre)
+        .with_post_processor(tok.get_post_processor().cloned())
+        .with_decoder(tok.get_decoder().cloned())
+        .with_added_vocabulary(tok.get_added_vocabulary().clone())
+        .with_truncation(None)
+        .with_padding(None)
+        .build()
+        .map_err(|e| unsupported(format!("tokenizer.json can't be rebuilt: {e}")))
 }
 
 pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
@@ -278,10 +465,19 @@ pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
         )));
     }
     let (decoding, strip) = decoding(scan.decoder.as_ref())?;
-    let mut tok = TkTokenizer::from_bytes(&bytes)
+    // §2.3.2: the accepted pre-tokenizers and normalizers, before `tokenizers` builds them; every
+    // regex `Split` compiled for the splitter.
+    let mut splitters = HashMap::new();
+    if let Some(p) = scan.pre_tokenizer.as_ref().filter(|p| !p.is_null()) {
+        check_pre_tokenizer(p, &mut splitters)?;
+    }
+    if let Some(n) = scan.normalizer.as_ref().filter(|n| !n.is_null()) {
+        check_normalizer(n)?;
+    }
+    let mut loaded = TkTokenizer::from_bytes(&bytes)
         .map_err(|e| unsupported(format!("tokenizer.json can't be loaded: {e}")))?;
     drop(bytes);
-    let ModelWrapper::BPE(bpe) = tok.get_model() else {
+    let ModelWrapper::BPE(bpe) = loaded.get_model() else {
         return Err(unsupported("the model of tokenizer.json is not BPE"));
     };
     // An unknown token that isn't in the vocabulary would only fail later, when encoding.
@@ -293,9 +489,12 @@ pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
         )));
     }
     // A prompt must never be cut or padded (decision of #148, see the PR).
-    tok.with_truncation(None)
+    loaded
+        .with_truncation(None)
         .map_err(|e| unsupported(format!("tokenizer.json: {e}")))?;
-    tok.with_padding(None);
+    loaded.with_padding(None);
+    let tok = rebuild(&loaded, &splitters)?;
+    drop(loaded);
 
     let added = tok.get_added_tokens_decoder();
     let vocab = tok.get_model().get_vocab();
@@ -344,7 +543,12 @@ pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
     // Whether encode adds them: the post-processor's work on an empty input.
     let added_ids = tok
         .encode_fast("", true)
-        .map_err(|e| unsupported(format!("tokenizer.json: encoding failed: {e}")))?
+        .map_err(|e| {
+            unsupported(format!(
+                "tokenizer.json: encoding failed: {}",
+                encode_error(&e)
+            ))
+        })?
         .get_ids()
         .to_vec();
     if let Some(&bad) = added_ids.iter().find(|&&id| id as usize >= n_vocab) {
@@ -444,8 +648,8 @@ pub(crate) fn build(dir: &Path) -> Result<Tokenizer, TokenizerError> {
     Ok(Tokenizer::new(common, Engine::Hf(Box::new(engine))))
 }
 
-fn internal(e: impl std::fmt::Display) -> TokenizerError {
-    TokenizerError::Internal(format!("tokenizing failed: {e}"))
+fn internal(e: tokenizers::Error) -> TokenizerError {
+    encode_error(&e)
 }
 
 impl HfTokenizer {
@@ -509,7 +713,7 @@ impl HfTokenizer {
 
     /// The tokenizer for a fragment: `never` the `Metaspace` scheme `never` instead of `first`,
     /// `plain` with `encode_special_tokens` (special added tokens not matched). Built on first use.
-    fn variant(&self, never: bool, plain: bool) -> &TkTokenizer {
+    fn variant(&self, never: bool, plain: bool) -> &Tk {
         let cell = match (never, plain) {
             (false, false) => return &self.tok,
             (false, true) => &self.variants.plain,

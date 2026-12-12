@@ -17,6 +17,7 @@ mod gguf;
 pub use gguf::{MAX_DERIVED_MERGE_BYTES, MAX_MERGE_DERIVATION_WORK};
 mod hf;
 pub(crate) mod json;
+pub(crate) mod split;
 
 use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -42,7 +43,8 @@ pub const MAX_ADDED_TOKENS: usize = 65_536;
 pub enum TokenizerError {
     /// The model's tokenizer can't be used (`unsupported_tokenizer`, `UnsupportedModel`): an
     /// unsupported kind, model or pre-tokenizer, malformed or out-of-limit metadata, a malformed
-    /// file, or a panic inside the `tokenizers` crate while building.
+    /// file, or a panic inside the `tokenizers` crate while building; while encoding, a split
+    /// pattern that exceeds its scan budget (§2.3.9, §2.8: the pattern is at fault).
     #[error("{0}")]
     Unsupported(String),
     /// A file of the model source can't be read (`Io`).
@@ -217,10 +219,11 @@ impl Tokenizer {
         Self::from_gguf_with_lists(file, &TokenLists::default())
     }
 
-    /// Builds a `gguf` tokenizer with the token lists of a definition's tokenizer component
-    /// (pipelines.md §2.3.6): the texts of end-of-generation and FIM tokens and the strip after
-    /// special tokens. [`from_gguf`](Self::from_gguf) is this with no lists: only the metadata's
-    /// EOG ids and token types.
+    /// Builds a `gguf` tokenizer with the data of a definition's tokenizer component
+    /// (pipelines.md §2.3.6–§2.3.8): the texts of end-of-generation and FIM tokens, the strip after
+    /// special tokens, the BOS/EOS defaults and the `gpt2` pre-tokenizer patterns.
+    /// [`from_gguf`](Self::from_gguf) is this with no data: only the metadata's EOG ids and token
+    /// types, so a `gpt2` file and a file without `add_bos_token`/`add_eos_token` fail.
     ///
     /// # Errors
     ///
@@ -341,16 +344,20 @@ impl Tokenizer {
     }
 
     /// Tokenizes `text` with special tokens parsed (§2.3). With `add_special`, the BOS and EOS
-    /// ids are added as the tokenizer adds them.
+    /// ids are added as the tokenizer adds them. The split patterns of the encode share one scan
+    /// budget (§2.3.9).
     ///
     /// # Errors
     ///
-    /// [`TokenizerError::Internal`] if the `tokenizers` crate fails or panics.
+    /// [`TokenizerError::Unsupported`] if a split pattern exceeds its scan budget (the pattern is
+    /// at fault, §2.8); [`TokenizerError::Internal`] if the `tokenizers` crate fails or panics.
     pub fn encode(&self, text: &str, add_special: bool) -> Result<Vec<u32>, TokenizerError> {
         guarded(
-            || match &self.inner.engine {
-                Engine::Gguf(g) => g.encode(&self.inner.common, text, add_special),
-                Engine::Hf(h) => h.encode(text, add_special),
+            || {
+                split::with_budget(text.len(), || match &self.inner.engine {
+                    Engine::Gguf(g) => g.encode(&self.inner.common, text, add_special),
+                    Engine::Hf(h) => h.encode(text, add_special),
+                })
             },
             TokenizerError::Internal,
         )
@@ -382,8 +389,9 @@ impl Tokenizer {
     ///
     /// # Errors
     ///
-    /// [`TokenizerError::Internal`] for an id ≥ `n_vocab`, or if the `tokenizers` crate fails or
-    /// panics.
+    /// [`TokenizerError::Unsupported`] if a split pattern exceeds the encode's scan budget (§2.3.9;
+    /// the text fragments' lengths count); [`TokenizerError::Internal`] for an id ≥ `n_vocab`, or
+    /// if the `tokenizers` crate fails or panics.
     pub fn encode_fragments(
         &self,
         fragments: &[Fragment<'_>],
@@ -399,10 +407,21 @@ impl Tokenizer {
                 )));
             }
         }
+        let len = fragments
+            .iter()
+            .map(|f| match f {
+                Fragment::Special(_) => 0,
+                Fragment::Text { text, .. } => text.len(),
+            })
+            .fold(0usize, usize::saturating_add);
         guarded(
-            || match &self.inner.engine {
-                Engine::Gguf(g) => g.encode_fragments(&self.inner.common, fragments, add_special),
-                Engine::Hf(h) => h.encode_fragments(fragments, add_special),
+            || {
+                split::with_budget(len, || match &self.inner.engine {
+                    Engine::Gguf(g) => {
+                        g.encode_fragments(&self.inner.common, fragments, add_special)
+                    }
+                    Engine::Hf(h) => h.encode_fragments(fragments, add_special),
+                })
             },
             TokenizerError::Internal,
         )

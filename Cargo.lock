@@ -4702,9 +4702,11 @@ dependencies = [
 name = "polypous-pipelines"
 version = "0.0.0"
 dependencies = [
+ "fancy-regex",
  "polypous-formats",
  "polypous-polyp",
  "polypous-runtime",
+ "regex-automata",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4718,6 +4720,8 @@ version = "0.0.0"
 dependencies = [
  "polypous-formats",
  "polypous-ir",
+ "regex-automata",
+ "regex-syntax",
  "schemars",
  "serde",
  "serde_json",

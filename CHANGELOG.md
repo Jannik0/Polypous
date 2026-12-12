@@ -7,6 +7,25 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- BOS/EOS defaults and pre-tokenizer patterns on the `.polyp` tokenizer component (ADR-0016,
+  pipelines.md §2.3.7, §2.3.8, polyp-format.md §3.3, §11.2): `add_bos` and `add_eos` (bool or
+  null) and `pre_tokenizers` (`tokenizer.ggml.pre` value → `{"pattern", "ignore_merges",
+  "add_bos"}`) on the kinds `auto` and `gguf`, checked when a definition is validated (at most 64
+  entries, keys 1–256 bytes, patterns 1–4,096 bytes, `invalid_component` on `hf_json`), and in the
+  JSON Schema. Every pattern is compiled at validation against the split-pattern language
+  (pipelines.md §2.3.9, `polypous_polyp::split_pattern`): the `regex` crate's syntax without
+  lookaround, backreferences, word boundaries and empty-matching alternatives, plus the
+  construct `\s+(?!\S)`, within its compile limits (NFAs ≤ 1 MiB, nesting ≤ 64); one that doesn't
+  fit is `invalid_component` naming the entry and the reason.
+- A bounded splitter for split patterns in `polypous-pipelines` (pipelines.md §2.3.9): the
+  `gpt2` pattern of a GGUF file and the `Regex` `Split` pre-tokenizers of `tokenizer.json` run on
+  `regex-automata`'s lazy DFAs (forward and reverse, 2 MiB caches that never give up) driven by
+  Polypous's own leftmost-first search, with a scan budget of `32 × the text's bytes + 1 MiB` per
+  encode. It never stops silently (register finding M3-9: `tokenizers`' engine gave one wrong
+  piece for about a million spaces); a pattern over its budget stops the encode with
+  `TokenizerError::Unsupported` (`UnsupportedModel`) naming the pattern and its source. Its pieces
+  equal fancy-regex's for the Llama 3, Qwen2.5 and GPT-2 patterns on the tokenizer corpus and on
+  20,000 random strings each.
 - Token lists on the `.polyp` tokenizer component (pipelines.md §2.3.6, polyp-format.md §11.2):
   `eog_tokens`, `fim_tokens` (`pre`, `suf`, `mid`, `pad`, `rep`, `sep`) and
   `strip_after_special` (`{"except": [...]}`) on the kinds `auto` and `gguf`, checked when a
@@ -17,7 +36,7 @@ All notable changes to Polypous are documented here. The format follows
   `polypous_polyp::polyp::parse_tokenizer_component` parses a single component.
 - The tokenizer component of text generation in `polypous-pipelines` (#148, pipelines.md §2.3):
   `Tokenizer` built from a GGUF file's `tokenizer.ggml.*` metadata (`gpt2` byte-level BPE with
-  the `llama-bpe`/`llama3`/`llama-v3` and `qwen2` pre-tokenizers; `llama` SentencePiece-style BPE
+  the definition's pre-tokenizer patterns, see below; `llama` SentencePiece-style BPE
   with byte fallback and merges derived from the scores; the Phi-3 rule and the `▁` prefix logic
   of llama.cpp) or from an HF directory's `tokenizer.json` with `tokenizer_config.json`,
   `generation_config.json` and `config.json` (`auto` picks by source). It gives `n_vocab`,
@@ -528,6 +547,23 @@ All notable changes to Polypous are documented here. The format follows
 - The `gguf` tokenizer no longer has built-in end-of-generation names, FIM name lists or a
   Phi-3 rule keyed on `general.name`: a definition gives them as data (pipelines.md §2.3.6).
   `Tokenizer::from_gguf` without lists uses only the file's EOG ids and token types.
+- The `gguf` tokenizer no longer has a built-in pre-tokenizer table or per-type BOS/EOS defaults
+  (ADR-0016): a `gpt2` file takes its split pattern, `ignore_merges` and BOS default from the
+  definition's `pre_tokenizers` entry for its `tokenizer.ggml.pre` (none: `unsupported_tokenizer`),
+  and whether BOS and EOS are added is the file's `add_bos_token`/`add_eos_token`, else the entry's
+  `add_bos` (BOS of `gpt2`), else the component's `add_bos`/`add_eos`, else
+  `unsupported_tokenizer`. `Tokenizer::from_gguf` without a definition therefore fails for `gpt2`
+  files and for files without those keys. `polyp validate --weights` reports the same.
+- `hf_json` accepts only the pre-tokenizers and normalizers of pipelines.md §2.3.2: a `Split` with
+  a `Regex` pattern must be `Isolated`, not inverted and in the split-pattern language;
+  `ByteLevel` with `use_regex: true`, other pre-tokenizer types and a `Replace` normalizer with a
+  `Regex` pattern are `unsupported_tokenizer`. `String` splits stay with `tokenizers`. M3's
+  `tokenizer.json` files all fit and keep their ids.
+- **Breaking (`.polyp`):** the chat template kind `builtin` and the built-in template names are
+  gone (pipelines.md §2.4, ADR-0016). A `from_model` chat template's `fallback` is now
+  `{"template": "<Jinja text>"}` (taken verbatim, at most 256 KiB) or null; a string such as the
+  earlier `"llama3"` is `invalid_component`, and `"kind": "builtin"` is `unknown_component`.
+  Compiling the fallback and `inline` templates is still to come (#149).
 - The quantized CPU kernels of `polypous-quant` are faster (#143, quantization.md §5.2):
   `dequantize`, `qmatvec`, `qmatmul` and `qget_rows` use AVX2 + FMA on x86-64 CPUs that have
   both (detected once per process; the scalar kernels everywhere else) and split their work over

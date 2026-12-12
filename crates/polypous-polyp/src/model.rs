@@ -8,6 +8,7 @@
 //! spec's and the checker's job. Field names follow serde's attributes, which `schemars` reads.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use polypous_ir::json::Value;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -555,7 +556,8 @@ pub enum TokenizerComponent {
 }
 
 impl TokenizerComponent {
-    /// The token lists (pipelines.md §2.3.6); empty for `hf_json`.
+    /// The definition's data for a `gguf` tokenizer (pipelines.md §2.3.6–§2.3.8); empty for
+    /// `hf_json`.
     pub fn token_lists(&self) -> &TokenLists {
         static NONE: TokenLists = TokenLists {
             eog_tokens: Vec::new(),
@@ -568,6 +570,9 @@ impl TokenizerComponent {
                 sep: Vec::new(),
             },
             strip_after_special: None,
+            add_bos: None,
+            add_eos: None,
+            pre_tokenizers: BTreeMap::new(),
         };
         match self {
             TokenizerComponent::Auto(l) | TokenizerComponent::Gguf(l) => l,
@@ -576,8 +581,9 @@ impl TokenizerComponent {
     }
 }
 
-/// The token lists of a `gguf` tokenizer (pipelines.md §2.3.6): token texts, taken verbatim (not
-/// template strings), each 1–4,096 bytes, at most 64 per list.
+/// The definition's data for a `gguf` tokenizer: the token lists (pipelines.md §2.3.6; token
+/// texts, taken verbatim, not template strings, each 1–4,096 bytes, at most 64 per list), the BOS
+/// and EOS defaults (§2.3.7) and the pre-tokenizer patterns (§2.3.8).
 #[derive(Debug, Clone, PartialEq, Default, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TokenLists {
@@ -592,6 +598,33 @@ pub struct TokenLists {
     /// The whitespace strip after special tokens (§2.3.1 step 1); absent or null: off.
     #[serde(default)]
     pub strip_after_special: Option<StripAfterSpecial>,
+    /// Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token` (and, for a
+    /// `gpt2` tokenizer, its `pre_tokenizers` entry sets no `add_bos`); null: not given.
+    #[serde(default)]
+    pub add_bos: Option<bool>,
+    /// Whether `encode` adds EOS when the file has no `tokenizer.ggml.add_eos_token`; null: not
+    /// given.
+    #[serde(default)]
+    pub add_eos: Option<bool>,
+    /// The pre-tokenizer of a `gpt2` tokenizer, by `tokenizer.ggml.pre` value (keys 1–256 bytes,
+    /// at most 64 entries).
+    #[serde(default)]
+    pub pre_tokenizers: BTreeMap<String, PreTokenizerEntry>,
+}
+
+/// A `pre_tokenizers` entry (pipelines.md §2.3.8).
+#[derive(Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PreTokenizerEntry {
+    /// The split pattern, in the language of pipelines.md §2.3.9, taken verbatim (1–4,096 bytes).
+    #[schemars(length(min = 1, max = 4096))]
+    pub pattern: String,
+    /// The BPE model's `ignore_merges`.
+    pub ignore_merges: bool,
+    /// Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token`; null: the
+    /// component's `add_bos`.
+    #[serde(default)]
+    pub add_bos: Option<bool>,
 }
 
 /// The FIM groups (pipelines.md §2.3.6), named after `tokenizer.ggml.fim_<group>_token_id`: the
@@ -656,14 +689,9 @@ pub struct StripAfterSpecial {
 pub enum ChatTemplateComponent {
     /// The model's own template, else the fallback.
     FromModel {
-        /// A built-in template name, or null.
+        /// The family's own template for a model without a usable one, or null.
         #[serde(default)]
-        fallback: Option<String>,
-    },
-    /// A built-in template.
-    Builtin {
-        /// `llama3`, `chatml`, `mistral`, `gemma` or `phi3`.
-        name: String,
+        fallback: Option<ChatTemplateFallback>,
     },
     /// Jinja text, taken verbatim (not a template string).
     Inline {
@@ -671,6 +699,15 @@ pub enum ChatTemplateComponent {
         #[schemars(length(max = 262144))]
         template: String,
     },
+}
+
+/// The fallback of a `from_model` chat template (pipelines.md §2.4): Jinja text, taken verbatim.
+#[derive(Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChatTemplateFallback {
+    /// The template, ≤ 256 KiB.
+    #[schemars(length(max = 262144))]
+    pub template: String,
 }
 
 /// Sampler kinds (pipelines.md §2.5).
@@ -761,6 +798,41 @@ pub fn schema_json() -> String {
                 ]
             });
         }
+        // `pre_tokenizers`: at most 64 entries, keys 1–256 bytes (pipelines.md §2.3.8).
+        let pointer =
+            format!("/$defs/TokenizerComponent/oneOf/{variant}/properties/pre_tokenizers");
+        if let Some(serde_json::Value::Object(f)) = schema.pointer_mut(&pointer) {
+            f.insert("maxProperties".into(), 64.into());
+            f.insert(
+                "propertyNames".into(),
+                serde_json::json!({ "minLength": 1, "maxLength": 256 }),
+            );
+        }
+        // `add_bos` and `add_eos` may be null too (not given, pipelines.md §2.3.7).
+        for field in ["add_bos", "add_eos"] {
+            let pointer = format!("/$defs/TokenizerComponent/oneOf/{variant}/properties/{field}");
+            if let Some(serde_json::Value::Object(f)) = schema.pointer_mut(&pointer) {
+                f.insert("type".into(), serde_json::json!(["boolean", "null"]));
+            }
+        }
+    }
+    // An entry's `add_bos` may be null (the component's applies, pipelines.md §2.3.8), and so may
+    // a chat template's `fallback` (none, §2.4).
+    if let Some(serde_json::Value::Object(f)) =
+        schema.pointer_mut("/$defs/PreTokenizerEntry/properties/add_bos")
+    {
+        f.insert("type".into(), serde_json::json!(["boolean", "null"]));
+    }
+    if let Some(field) =
+        schema.pointer_mut("/$defs/ChatTemplateComponent/oneOf/0/properties/fallback")
+    {
+        *field = serde_json::json!({
+            "description": "The family's own template for a model without a usable one, or null.",
+            "anyOf": [
+                { "$ref": "#/$defs/ChatTemplateFallback" },
+                { "type": "null" }
+            ]
+        });
     }
     if let Some(defs) = schema.get_mut("$defs").and_then(|d| d.as_object_mut()) {
         defs.remove("NullableInt");
