@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-12)
 - **Date:** 2026-12-12
+- **Updated:** 2026-12-12, the known gaps are closed (PR 206, PR 208, PR 209, PR 210). The decision is unchanged.
 - **Deciders:** project owner (+ authoring agent)
 - **Supersedes / Superseded by:** —
 
@@ -49,7 +50,7 @@ comes from the model files themselves or from the model's `.polyp`.**
 
 ## Known gaps at acceptance
 
-The audit of 2026-12-12 found three places that still hold model-specific data; they are being moved:
+The audit of 2026-12-12 found three places that held model-specific data. All three moved to the `.polyp` (specs PR 206 and PR 208, fixtures PR 209, code PR 210); compiling fallback templates comes with #149:
 
 - **The GGUF pre-tokenizer table** (pipelines.md §2.3.1): `tokenizer.ggml.pre` names (`llama-bpe`,
   `llama3`, `llama-v3`, `qwen2`) map to built-in split regexes, `ignore_merges` and BOS defaults in
@@ -60,5 +61,4 @@ The audit of 2026-12-12 found three places that still hold model-specific data; 
   `phi3`), selected by name from a `.polyp`. Only the names are in code so far; the rendering is
   #149's.
 
-status.md §4 lists them until they are fixed.
 
