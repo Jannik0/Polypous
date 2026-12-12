@@ -11,7 +11,7 @@ use crate::diag::{Code, Diagnostic, Diagnostics};
 use crate::expr::Val;
 use crate::hyper::{self, LoadValues};
 use crate::instantiate::{self, InstantiatedGraph};
-use crate::model::{Definition, Task};
+use crate::model::{Definition, Task, TokenizerComponent};
 use crate::parse;
 use crate::pipeline::{self, ComponentHook, PipelineValues};
 use crate::source::ModelSource;
@@ -123,6 +123,28 @@ fn header_of(root: &Value) -> Option<Header> {
             version: version.clone(),
         }),
         _ => None,
+    }
+}
+
+/// Parses one tokenizer component (`{"kind": …, …}`, polyp-format.md §11.2) as a definition's
+/// `components.tokenizer` is parsed, with the same limits and diagnostics (pointers from the
+/// component's root). For tests and tools that keep a component outside a `.polyp` file.
+///
+/// # Errors
+///
+/// The diagnostics, if the text isn't a valid tokenizer component.
+pub fn parse_tokenizer_component(bytes: &[u8]) -> Result<TokenizerComponent, Vec<Diagnostic>> {
+    let mut out = Diagnostics::default();
+    let value = match crate::json::parse(bytes, crate::json::POLYP_LIMITS) {
+        Ok(v) => v,
+        Err(e) => {
+            out.error(Code::InvalidJson, "", e.message().to_string());
+            return Err(out.items);
+        }
+    };
+    match parse::convert_tokenizer(&value, "", &mut out) {
+        Some(c) if !out.has_errors() => Ok(c),
+        _ => Err(out.items),
     }
 }
 

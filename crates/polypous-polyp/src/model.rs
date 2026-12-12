@@ -545,12 +545,109 @@ pub struct Components {
 #[derive(Debug, Clone, PartialEq, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TokenizerComponent {
-    /// `gguf` for a GGUF source, `hf_json` for an HF directory.
-    Auto {},
+    /// `gguf` for a GGUF source, `hf_json` for an HF directory. The token lists are used only for
+    /// a GGUF source.
+    Auto(TokenLists),
     /// The GGUF file's `tokenizer.ggml.*` metadata.
-    Gguf {},
+    Gguf(TokenLists),
     /// The HF directory's `tokenizer.json`.
     HfJson {},
+}
+
+impl TokenizerComponent {
+    /// The token lists (pipelines.md §2.3.6); empty for `hf_json`.
+    pub fn token_lists(&self) -> &TokenLists {
+        static NONE: TokenLists = TokenLists {
+            eog_tokens: Vec::new(),
+            fim_tokens: FimTokens {
+                pre: Vec::new(),
+                suf: Vec::new(),
+                mid: Vec::new(),
+                pad: Vec::new(),
+                rep: Vec::new(),
+                sep: Vec::new(),
+            },
+            strip_after_special: None,
+        };
+        match self {
+            TokenizerComponent::Auto(l) | TokenizerComponent::Gguf(l) => l,
+            TokenizerComponent::HfJson {} => &NONE,
+        }
+    }
+}
+
+/// The token lists of a `gguf` tokenizer (pipelines.md §2.3.6): token texts, taken verbatim (not
+/// template strings), each 1–4,096 bytes, at most 64 per list.
+#[derive(Debug, Clone, PartialEq, Default, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TokenLists {
+    /// Texts of end-of-generation tokens; each one that is a token joins the EOG set and becomes a
+    /// control token.
+    #[serde(default)]
+    #[schemars(length(max = 64), inner(length(min = 1, max = 4096)))]
+    pub eog_tokens: Vec<String>,
+    /// The FIM groups, each used only when its metadata key is absent or ignored.
+    #[serde(default)]
+    pub fim_tokens: FimTokens,
+    /// The whitespace strip after special tokens (§2.3.1 step 1); absent or null: off.
+    #[serde(default)]
+    pub strip_after_special: Option<StripAfterSpecial>,
+}
+
+/// The FIM groups (pipelines.md §2.3.6), named after `tokenizer.ggml.fim_<group>_token_id`: the
+/// token of a group's first text that is a token. `pre`, `suf`, `mid` become control tokens;
+/// `pad`, `rep`, `sep` control and end-of-generation tokens.
+#[derive(Debug, Clone, PartialEq, Default, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FimTokens {
+    /// Prefix.
+    #[serde(default)]
+    #[schemars(length(max = 64), inner(length(min = 1, max = 4096)))]
+    pub pre: Vec<String>,
+    /// Suffix.
+    #[serde(default)]
+    #[schemars(length(max = 64), inner(length(min = 1, max = 4096)))]
+    pub suf: Vec<String>,
+    /// Middle.
+    #[serde(default)]
+    #[schemars(length(max = 64), inner(length(min = 1, max = 4096)))]
+    pub mid: Vec<String>,
+    /// Pad (also end of generation).
+    #[serde(default)]
+    #[schemars(length(max = 64), inner(length(min = 1, max = 4096)))]
+    pub pad: Vec<String>,
+    /// Repository (also end of generation).
+    #[serde(default)]
+    #[schemars(length(max = 64), inner(length(min = 1, max = 4096)))]
+    pub rep: Vec<String>,
+    /// File separator (also end of generation).
+    #[serde(default)]
+    #[schemars(length(max = 64), inner(length(min = 1, max = 4096)))]
+    pub sep: Vec<String>,
+}
+
+impl FimTokens {
+    /// The groups with their names, in the order `pre`, `suf`, `mid`, `pad`, `rep`, `sep`.
+    pub fn groups(&self) -> [(&'static str, &[String]); 6] {
+        [
+            ("pre", &self.pre),
+            ("suf", &self.suf),
+            ("mid", &self.mid),
+            ("pad", &self.pad),
+            ("rep", &self.rep),
+            ("sep", &self.sep),
+        ]
+    }
+}
+
+/// `strip_after_special` (pipelines.md §2.3.6): every special token except these removes the
+/// whitespace at the start of the raw fragment after it.
+#[derive(Debug, Clone, PartialEq, Default, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StripAfterSpecial {
+    /// Texts of the special tokens that keep the whitespace after them (may be empty).
+    #[schemars(length(max = 64), inner(length(min = 1, max = 4096)))]
+    pub except: Vec<String>,
 }
 
 /// Chat template kinds (pipelines.md §2.4).
@@ -650,6 +747,20 @@ pub fn schema_json() -> String {
                 { "type": "null" }
             ]
         });
+    }
+    // `strip_after_special` may also be null (off, pipelines.md §2.3.6).
+    for variant in 0..2 {
+        let pointer =
+            format!("/$defs/TokenizerComponent/oneOf/{variant}/properties/strip_after_special");
+        if let Some(field) = schema.pointer_mut(&pointer) {
+            *field = serde_json::json!({
+                "description": "The whitespace strip after special tokens (pipelines.md §2.3.6); absent or null: off.",
+                "anyOf": [
+                    { "$ref": "#/$defs/StripAfterSpecial" },
+                    { "type": "null" }
+                ]
+            });
+        }
     }
     if let Some(defs) = schema.get_mut("$defs").and_then(|d| d.as_object_mut()) {
         defs.remove("NullableInt");

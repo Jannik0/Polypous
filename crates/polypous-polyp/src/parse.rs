@@ -1233,18 +1233,181 @@ fn convert_components(v: &Value, p: &str, out: &mut Diagnostics) -> Option<Compo
     })
 }
 
-fn convert_tokenizer(v: &Value, p: &str, out: &mut Diagnostics) -> Option<TokenizerComponent> {
-    let (obj, kind, kp) = component_kind(v, p, "tokenizer", out)?;
+pub(crate) fn convert_tokenizer(
+    v: &Value,
+    p: &str,
+    out: &mut Diagnostics,
+) -> Option<TokenizerComponent> {
+    let (mut obj, kind, kp) = component_kind(v, p, "tokenizer", out)?;
     let c = match kind.as_str() {
-        "auto" => TokenizerComponent::Auto {},
-        "gguf" => TokenizerComponent::Gguf {},
-        "hf_json" => TokenizerComponent::HfJson {},
+        "auto" => token_lists(&mut obj, out).map(TokenizerComponent::Auto),
+        "gguf" => token_lists(&mut obj, out).map(TokenizerComponent::Gguf),
+        "hf_json" => {
+            for field in ["eog_tokens", "fim_tokens", "strip_after_special"] {
+                if let Some((_, fp)) = obj.take(field) {
+                    out.error(
+                        Code::InvalidComponent,
+                        fp,
+                        format!(
+                            "`{field}` is for `gguf` tokenizers (pipelines.md §2.3.6); `hf_json` takes no token lists"
+                        ),
+                    );
+                    return None;
+                }
+            }
+            Some(TokenizerComponent::HfJson {})
+        }
         other => {
             unknown_kind(out, &kp, "tokenizer", other, "auto, gguf, hf_json");
             return None;
         }
     };
-    finish_component(obj, "tokenizer", &kind, out).then_some(c)
+    let finished = finish_component(obj, "tokenizer", &kind, out);
+    let c = c?;
+    finished.then_some(c)
+}
+
+/// The token lists of a `gguf`/`auto` tokenizer component (pipelines.md §2.3.6, §3.3).
+fn token_lists(obj: &mut Obj<'_>, out: &mut Diagnostics) -> Option<TokenLists> {
+    let mut lists = TokenLists::default();
+    let mut ok = true;
+    if let Some((v, fp)) = obj.take("eog_tokens") {
+        match token_texts(v, &fp, "eog_tokens", out) {
+            Some(t) => lists.eog_tokens = t,
+            None => ok = false,
+        }
+    }
+    if let Some((v, fp)) = obj.take("fim_tokens") {
+        match json::object(v, &fp, "`fim_tokens`", out) {
+            Some(members) => {
+                for (group, gv) in members {
+                    let gp = ptr(&fp, group);
+                    let slot = match group.as_str() {
+                        "pre" => &mut lists.fim_tokens.pre,
+                        "suf" => &mut lists.fim_tokens.suf,
+                        "mid" => &mut lists.fim_tokens.mid,
+                        "pad" => &mut lists.fim_tokens.pad,
+                        "rep" => &mut lists.fim_tokens.rep,
+                        "sep" => &mut lists.fim_tokens.sep,
+                        other => {
+                            out.error(
+                                Code::InvalidComponent,
+                                gp,
+                                format!(
+                                    "unknown FIM group `{other}` (pre, suf, mid, pad, rep, sep)"
+                                ),
+                            );
+                            ok = false;
+                            continue;
+                        }
+                    };
+                    match token_texts(gv, &gp, &format!("fim_tokens.{group}"), out) {
+                        Some(t) => *slot = t,
+                        None => ok = false,
+                    }
+                }
+            }
+            None => ok = false,
+        }
+    }
+    if let Some((v, fp)) = obj.take("strip_after_special") {
+        match v {
+            Value::Null => {}
+            Value::Object(_) => {
+                let mut so = Obj::new(v, &fp, "`strip_after_special`", out)?;
+                match so.require("except", out) {
+                    Some((ev, ep)) => match token_texts(ev, &ep, "except", out) {
+                        Some(except) => {
+                            lists.strip_after_special = Some(StripAfterSpecial { except });
+                        }
+                        None => ok = false,
+                    },
+                    None => ok = false,
+                }
+                let mut tmp = Diagnostics::default();
+                so.finish(&mut tmp);
+                for mut d in tmp.items {
+                    d.code = Code::InvalidComponent;
+                    d.class = Code::InvalidComponent.class();
+                    out.push(d);
+                    ok = false;
+                }
+            }
+            other => {
+                out.error(
+                    Code::InvalidComponent,
+                    fp,
+                    format!(
+                        "`strip_after_special` must be an object {{\"except\": [...]}} or null, not {}",
+                        other.type_name()
+                    ),
+                );
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(lists)
+}
+
+/// A list of token texts: at most 64, each 1–4,096 bytes, taken verbatim (§3.3, §11.1).
+fn token_texts(v: &Value, p: &str, what: &str, out: &mut Diagnostics) -> Option<Vec<String>> {
+    let Value::Array(items) = v else {
+        out.error(
+            Code::InvalidComponent,
+            p,
+            format!(
+                "`{what}` must be an array of token texts, not {}",
+                v.type_name()
+            ),
+        );
+        return None;
+    };
+    if items.len() > MAX_TOKEN_LIST_ITEMS {
+        too_many(
+            out,
+            p,
+            &format!("token texts in `{what}`"),
+            items.len(),
+            MAX_TOKEN_LIST_ITEMS,
+        );
+        return None;
+    }
+    let mut texts = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for (i, item) in items.iter().enumerate() {
+        let ip = ptr_i(p, i);
+        match item {
+            Value::String(s) if s.is_empty() => {
+                out.error(
+                    Code::InvalidComponent,
+                    ip,
+                    "an empty token text can never match a token",
+                );
+                ok = false;
+            }
+            Value::String(s) if s.len() > MAX_TOKEN_TEXT_BYTES => {
+                out.error(
+                    Code::StringTooLong,
+                    ip,
+                    format!(
+                        "the token text is {} bytes, longer than {MAX_TOKEN_TEXT_BYTES}",
+                        s.len()
+                    ),
+                );
+                ok = false;
+            }
+            Value::String(s) => texts.push(s.clone()),
+            other => {
+                out.error(
+                    Code::InvalidComponent,
+                    ip,
+                    format!("a token text must be a string, not {}", other.type_name()),
+                );
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(texts)
 }
 
 fn convert_sampler(v: &Value, p: &str, out: &mut Diagnostics) -> Option<SamplerComponent> {

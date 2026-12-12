@@ -62,6 +62,10 @@ pub const MAX_SPLIT_SIZES: usize = 64;
 pub const MAX_RESHAPE_RANK: usize = 6;
 /// Most pipeline components (§11).
 pub const MAX_COMPONENTS: usize = 16;
+/// Most token texts per list of the tokenizer component (§3.3, §11.2; pipelines.md §2.3.6).
+pub const MAX_TOKEN_LIST_ITEMS: usize = 64;
+/// Longest token text of the tokenizer component, in bytes (§3.3; pipelines.md §2.3.6).
+pub const MAX_TOKEN_TEXT_BYTES: usize = 4096;
 /// Longest `else` chain (§9.3).
 pub const MAX_ELSE_CHAIN: usize = 64;
 /// Longest `checks` message after interpolation (§8.5).

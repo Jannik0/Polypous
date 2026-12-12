@@ -7,6 +7,14 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Token lists on the `.polyp` tokenizer component (pipelines.md §2.3.6, polyp-format.md §11.2):
+  `eog_tokens`, `fim_tokens` (`pre`, `suf`, `mid`, `pad`, `rep`, `sep`) and
+  `strip_after_special` (`{"except": [...]}`) on the kinds `auto` and `gguf`, checked when a
+  definition is validated (at most 64 texts per list, each 1–4,096 bytes; `invalid_component` on
+  `hf_json`), and in the JSON Schema. A `gguf` tokenizer takes its end-of-generation and FIM texts
+  and the whitespace strip after special tokens from them (`Tokenizer::from_gguf_with_lists`,
+  and through the component in `polyp validate`).
+  `polypous_polyp::polyp::parse_tokenizer_component` parses a single component.
 - The tokenizer component of text generation in `polypous-pipelines` (#148, pipelines.md §2.3):
   `Tokenizer` built from a GGUF file's `tokenizer.ggml.*` metadata (`gpt2` byte-level BPE with
   the `llama-bpe`/`llama3`/`llama-v3` and `qwen2` pre-tokenizers; `llama` SentencePiece-style BPE
@@ -517,6 +525,9 @@ All notable changes to Polypous are documented here. The format follows
   budget and sidecars (`tools/ci/check_fixtures.py`) in the "Dependency boundary" job.
 
 ### Changed
+- The `gguf` tokenizer no longer has built-in end-of-generation names, FIM name lists or a
+  Phi-3 rule keyed on `general.name`: a definition gives them as data (pipelines.md §2.3.6).
+  `Tokenizer::from_gguf` without lists uses only the file's EOG ids and token types.
 - The quantized CPU kernels of `polypous-quant` are faster (#143, quantization.md §5.2):
   `dequantize`, `qmatvec`, `qmatmul` and `qget_rows` use AVX2 + FMA on x86-64 CPUs that have
   both (detected once per process; the scalar kernels everywhere else) and split their work over

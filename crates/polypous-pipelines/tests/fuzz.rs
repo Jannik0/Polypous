@@ -21,6 +21,7 @@ use std::path::Path;
 use common::{V, bpe, byte_char, hf_json, spm, temp_dir};
 use polypous_formats::gguf::GgufFile;
 use polypous_pipelines::tokenizer::{Fragment, Tokenizer, TokenizerError};
+use polypous_polyp::model::{FimTokens, StripAfterSpecial, TokenLists};
 use serde_json::{Value, json};
 
 /// SplitMix64.
@@ -225,6 +226,10 @@ impl Tally {
 // GGUF metadata
 
 const GGUF_KEYS: &[&str] = &[
+    "tokenizer.ggml.fim_pre_token_id",
+    "tokenizer.ggml.prefix_token_id",
+    "tokenizer.ggml.fim_pad_token_id",
+    "tokenizer.ggml.fim_sep_token_id",
     "tokenizer.ggml.model",
     "tokenizer.ggml.pre",
     "tokenizer.ggml.tokens",
@@ -325,6 +330,54 @@ fn mutate_meta(mut m: common::Meta, rng: &mut Rng) -> common::Meta {
     m
 }
 
+/// Token lists of a definition (pipelines.md §2.3.6): texts of the synthetic vocabularies'
+/// specials and normal tokens, texts that aren't tokens, duplicates, empty lists.
+fn random_lists(rng: &mut Rng) -> TokenLists {
+    const TEXTS: &[&str] = &[
+        "<s>",
+        "</s>",
+        "<unk>",
+        "<|user|>",
+        "<tag>",
+        "<|end|>",
+        "<|eot_id|>",
+        "<|end_of_text|>",
+        "<|begin_of_text|>",
+        "a",
+        "ab",
+        "▁ab",
+        "Ġa",
+        "<nope>",
+        "€",
+        "<0x0A>",
+        " ",
+    ];
+    let list = |rng: &mut Rng| -> Vec<String> {
+        (0..rng.below(5))
+            .map(|_| rng.pick(TEXTS).to_string())
+            .collect()
+    };
+    if rng.chance(25) {
+        return TokenLists::default();
+    }
+    TokenLists {
+        eog_tokens: list(rng),
+        fim_tokens: FimTokens {
+            pre: list(rng),
+            suf: list(rng),
+            mid: list(rng),
+            pad: list(rng),
+            rep: list(rng),
+            sep: list(rng),
+        },
+        strip_after_special: if rng.chance(40) {
+            Some(StripAfterSpecial { except: list(rng) })
+        } else {
+            None
+        },
+    }
+}
+
 fn fuzz_gguf(iterations: usize, seed: u64) {
     install_panic_hook();
     let mut rng = Rng(seed);
@@ -372,7 +425,12 @@ fn fuzz_gguf(iterations: usize, seed: u64) {
             tally.refused += 1;
             continue;
         };
-        tally.record(&what, Tokenizer::from_gguf(&file), &mut rng);
+        let lists = random_lists(&mut rng);
+        tally.record(
+            &what,
+            Tokenizer::from_gguf_with_lists(&file, &lists),
+            &mut rng,
+        );
     }
     tally.check("gguf metadata", iterations, seed);
 }

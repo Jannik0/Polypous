@@ -464,3 +464,43 @@ fn pipeline_components() {
     );
     assert_code(&parse(&v), "too_many_items", "/pipeline/components");
 }
+
+/// The token lists of the tokenizer component (§3.3, §11.2; pipelines.md §2.3.6): at most 64
+/// texts per list, each 1–4,096 bytes.
+#[test]
+fn tokenizer_token_lists() {
+    let tp = "/pipeline/components/tokenizer";
+    let texts = |n: usize| Value::Array((0..n).map(|i| json!(format!("<t{i}>"))).collect());
+    for (field, pointer) in [
+        ("/eog_tokens", "/eog_tokens".to_string()),
+        ("/fim_tokens", "/fim_tokens/sep".to_string()),
+        (
+            "/strip_after_special",
+            "/strip_after_special/except".to_string(),
+        ),
+    ] {
+        let wrap = |list: Value| match field {
+            "/fim_tokens" => json!({"sep": list}),
+            "/strip_after_special" => json!({"except": list}),
+            _ => list,
+        };
+        let mut v = text_def();
+        set(&mut v, &format!("{tp}{field}"), wrap(texts(64)));
+        assert_valid(&parse(&v));
+        set(&mut v, &format!("{tp}{field}"), wrap(texts(65)));
+        assert_code(&parse(&v), "too_many_items", &format!("{tp}{pointer}"));
+        // Text length: 4,096 bytes and one more (a multi-byte character included).
+        let at = format!("{}€", "a".repeat(4096 - 3));
+        set(&mut v, &format!("{tp}{field}"), wrap(json!([at])));
+        assert_valid(&parse(&v));
+        set(
+            &mut v,
+            &format!("{tp}{field}"),
+            wrap(json!([format!("{at}a")])),
+        );
+        assert_code(&parse(&v), "string_too_long", &format!("{tp}{pointer}/0"));
+        // An empty text can never match.
+        set(&mut v, &format!("{tp}{field}"), wrap(json!(["<x>", ""])));
+        assert_code(&parse(&v), "invalid_component", &format!("{tp}{pointer}/1"));
+    }
+}

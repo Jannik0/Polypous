@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use polypous_formats::gguf::GgufFile;
 use polypous_pipelines::tokenizer::{Fragment, Tokenizer};
+use polypous_polyp::model::TokenizerComponent;
+use polypous_polyp::polyp::{Polyp, parse_tokenizer_component};
 use serde_json::Value;
 
 fn repo() -> PathBuf {
@@ -49,6 +51,22 @@ fn fetch_hint(entries: &[String]) -> String {
     )
 }
 
+/// `tests/data/tokenizer_components.json`: each definition's tokenizer component and the
+/// definition of each fixture family (testing-strategy.md §3.14).
+fn components() -> Value {
+    read_json(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/tokenizer_components.json"))
+}
+
+/// The tokenizer component of the definition that loads `family`, parsed as a `.polyp`'s is.
+fn component_for(family: &str) -> TokenizerComponent {
+    let c = components();
+    let def = c["families"][family]
+        .as_str()
+        .unwrap_or_else(|| panic!("no definition for the family {family}"));
+    let json = serde_json::to_vec(&c["definitions"][def]).expect("JSON");
+    parse_tokenizer_component(&json).unwrap_or_else(|d| panic!("{def}: {d:?}"))
+}
+
 /// Builds the fixture's tokenizer, or `None` (after printing the fetch command) if a vocabulary
 /// file is missing.
 fn build(fixture: &Value) -> Option<Tokenizer> {
@@ -66,8 +84,11 @@ fn build(fixture: &Value) -> Option<Tokenizer> {
                 return None;
             }
             let file = GgufFile::open(&path).expect("GGUF opens");
+            let family = fixture["family"].as_str().expect("family");
+            let component = component_for(family);
             let start = std::time::Instant::now();
-            let t = Tokenizer::from_gguf(&file).expect("tokenizer builds");
+            let t = Tokenizer::from_gguf_with_lists(&file, component.token_lists())
+                .expect("tokenizer builds");
             eprintln!("built {} in {:?}", path.display(), start.elapsed());
             Some(t)
         }
@@ -282,4 +303,57 @@ fixture_tests! {
     llamacpp_qwen2_gguf: "llamacpp_qwen2", "gguf";
     llamacpp_llama_spm_gguf: "llamacpp_llama_spm", "gguf";
     llamacpp_phi_3_gguf: "llamacpp_phi_3", "gguf";
+}
+
+/// Every definition that exists (`polyps/*.polyp`, and `polypous-polyp`'s test copy of
+/// `llama.polyp`) has the tokenizer component the test data gives it, so the lists the fixtures
+/// test can't drift from the definitions (testing-strategy.md §3.14). Every fixture family has a
+/// definition in the test data.
+#[test]
+fn definitions_match_the_test_data() {
+    let c = components();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(repo().join("polyps"))
+        .expect("polyps/")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "polyp"))
+        .collect();
+    files.push(repo().join("crates/polypous-polyp/tests/data/llama.polyp"));
+    for path in &files {
+        let name = path.file_name().and_then(|n| n.to_str()).expect("name");
+        let bytes = std::fs::read(path).expect("read");
+        let outcome = Polyp::parse(&bytes);
+        let polyp = outcome
+            .polyp
+            .unwrap_or_else(|| panic!("{name}: {:?}", outcome.diagnostics.items));
+        let got = &polyp
+            .definition()
+            .pipeline
+            .components
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name} has no components"))
+            .tokenizer;
+        let entry = &c["definitions"][name];
+        assert!(
+            !entry.is_null(),
+            "{name} is not in tokenizer_components.json"
+        );
+        let want = parse_tokenizer_component(&serde_json::to_vec(entry).expect("JSON"))
+            .unwrap_or_else(|d| panic!("{name}: {d:?}"));
+        assert_eq!(
+            got, &want,
+            "{name}: its tokenizer component differs from the test data"
+        );
+        eprintln!(
+            "{}: tokenizer component equals the test data",
+            path.display()
+        );
+    }
+    let dir = repo().join("fixtures/small/tokenizer");
+    for e in std::fs::read_dir(&dir).expect("fixtures") {
+        let p = e.expect("entry").path();
+        if p.join("gguf.json").exists() {
+            let family = p.file_name().and_then(|n| n.to_str()).expect("family");
+            let _ = component_for(family);
+        }
+    }
 }

@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use polypous_formats::gguf::{GgufFile, MetadataArray, MetadataValue, ValueType};
+use polypous_polyp::model::TokenLists;
 use tokenizers::models::bpe::{BPE, Vocab};
 use tokenizers::pre_tokenizers::PreTokenizerWrapper;
 use tokenizers::pre_tokenizers::byte_level::ByteLevel;
@@ -34,98 +35,31 @@ pub const MAX_MERGE_DERIVATION_WORK: u64 = 1 << 28;
 /// the memory a hostile vocabulary can take.
 pub const MAX_DERIVED_MERGE_BYTES: u64 = 64 << 20;
 
-/// The token texts of the EOG set (§2.3.4).
-const EOG_NAMES: [&str; 9] = [
-    "<|eot_id|>",
-    "<|eom_id|>",
-    "<|im_end|>",
-    "<|end|>",
-    "<end_of_turn>",
-    "<|endoftext|>",
-    "<|end_of_text|>",
-    "</s>",
-    "<eos>",
-];
-
-/// llama.cpp's fill-in-the-middle pad, repository and file-separator tokens (owner decision on
-/// #148: they join the EOG set, as at the D4 commit, `llama_vocab::impl::load`): the metadata key,
-/// and when it is absent (or not a valid id), the texts that are looked up instead. llama.cpp takes
-/// the first text it meets while iterating an unordered map; Polypous takes the first text of the
-/// list that is a token (the same whenever a vocabulary has only one of them).
-const FIM_EOG: [(&str, &[&str]); 3] = [
+/// The FIM groups (pipelines.md §2.3.6): name, metadata key, older key (wins when both are valid,
+/// as llama.cpp reads it later), and whether the group's token ends generation.
+const FIM_GROUPS: [(&str, &str, Option<&str>, bool); 6] = [
     (
-        "tokenizer.ggml.fim_pad_token_id",
-        &["<|fim_pad|>", "<fim-pad>", "<fim_pad>", "<PAD>", "[PAD]"],
-    ),
-    (
-        "tokenizer.ggml.fim_rep_token_id",
-        &[
-            "<|fim_repo|>",
-            "<|repo_name|>",
-            "<fim-repo>",
-            "<REPO>",
-            "<reponame>",
-        ],
-    ),
-    (
-        "tokenizer.ggml.fim_sep_token_id",
-        &["<|file_sep|>", "<|plamo:file_separator|>"],
-    ),
-];
-
-/// llama.cpp's fill-in-the-middle prefix, suffix and middle tokens: forced to control type when
-/// detected by name, but not end-of-generation tokens (owner decision on #148). Each has its key,
-/// a deprecated key that wins when both are valid (llama.cpp reads it later), and its names.
-const FIM_CONTROL: [(&str, &str, &[&str]); 3] = [
-    (
+        "pre",
         "tokenizer.ggml.fim_pre_token_id",
-        "tokenizer.ggml.prefix_token_id",
-        &[
-            "<|fim_prefix|>",
-            "<fim-prefix>",
-            "<fim_prefix>",
-            "<｜fim▁begin｜>",
-            "<PRE>",
-            "▁<PRE>",
-            "<|code_prefix|>",
-            "<|prefix|>",
-            "<|plamo:fim_prefix|>",
-        ],
+        Some("tokenizer.ggml.prefix_token_id"),
+        false,
     ),
     (
+        "suf",
         "tokenizer.ggml.fim_suf_token_id",
-        "tokenizer.ggml.suffix_token_id",
-        &[
-            "<|fim_suffix|>",
-            "<fim-suffix>",
-            "<fim_suffix>",
-            "<｜fim▁hole｜>",
-            "<SUF>",
-            "▁<SUF>",
-            "<|code_suffix|>",
-            "<|suffix|>",
-            "<|plamo:fim_suffix|>",
-        ],
+        Some("tokenizer.ggml.suffix_token_id"),
+        false,
     ),
     (
+        "mid",
         "tokenizer.ggml.fim_mid_token_id",
-        "tokenizer.ggml.middle_token_id",
-        &[
-            "<|fim_middle|>",
-            "<fim-middle>",
-            "<fim_middle>",
-            "<｜fim▁end｜>",
-            "<MID>",
-            "▁<MID>",
-            "<|code_middle|>",
-            "<|middle|>",
-            "<|plamo:fim_middle|>",
-        ],
+        Some("tokenizer.ggml.middle_token_id"),
+        false,
     ),
+    ("pad", "tokenizer.ggml.fim_pad_token_id", None, true),
+    ("rep", "tokenizer.ggml.fim_rep_token_id", None, true),
+    ("sep", "tokenizer.ggml.fim_sep_token_id", None, true),
 ];
-
-/// Special tokens that keep the whitespace after them under the Phi-3 rule (§2.3.1 step 1).
-const PHI3_NO_STRIP: [&str; 3] = ["<unk>", "<s>", "<|endoftext|>"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TokenType {
@@ -165,7 +99,7 @@ struct SplitToken {
     text: String,
     /// Control-like: not matched with special parsing off.
     control: bool,
-    /// The Phi-3 rule: the ASCII whitespace after it is removed.
+    /// `strip_after_special` (pipelines.md §2.3.6): the ASCII whitespace after it is removed.
     rstrip: bool,
 }
 
@@ -277,7 +211,7 @@ fn get_id(
     }
 }
 
-pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
+pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, TokenizerError> {
     let mut warnings = Vec::new();
     let model = match get_str(file, "tokenizer.ggml.model")? {
         Some("gpt2") => Model::Gpt2,
@@ -432,10 +366,6 @@ pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
     } else {
         (false, false)
     };
-    let phi3 = get_str(file, "general.name")?.is_some_and(|n| {
-        let n = n.to_ascii_lowercase();
-        n.contains("phi-3") || n.contains("phi3")
-    });
 
     // EOG set (§2.3.4).
     // Tokens detected by name are forced to control type; ids given by a key keep the type the
@@ -446,30 +376,44 @@ pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
         .flatten()
         .map(i128::from)
         .collect();
-    for name in EOG_NAMES {
-        if let Some(&id) = lookup.get(name) {
+    // A listed text that isn't a token is the normal case (one definition serves many models):
+    // logged at debug only (pipelines.md §2.3.6).
+    let find = |text: &str, what: &str| {
+        let id = lookup.get(text).copied();
+        if id.is_none() {
+            tracing::debug!(
+                "tokenizer: the {what} text {text:?} is not a token of this vocabulary"
+            );
+        }
+        id
+    };
+    for text in &lists.eog_tokens {
+        if let Some(id) = find(text, "eog_tokens") {
             eog.push(i128::from(id));
             forced.push(id);
         }
     }
-    for (key, names) in FIM_EOG {
-        let id = match get_id(file, key, n_vocab, &mut warnings)? {
+    let groups = lists.fim_tokens.groups();
+    for ((group, key, older, ends), (_, texts)) in FIM_GROUPS.into_iter().zip(groups) {
+        let by_key = get_id(file, key, n_vocab, &mut warnings)?;
+        let by_older = match older {
+            Some(k) => get_id(file, k, n_vocab, &mut warnings)?,
+            None => None,
+        };
+        let id = match by_older.or(by_key) {
             Some(id) => Some(id),
             None => {
-                let id = names.iter().find_map(|n| lookup.get(n).copied());
+                let what = format!("fim_tokens.{group}");
+                let id = texts.iter().find_map(|t| lookup.get(t.as_str()).copied());
+                if id.is_none() && !texts.is_empty() {
+                    tracing::debug!("tokenizer: no {what} text is a token of this vocabulary");
+                }
                 forced.extend(id);
                 id
             }
         };
-        if let Some(id) = id {
+        if ends && let Some(id) = id {
             eog.push(i128::from(id));
-        }
-    }
-    for (key, deprecated, names) in FIM_CONTROL {
-        let by_key = get_id(file, key, n_vocab, &mut warnings)?;
-        let by_deprecated = get_id(file, deprecated, n_vocab, &mut warnings)?;
-        if by_deprecated.or(by_key).is_none() {
-            forced.extend(names.iter().find_map(|n| lookup.get(n).copied()));
         }
     }
     let eog = finish_eog(eog, n_vocab as u32, &mut warnings);
@@ -491,13 +435,22 @@ pub(crate) fn build(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
             _ => {}
         }
     }
+    // `strip_after_special`: the ids of its `except` texts that are tokens.
+    let strip_except: Option<Vec<u32>> = lists.strip_after_special.as_ref().map(|s| {
+        s.except
+            .iter()
+            .filter_map(|t| find(t, "strip_after_special.except"))
+            .collect()
+    });
     let mut specials: Vec<SplitToken> = (0..n_vocab)
         .filter(|&i| special[i])
         .map(|i| SplitToken {
             id: i as u32,
             text: texts[i].clone(),
             control: control[i],
-            rstrip: phi3 && !PHI3_NO_STRIP.contains(&texts[i].as_str()),
+            rstrip: strip_except
+                .as_ref()
+                .is_some_and(|except| !except.contains(&(i as u32))),
         })
         .collect();
     specials.sort_by(|a, b| b.text.len().cmp(&a.text.len()).then(a.id.cmp(&b.id)));
