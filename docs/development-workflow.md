@@ -409,3 +409,10 @@ out of it:
     "Owner decisions for M3") and named in each task's issue.
   - One worker per task; a worker is reused only for follow-ups and fixes of its own task, within
     the milestone (§8.1, "One worker per task").
+  - **Model files' sources (owner decision, 2026-12-12):** Hugging Face models (safetensors,
+    `config.json`, tokenizer files) come only from the publisher's official repository, never from a
+    copy in another repository, even a byte-identical one. When a task needs a gated repository
+    (Llama 3, Gemma 2), it runs locally on the owner's machine with the owner's token; cloud workers
+    list it under "Not verified". GGUF models may come from community conversions.
+  - **Inference stays model-agnostic** (ADR-0016): model-specific data only from the model files or
+    the model's `.polyp`.
