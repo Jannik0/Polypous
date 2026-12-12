@@ -66,6 +66,9 @@ Order matters. When these conflict, the higher one wins:
 - **Native quantized kernels** for the common GGUF formats ([Quantization spec](specs/quantization.md)),
   so quantized models stay small in memory and fast.
 - Architecture families defined in **data-only `.polyp` files** ([`.polyp` spec](specs/polyp-format.md)).
+- **Model-agnostic inference** ([ADR-0016](adr/0016-model-agnostic-inference.md)): Polypous stays generic;
+  all model-specific information comes from the model files or the model's `.polyp`, so a new family
+  needs a `.polyp`, not a code change.
 - Ready-to-use **pipelines** for text generation (chat), speech recognition and image generation
   ([Pipelines spec](specs/pipelines.md)).
 
