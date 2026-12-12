@@ -481,10 +481,10 @@ pub(crate) fn check_components(
 ) {
     let tp = "/pipeline/components/tokenizer";
     let kind = match (&components.tokenizer, source.kind()) {
-        (TokenizerComponent::Auto {}, k) => k,
-        (TokenizerComponent::Gguf {}, SourceKind::Gguf) => SourceKind::Gguf,
+        (TokenizerComponent::Auto(_), k) => k,
+        (TokenizerComponent::Gguf(_), SourceKind::Gguf) => SourceKind::Gguf,
         (TokenizerComponent::HfJson {}, SourceKind::Hf) => SourceKind::Hf,
-        (TokenizerComponent::Gguf {}, SourceKind::Hf)
+        (TokenizerComponent::Gguf(_), SourceKind::Hf)
         | (TokenizerComponent::HfJson {}, SourceKind::Gguf) => {
             out.error(
                 Code::UnsupportedTokenizer,

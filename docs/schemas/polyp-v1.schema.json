@@ -420,6 +420,80 @@
       },
       "additionalProperties": false
     },
+    "FimTokens": {
+      "description": "The FIM groups (pipelines.md §2.3.6), named after `tokenizer.ggml.fim_<group>_token_id`: the\ntoken of a group's first text that is a token. `pre`, `suf`, `mid` become control tokens;\n`pad`, `rep`, `sep` control and end-of-generation tokens.",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "mid": {
+          "description": "Middle.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "maxItems": 64
+        },
+        "pad": {
+          "description": "Pad (also end of generation).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "maxItems": 64
+        },
+        "pre": {
+          "description": "Prefix.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "maxItems": 64
+        },
+        "rep": {
+          "description": "Repository (also end of generation).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "maxItems": 64
+        },
+        "sep": {
+          "description": "File separator (also end of generation).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "maxItems": 64
+        },
+        "suf": {
+          "description": "Suffix.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "maxItems": 64
+        }
+      },
+      "additionalProperties": false
+    },
     "FormatTag": {
       "description": "`\"polypous.polyp\"`.",
       "type": "string",
@@ -780,6 +854,27 @@
         }
       ]
     },
+    "StripAfterSpecial": {
+      "description": "`strip_after_special` (pipelines.md §2.3.6): every special token except these removes the\nwhitespace at the start of the raw fragment after it.",
+      "type": "object",
+      "properties": {
+        "_comment": true,
+        "except": {
+          "description": "Texts of the special tokens that keep the whitespace after them (may be empty).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "maxItems": 64
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "except"
+      ]
+    },
     "Task": {
       "description": "The pipeline's task (§11.1).",
       "oneOf": [
@@ -799,13 +894,39 @@
       "description": "Tokenizer kinds (pipelines.md §2.3).",
       "oneOf": [
         {
-          "description": "`gguf` for a GGUF source, `hf_json` for an HF directory.",
+          "description": "`gguf` for a GGUF source, `hf_json` for an HF directory. The token lists are used only for\na GGUF source.",
           "type": "object",
           "properties": {
             "_comment": true,
+            "eog_tokens": {
+              "description": "Texts of end-of-generation tokens; each one that is a token joins the EOG set and becomes a\ncontrol token.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              "maxItems": 64
+            },
+            "fim_tokens": {
+              "description": "The FIM groups, each used only when its metadata key is absent or ignored.",
+              "$ref": "#/$defs/FimTokens"
+            },
             "kind": {
               "type": "string",
               "const": "auto"
+            },
+            "strip_after_special": {
+              "description": "The whitespace strip after special tokens (pipelines.md §2.3.6); absent or null: off.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StripAfterSpecial"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false,
@@ -818,9 +939,35 @@
           "type": "object",
           "properties": {
             "_comment": true,
+            "eog_tokens": {
+              "description": "Texts of end-of-generation tokens; each one that is a token joins the EOG set and becomes a\ncontrol token.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              "maxItems": 64
+            },
+            "fim_tokens": {
+              "description": "The FIM groups, each used only when its metadata key is absent or ignored.",
+              "$ref": "#/$defs/FimTokens"
+            },
             "kind": {
               "type": "string",
               "const": "gguf"
+            },
+            "strip_after_special": {
+              "description": "The whitespace strip after special tokens (pipelines.md §2.3.6); absent or null: off.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/StripAfterSpecial"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "additionalProperties": false,

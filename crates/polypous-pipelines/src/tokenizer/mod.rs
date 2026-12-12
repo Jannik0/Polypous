@@ -24,7 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use polypous_formats::gguf::GgufFile;
-use polypous_polyp::model::{SourceKind, TokenizerComponent};
+use polypous_polyp::model::{SourceKind, TokenLists, TokenizerComponent};
 use polypous_polyp::source::ModelSource;
 
 /// The most token ids a tokenizer may have (§2.3.1, §2.3.2).
@@ -214,7 +214,22 @@ impl Tokenizer {
     ///
     /// [`TokenizerError::Unsupported`] naming the reason.
     pub fn from_gguf(file: &GgufFile) -> Result<Tokenizer, TokenizerError> {
-        guarded(|| gguf::build(file), TokenizerError::Unsupported)
+        Self::from_gguf_with_lists(file, &TokenLists::default())
+    }
+
+    /// Builds a `gguf` tokenizer with the token lists of a definition's tokenizer component
+    /// (pipelines.md §2.3.6): the texts of end-of-generation and FIM tokens and the strip after
+    /// special tokens. [`from_gguf`](Self::from_gguf) is this with no lists: only the metadata's
+    /// EOG ids and token types.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenizerError::Unsupported`] naming the reason.
+    pub fn from_gguf_with_lists(
+        file: &GgufFile,
+        lists: &TokenLists,
+    ) -> Result<Tokenizer, TokenizerError> {
+        guarded(|| gguf::build(file, lists), TokenizerError::Unsupported)
     }
 
     /// Builds an `hf_json` tokenizer from an HF directory (§2.3.2): `tokenizer.json`, and when
@@ -240,15 +255,15 @@ impl Tokenizer {
         component: &TokenizerComponent,
     ) -> Result<Tokenizer, TokenizerError> {
         match (component, source.kind()) {
-            (TokenizerComponent::Auto {} | TokenizerComponent::Gguf {}, SourceKind::Gguf) => {
+            (TokenizerComponent::Auto(_) | TokenizerComponent::Gguf(_), SourceKind::Gguf) => {
                 match source.gguf() {
-                    Some(f) => Self::from_gguf(f),
+                    Some(f) => Self::from_gguf_with_lists(f, component.token_lists()),
                     None => Err(TokenizerError::Unsupported(
                         "the GGUF model source has no GGUF file".into(),
                     )),
                 }
             }
-            (TokenizerComponent::Auto {} | TokenizerComponent::HfJson {}, SourceKind::Hf) => {
+            (TokenizerComponent::Auto(_) | TokenizerComponent::HfJson {}, SourceKind::Hf) => {
                 Self::from_hf_dir(source.path())
             }
             (_, kind) => Err(TokenizerError::Unsupported(format!(

@@ -1066,3 +1066,80 @@ fn registry_codes() {
         other => panic!("{other:?}"),
     }
 }
+
+/// The token lists of the tokenizer component (§11.2; pipelines.md §2.3.6): accepted on `auto`
+/// and `gguf`, `invalid_component` on `hf_json`, for an unknown FIM group, a non-array list, a
+/// non-string text, or `strip_after_special` without `except`; null is off.
+#[test]
+fn tokenizer_token_list_codes() {
+    let tp = "/pipeline/components/tokenizer";
+    let lists = serde_json::json!({
+        "eog_tokens": ["<|eot_id|>", "$x", "${y}"],
+        "fim_tokens": {"pre": ["<|fim_prefix|>"], "pad": []},
+        "strip_after_special": {"except": []}
+    });
+    for kind in ["auto", "gguf"] {
+        let mut v = text_def();
+        let mut c = lists.clone();
+        c["kind"] = serde_json::json!(kind);
+        set(&mut v, tp, c);
+        assert_valid(&parse(&v));
+    }
+    let with = |field: &str, value: serde_json::Value| {
+        let mut v = text_def();
+        set(
+            &mut v,
+            tp,
+            serde_json::json!({"kind": "auto", field: value}),
+        );
+        parse(&v)
+    };
+    assert_valid(&with("strip_after_special", serde_json::Value::Null));
+    assert_code(
+        &with("fim_tokens", serde_json::json!({"start": ["x"]})),
+        "invalid_component",
+        &format!("{tp}/fim_tokens/start"),
+    );
+    assert_code(
+        &with("eog_tokens", serde_json::json!("<s>")),
+        "invalid_component",
+        &format!("{tp}/eog_tokens"),
+    );
+    assert_code(
+        &with("eog_tokens", serde_json::json!([1])),
+        "invalid_component",
+        &format!("{tp}/eog_tokens/0"),
+    );
+    assert_code(
+        &with("fim_tokens", serde_json::json!([])),
+        "invalid_json",
+        &format!("{tp}/fim_tokens"),
+    );
+    assert_code(
+        &with("strip_after_special", serde_json::json!({})),
+        "missing_field",
+        &format!("{tp}/strip_after_special"),
+    );
+    assert_code(
+        &with(
+            "strip_after_special",
+            serde_json::json!({"except": [], "x": 1}),
+        ),
+        "invalid_component",
+        &format!("{tp}/strip_after_special/x"),
+    );
+    assert_code(
+        &with("strip_after_special", serde_json::json!(true)),
+        "invalid_component",
+        &format!("{tp}/strip_after_special"),
+    );
+    for field in ["eog_tokens", "fim_tokens", "strip_after_special"] {
+        let mut v = text_def();
+        set(
+            &mut v,
+            tp,
+            serde_json::json!({"kind": "hf_json", field: lists[field].clone()}),
+        );
+        assert_code(&parse(&v), "invalid_component", &format!("{tp}/{field}"));
+    }
+}

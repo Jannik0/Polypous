@@ -7,6 +7,51 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use polypous_formats::gguf::GgufFile;
 use polypous_pipelines::tokenizer::{Tokenizer, TokenizerError};
+use polypous_polyp::model::{FimTokens, StripAfterSpecial, TokenLists};
+
+fn texts(t: &[&str]) -> Vec<String> {
+    t.iter().map(|s| s.to_string()).collect()
+}
+
+/// `llama.polyp`'s nine EOG texts (pipelines.md §2.3.6) and llama.cpp's FIM lists at the
+/// reference commit.
+pub fn llama_lists() -> TokenLists {
+    TokenLists {
+        eog_tokens: texts(&[
+            "<|eot_id|>",
+            "<|eom_id|>",
+            "<|im_end|>",
+            "<|end|>",
+            "<end_of_turn>",
+            "<|endoftext|>",
+            "<|end_of_text|>",
+            "</s>",
+            "<eos>",
+        ]),
+        fim_tokens: FimTokens {
+            pre: texts(&["<|fim_prefix|>", "<fim-prefix>", "<fim_prefix>", "<PRE>"]),
+            suf: texts(&["<|fim_suffix|>", "<fim-suffix>", "<fim_suffix>", "<SUF>"]),
+            mid: texts(&["<|fim_middle|>", "<fim-middle>", "<fim_middle>", "<MID>"]),
+            pad: texts(&["<|fim_pad|>", "<fim-pad>", "<fim_pad>", "<PAD>", "[PAD]"]),
+            rep: texts(&[
+                "<|fim_repo|>",
+                "<|repo_name|>",
+                "<fim-repo>",
+                "<REPO>",
+                "<reponame>",
+            ]),
+            sep: texts(&["<|file_sep|>", "<|plamo:file_separator|>"]),
+        },
+        strip_after_special: None,
+    }
+}
+
+/// `phi3.polyp`'s strip: every special token except `<unk>`, `<s>`, `<|endoftext|>`.
+pub fn phi3_strip() -> Option<StripAfterSpecial> {
+    Some(StripAfterSpecial {
+        except: texts(&["<unk>", "<s>", "<|endoftext|>"]),
+    })
+}
 
 /// A GGUF metadata value.
 #[derive(Debug, Clone)]
@@ -134,7 +179,18 @@ impl Meta {
         gguf_bytes(&self.0)
     }
 
+    /// Built with [`llama_lists`], the lists of `llama.polyp` plus llama.cpp's FIM lists.
     pub fn build(&self) -> Result<Tokenizer, TokenizerError> {
+        self.build_with(&llama_lists())
+    }
+
+    pub fn build_with(&self, lists: &TokenLists) -> Result<Tokenizer, TokenizerError> {
+        let file = GgufFile::from_bytes(self.bytes()).expect("a valid GGUF file");
+        Tokenizer::from_gguf_with_lists(&file, lists)
+    }
+
+    /// Built without lists: the metadata's EOG ids and token types only.
+    pub fn build_bare(&self) -> Result<Tokenizer, TokenizerError> {
         let file = GgufFile::from_bytes(self.bytes()).expect("a valid GGUF file");
         Tokenizer::from_gguf(&file)
     }

@@ -9,6 +9,7 @@ mod common;
 
 use common::{V, bpe, hf_default, hf_dir, hf_json, s, spm, spm_id, strs};
 use polypous_pipelines::tokenizer::{Fragment, Tokenizer, TokenizerError, TokenizerKind};
+use polypous_polyp::model::{FimTokens, StripAfterSpecial, TokenLists};
 
 fn unsupported(r: Result<Tokenizer, TokenizerError>) -> String {
     match r {
@@ -177,17 +178,17 @@ fn longest_special_first_and_ties_by_id() {
 }
 
 #[test]
-fn phi3_rule_strips_whitespace_after_special_tokens() {
+fn strip_after_special_with_except() {
     let user = spm_id("<|user|>");
-    let phi = spm()
-        .set("general.name", s("Phi-3-mini-4k-instruct"))
-        .build()
-        .unwrap();
+    let mut lists = common::llama_lists();
+    lists.strip_after_special = common::phi3_strip();
+    // `general.name` plays no part any more: the definition's list turns the strip on.
+    let phi = spm().build_with(&lists).unwrap();
     assert_eq!(
         phi.encode("<|user|> \t\n\r ab", false).unwrap(),
         [user, spm_id("▁ab")]
     );
-    // <s> is exempt.
+    // <s> is in `except`.
     assert_eq!(
         phi.encode("<s> ab", false).unwrap(),
         [1, spm_id("▁"), spm_id("▁ab")]
@@ -197,14 +198,22 @@ fn phi3_rule_strips_whitespace_after_special_tokens() {
         phi.encode("<|user|>\u{a0}", false).unwrap(),
         [user, spm_id("▁"), 0]
     );
-    let other = spm().set("general.name", s("PHI3")).build().unwrap();
+    // A user-defined token strips too; an empty `except` strips after every special token; a
+    // text in `except` that isn't a token is ignored.
+    let tag = spm_id("<tag>");
+    assert_eq!(phi.encode("<tag> ab", false).unwrap(), [tag, spm_id("▁ab")]);
+    lists.strip_after_special = Some(StripAfterSpecial {
+        except: vec!["<nope>".into()],
+    });
+    let all = spm().build_with(&lists).unwrap();
+    assert_eq!(all.encode("<s> ab", false).unwrap(), [1, spm_id("▁ab")]);
+    // Off without the field, whatever `general.name` says.
+    let named = spm()
+        .set("general.name", s("Phi-3-mini-4k-instruct"))
+        .build()
+        .unwrap();
     assert_eq!(
-        other.encode("<|user|> ab", false).unwrap(),
-        [user, spm_id("▁ab")]
-    );
-    let not_phi = spm().build().unwrap();
-    assert_eq!(
-        not_phi.encode("<|user|> ab", false).unwrap(),
+        named.encode("<|user|> ab", false).unwrap(),
         [user, spm_id("▁"), spm_id("▁ab")]
     );
 }
@@ -824,4 +833,56 @@ fn unused_and_undefined_type_tokens_have_empty_pieces() {
     assert_eq!(t.piece(spm_id("b")), Some(&b""[..]));
     assert!(!t.is_control(spm_id("a")) && !t.is_control(spm_id("b")));
     assert_eq!(t.piece(spm_id("c")), Some(&b"c"[..]));
+}
+
+#[test]
+fn token_lists_from_the_definition() {
+    // Without lists, only the metadata: eos (2) is EOG, `<|end|>` stays user-defined.
+    let bare = spm().build_bare().unwrap();
+    let end = spm_id("<|end|>");
+    assert_eq!(bare.eog(), [2]);
+    assert!(!bare.is_control(end));
+    assert_eq!(bare.piece(end), Some(&b"<|end|>"[..]));
+    // A listed text joins the EOG set and becomes control; a text that isn't a token is
+    // ignored without a warning; duplicates have no effect.
+    let lists = TokenLists {
+        eog_tokens: vec!["<|end|>".into(), "<nope>".into(), "<|end|>".into()],
+        ..TokenLists::default()
+    };
+    let t = spm().build_with(&lists).unwrap();
+    assert_eq!(t.eog(), [2, end]);
+    assert!(t.is_control(end) && t.piece(end) == Some(&b""[..]));
+    assert!(t.warnings().is_empty(), "{:?}", t.warnings());
+    // A text of a normal token: EOG and forced control, so it is split out of raw text.
+    let lists = TokenLists {
+        eog_tokens: vec!["ab".into()],
+        ..TokenLists::default()
+    };
+    let t = spm().build_with(&lists).unwrap();
+    let ab = spm_id("ab");
+    assert!(t.is_eog(ab) && t.is_control(ab));
+    assert_eq!(t.encode("xab", false).unwrap(), [spm_id("▁"), 0, ab]);
+    // FIM: the first listed text that is a token, in list order; only when the key is absent.
+    let lists = TokenLists {
+        fim_tokens: FimTokens {
+            pad: vec!["<nope>".into(), "<tag>".into(), "<|end|>".into()],
+            mid: vec!["bc".into()],
+            ..FimTokens::default()
+        },
+        ..TokenLists::default()
+    };
+    let t = spm().build_with(&lists).unwrap();
+    let (tag, bc) = (spm_id("<tag>"), spm_id("bc"));
+    assert_eq!(t.eog(), [2, tag]);
+    assert!(t.is_control(tag) && !t.is_control(end));
+    assert!(t.is_control(bc) && !t.is_eog(bc));
+    let t = spm()
+        .set("tokenizer.ggml.fim_pad_token_id", V::U32(end))
+        .set("tokenizer.ggml.fim_mid_token_id", V::U32(spm_id("c")))
+        .build_with(&lists)
+        .unwrap();
+    // The keys win and keep the file type: `<|end|>` stays user-defined, `<tag>` isn't touched.
+    assert_eq!(t.eog(), [2, end]);
+    assert!(!t.is_control(end) && !t.is_control(tag) && !t.is_control(bc));
+    assert!(!t.is_control(spm_id("c")));
 }

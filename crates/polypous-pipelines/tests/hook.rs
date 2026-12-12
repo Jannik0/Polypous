@@ -9,7 +9,7 @@ use common::{bpe, strs, temp_dir};
 use polypous_pipelines::TokenizerHook;
 use polypous_polyp::diag::{Code, Diagnostics};
 use polypous_polyp::model::{
-    ChatTemplateComponent, Components, SamplerComponent, TokenizerComponent,
+    ChatTemplateComponent, Components, SamplerComponent, TokenLists, TokenizerComponent,
 };
 use polypous_polyp::pipeline::ComponentHook;
 use polypous_polyp::source::{ModelSource, SourceFormat};
@@ -34,7 +34,10 @@ fn check(meta: &common::Meta, tokenizer: TokenizerComponent) -> Diagnostics {
 
 #[test]
 fn builds_the_tokenizer_of_a_gguf_source() {
-    for kind in [TokenizerComponent::Auto {}, TokenizerComponent::Gguf {}] {
+    for kind in [
+        TokenizerComponent::Auto(common::llama_lists()),
+        TokenizerComponent::Gguf(TokenLists::default()),
+    ] {
         let out = check(&bpe(), kind);
         assert!(out.items.is_empty(), "{:?}", out.items);
     }
@@ -44,7 +47,7 @@ fn builds_the_tokenizer_of_a_gguf_source() {
 fn reports_unsupported_tokenizer() {
     let out = check(
         &bpe().set("tokenizer.ggml.merges", strs(&["x y"])),
-        TokenizerComponent::Auto {},
+        TokenizerComponent::Auto(TokenLists::default()),
     );
     assert_eq!(out.items.len(), 1);
     let d = &out.items[0];

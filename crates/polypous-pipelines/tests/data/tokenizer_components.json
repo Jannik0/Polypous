@@ -1,0 +1,42 @@
+{
+  "_comment": "Test data, not a generated fixture (docs/testing-strategy.md 3.14): each definition's components.tokenizer, hand-written from pipelines.md 2.3.6's table, and the definition that loads each fixture family. A test checks every definition that exists (polyps/, or the test copy crates/polypous-polyp/tests/data/llama.polyp) against its entry here.",
+  "definitions": {
+    "llama.polyp": {
+      "kind": "auto",
+      "eog_tokens": ["<|eot_id|>", "<|eom_id|>", "<|im_end|>", "<|end|>", "<end_of_turn>", "<|endoftext|>", "<|end_of_text|>", "</s>", "<eos>"]
+    },
+    "qwen2.polyp": {
+      "kind": "auto",
+      "eog_tokens": ["<|im_end|>", "<|endoftext|>", "</s>"],
+      "fim_tokens": {
+        "pre": ["<|fim_prefix|>"],
+        "suf": ["<|fim_suffix|>"],
+        "mid": ["<|fim_middle|>"],
+        "pad": ["<|fim_pad|>"],
+        "rep": ["<|repo_name|>"],
+        "sep": ["<|file_sep|>"]
+      }
+    },
+    "gemma2.polyp": {
+      "kind": "auto",
+      "eog_tokens": ["<end_of_turn>", "<eos>", "</s>"]
+    },
+    "phi3.polyp": {
+      "kind": "auto",
+      "eog_tokens": ["<|end|>", "<|endoftext|>", "</s>"],
+      "strip_after_special": {"except": ["<unk>", "<s>", "<|endoftext|>"]}
+    }
+  },
+  "families": {
+    "llama3": "llama.polyp",
+    "mistral_v03": "llama.polyp",
+    "tiny": "llama.polyp",
+    "llamacpp_llama_bpe": "llama.polyp",
+    "llamacpp_llama_spm": "llama.polyp",
+    "qwen25": "qwen2.polyp",
+    "llamacpp_qwen2": "qwen2.polyp",
+    "gemma2": "gemma2.polyp",
+    "phi3": "phi3.polyp",
+    "llamacpp_phi_3": "phi3.polyp"
+  }
+}
