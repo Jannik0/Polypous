@@ -116,7 +116,7 @@ model source. Loading a model with a definition runs the steps of §12 in a fixe
     "components": {
       "tokenizer":     { "kind": "auto", "eog_tokens": ["<|eot_id|>", "<|eom_id|>", "<|im_end|>", "<|end|>",
                          "<end_of_turn>", "<|endoftext|>", "<|end_of_text|>", "</s>", "<eos>"] },
-      "chat_template": { "kind": "from_model", "fallback": "llama3" },
+      "chat_template": { "kind": "from_model", "fallback": { "template": "{{ bos_token }}{% for m in messages %}{{ '<|start_header_id|>' + m['role'] + '<|end_header_id|>\\n\\n' + m['content'] | trim + '<|eot_id|>' }}{% endfor %}{% if add_generation_prompt %}{{ '<|start_header_id|>assistant<|end_header_id|>\\n\\n' }}{% endif %}" } },
       "sampler":       { "kind": "standard" }
     },
     "defaults": { "temperature": 0.8, "top_p": 0.95 }
@@ -938,8 +938,9 @@ host values and the runtime calls.
 Values in `io`, `context`, `components` and `defaults` are JSON values of their field's type; the
 strings among them are template strings (§5.1), evaluated after the hyperparameters, so a number
 may also be written as a whole-string expression (`"${min(max_ctx, 4096)}"`). The exceptions are
-the `template` of an `inline` chat template (pipelines.md §2.4), which is Jinja text, and the token
-texts of the tokenizer component (pipelines.md §2.3.6); both are taken verbatim. The task `graph`
+the `template` of an `inline` chat template and of a `from_model` chat template's `fallback`
+(pipelines.md §2.4), which are Jinja text, and the token texts of the tokenizer component
+(pipelines.md §2.3.6); they are taken verbatim. The task `graph`
 has no other fields: the model is used through `Model::run` (public-api.md §1.3).
 
 A component is an object with `kind` (a component kind of the role, [pipelines.md §2](pipelines.md#2-task-text-generation);
@@ -978,11 +979,19 @@ so the load option always takes effect. A session binds `b` to `1` and `context.
 The **tokenizer component** of kind `auto` or `gguf` may carry the family's token lists
 ([pipelines.md §2.3.6](pipelines.md#236-token-lists-of-the-definition)): `eog_tokens` (texts of
 end-of-generation tokens), `fim_tokens` (the FIM groups `pre`, `suf`, `mid`, `pad`, `rep`, `sep`,
-each a list of texts) and `strip_after_special` (`{"except": [texts]}`). They hold the per-family
+each a list of texts), `strip_after_special` (`{"except": [texts]}`), and `add_bos` and `add_eos`
+(bools, [pipelines.md §2.3.7](pipelines.md#237-bos-and-eos-defaults-of-the-definition), used when
+the file lacks `tokenizer.ggml.add_bos_token` / `add_eos_token`). They hold the per-family
 knowledge that llama.cpp compiles in, as data, so a new family needs no Polypous change; the model
 file's metadata stays the primary source. Their limits (§3.3) are checked when the definition is
 validated, without a model; an empty text, a `fim_tokens` group other than those six, or a list on
 kind `hf_json` is `invalid_component`.
+
+The **chat template component** has no built-in templates: `from_model`'s `fallback` is the
+family's own Jinja text (`{"template": …}` or null) and `inline` is Jinja text
+([pipelines.md §2.4](pipelines.md#24-chat-template)). Both are compiled when the definition is
+validated, without a model; one that doesn't compile is `invalid_component`. This replaces the
+earlier check of built-in names.
 
 **`defaults`**: optional request defaults, each with the type and range of the request field of the
 same name ([pipelines.md §2.1](pipelines.md#21-requests)): `max_tokens`, `temperature`, `top_k`,

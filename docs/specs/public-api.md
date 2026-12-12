@@ -700,7 +700,7 @@ four bytes are `GGUF`; anything else is `UnsupportedModel` ("unknown model forma
   "eos": {"id": 128009, "text": "<|eot_id|>"},         // or null
   "add_bos": true, "add_eos": false,
   "eog": [128001, 128008, 128009],        // sorted
-  "chat_template": "model",               // "model", "builtin:<name>", "inline" or null (none)
+  "chat_template": "model",               // "model", "fallback" (the .polyp's fallback template), "inline" or null (none)
   "context": {"limit": 8192, "default": 4096},
   "defaults": {"max_tokens": null, "temperature": 0.8, "top_k": 40, "top_p": 0.95, "min_p": 0.05,
                "repeat_penalty": 1.0, "repeat_last_n": 64}   // after the .polyp defaults

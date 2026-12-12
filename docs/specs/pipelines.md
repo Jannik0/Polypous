@@ -132,8 +132,8 @@ do; there the field must be absent.
 
 | Kind | Source | Fields |
 |---|---|---|
-| `auto` | `gguf` for a GGUF source, `hf_json` for an HF directory | `eog_tokens`, `fim_tokens`, `strip_after_special` (§2.3.6), used when it resolves to `gguf` |
-| `gguf` | The GGUF file's `tokenizer.ggml.*` metadata | `eog_tokens`, `fim_tokens`, `strip_after_special` (§2.3.6) |
+| `auto` | `gguf` for a GGUF source, `hf_json` for an HF directory | `eog_tokens`, `fim_tokens`, `strip_after_special` (§2.3.6), `add_bos`, `add_eos` (§2.3.7), used when it resolves to `gguf` |
+| `gguf` | The GGUF file's `tokenizer.ggml.*` metadata | `eog_tokens`, `fim_tokens`, `strip_after_special` (§2.3.6), `add_bos`, `add_eos` (§2.3.7) |
 | `hf_json` | The HF directory's `tokenizer.json` (with `tokenizer_config.json`, `generation_config.json`) | — |
 
 A kind that doesn't fit the model's source, or a tokenizer this section doesn't support, fails the
@@ -167,7 +167,7 @@ Metadata read (types as GGUF; integer ids may have any integer type):
 | `tokenizer.ggml.scores` | `ARRAY[FLOAT32]` or `ARRAY[INT32]` (converted to `f32`) | `llama` | Per token, at least `n_vocab` entries |
 | `tokenizer.ggml.merges` | `ARRAY[STRING]` | `gpt2` | ≤ 4,194,304 merges, each `left right` (split at the first space at index ≥ 1) |
 | `tokenizer.ggml.bos_token_id`, `eos_token_id`, `eot_token_id`, `eom_token_id`, `unknown_token_id`, `fim_pre_token_id`, `fim_suf_token_id`, `fim_mid_token_id` (or the older `prefix_token_id`, `suffix_token_id`, `middle_token_id`), `fim_pad_token_id`, `fim_rep_token_id`, `fim_sep_token_id` | integer | no | Ids; one ≥ `n_vocab` is ignored with a warning. A value that isn't an integer is `unsupported_tokenizer` (also a non-`BOOL` `add_*` key) |
-| `tokenizer.ggml.add_bos_token`, `add_eos_token` | `BOOL` | no | Defaults below |
+| `tokenizer.ggml.add_bos_token`, `add_eos_token` | `BOOL` | no | Whether `encode` adds BOS / EOS; absent: the definition's `add_bos` / `add_eos` (§2.3.7) |
 | `tokenizer.ggml.add_space_prefix` | `BOOL` | no | `llama` only; default `true` |
 | `tokenizer.ggml.metaspace.prepend_scheme` | `STRING` | no | `llama` only: `first`, or anything else (`always`, `never`, absent) meaning "not `first`" |
 
@@ -208,10 +208,10 @@ found by text from the definition's `fim_tokens` (§2.3.6), or there is none.
      `ignore_merges` as below, no normalizer, and the pre-tokenizer `Sequence[Split(regex,
      Isolated), ByteLevel(add_prefix_space = false, use_regex = false)]`. Supported `pre` values:
 
-     | `pre` | Regex (as in the models' `tokenizer.json`) | `ignore_merges` | Adds BOS by default |
-     |---|---|---|---|
-     | `llama-bpe`, `llama3`, `llama-v3` | `(?i:'s\|'t\|'re\|'ve\|'m\|'ll\|'d)\|[^\r\n\p{L}\p{N}]?\p{L}+\|\p{N}{1,3}\| ?[^\s\p{L}\p{N}]+[\r\n]*\|\s*[\r\n]+\|\s+(?!\S)\|\s+` | yes | yes |
-     | `qwen2` | the same with `\p{N}` instead of `\p{N}{1,3}` | no | no |
+     | `pre` | Regex (as in the models' `tokenizer.json`) | `ignore_merges` |
+     |---|---|---|
+     | `llama-bpe`, `llama3`, `llama-v3` | `(?i:'s\|'t\|'re\|'ve\|'m\|'ll\|'d)\|[^\r\n\p{L}\p{N}]?\p{L}+\|\p{N}{1,3}\| ?[^\s\p{L}\p{N}]+[\r\n]*\|\s*[\r\n]+\|\s+(?!\S)\|\s+` | yes |
+     | `qwen2` | the same with `\p{N}` instead of `\p{N}{1,3}` | no |
 
      Any other value, or no `pre` key, is `unsupported_tokenizer` naming it: llama.cpp guesses a
      default for a missing key and warns that quality degrades; Polypous doesn't guess. llama.cpp
@@ -231,8 +231,8 @@ found by text from the definition's `fim_tokens` (§2.3.6), or there is none.
      `add_space_prefix` and the scheme is not `first`.
 4. **EOS:** if `add_special` and the tokenizer adds EOS, the EOS id comes last.
 
-**Adds BOS / EOS:** `add_bos_token` / `add_eos_token` if present; otherwise `llama`: BOS yes, EOS
-no; `gpt2`: as in the table, EOS no. A tokenizer that adds BOS or EOS without the id is
+**Adds BOS / EOS:** `add_bos_token` / `add_eos_token` if present; otherwise the definition's
+`add_bos` / `add_eos` (§2.3.7). A tokenizer that adds BOS or EOS without the id is
 `unsupported_tokenizer`.
 
 Checked for this spec (informative): this construction gives llama.cpp's expected ids
@@ -430,12 +430,44 @@ families Polypous doesn't support; one that needs them needs a spec change first
 pre-tokenizer table of §2.3.1 stays in Polypous: a regex from a definition would need its own
 review against catastrophic backtracking.
 
+#### 2.3.7 BOS and EOS defaults of the definition
+
+Whether `encode` adds BOS and EOS is the file's `tokenizer.ggml.add_bos_token` /
+`add_eos_token` (§2.3.1). Many GGUF files lack one or both keys; llama.cpp then uses defaults
+compiled into it per tokenizer type and pre-tokenizer. Polypous has no such defaults (ADR-0016): the
+family's `.polyp` gives them. Two optional fields on the tokenizer components `auto` and `gguf`,
+next to those of §2.3.6:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `add_bos` | bool or null | null | Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token` |
+| `add_eos` | bool or null | null | Whether `encode` adds EOS when the file has no `tokenizer.ggml.add_eos_token` |
+
+- The metadata key always comes first; the field is used only when the key is absent. A key that
+  isn't a `BOOL` stays `unsupported_tokenizer` (§2.3.1) and doesn't fall back to the field.
+- **Neither the key nor the field:** `unsupported_tokenizer`, naming the missing key and the field
+  (`the file has no tokenizer.ggml.add_bos_token and the definition no add_bos`). Polypous doesn't
+  guess, as for a missing `tokenizer.ggml.pre`: a wrong guess changes every prompt silently.
+- As in §2.3.6, the fields are used only by `gguf`; `auto` on an HF source ignores them (`hf_json`
+  reads BOS and EOS adding from the post-processor, §2.3.2), and on `hf_json` they are
+  `invalid_component`. A wrong JSON type (not a bool or null) is `invalid_component` too.
+
+**Values for M3's families** (informative): they are llama.cpp's defaults at the D4 commit for the
+vocabularies each definition loads (for `llama`: BOS yes, EOS no; for `gpt2` with `pre` `llama-bpe`:
+BOS yes, `qwen2`: BOS no; EOS no), so files without the keys behave as in llama.cpp.
+
+| Definition | Files without a key (fixture families) | Values |
+|---|---|---|
+| `llama.polyp` | Llama 3's GGUF (neither key), llama.cpp's `llama-bpe` vocabulary (neither); Mistral v0.3, the tiny models and `llama-spm` have both | `"add_bos": true, "add_eos": false` |
+| `qwen2.polyp` | Qwen2.5 (no `add_eos_token`), llama.cpp's `qwen2` vocabulary (neither) | `"add_bos": false, "add_eos": false` |
+| `gemma2.polyp` | none (Gemma 2 has both); the values are the `llama` defaults | `"add_bos": true, "add_eos": false` |
+| `phi3.polyp` | none (Phi-3 and llama.cpp's `phi-3` vocabulary have both); the `llama` defaults | `"add_bos": true, "add_eos": false` |
+
 ### 2.4 Chat template
 
 | Kind | Fields | Template |
 |---|---|---|
-| `from_model` | `fallback`: built-in name or null (default null) | The model's own template; if it has none, or it doesn't compile, the fallback (with a warning) |
-| `builtin` | `name` | A built-in, below |
+| `from_model` | `fallback`: `{"template": string ≤ 256 KiB}` or null (default null) | The model's own template; if it has none, or it doesn't compile, the fallback's Jinja text (with a warning) |
 | `inline` | `template`: string ≤ 256 KiB | This Jinja text |
 
 **The model's template:** GGUF: `tokenizer.chat_template` (`STRING`). HF: the file
@@ -446,20 +478,58 @@ loaded. A model without a usable template and without a fallback still loads (wi
 request with `messages` then fails with `UnsupportedOperation` ("this model has no chat template;
 use `prompt`"), and `prompt` requests work.
 
-**Built-in templates** (for models without one; each is Polypous's own Jinja text, and a test
-checks that it renders exactly like the model template it is named after, for conversations of
-`system`/`user`/`assistant` messages):
+**Fallback templates.** Polypous has no chat templates of its own (ADR-0016): a model without a
+usable template gets the fallback that its family's `.polyp` writes, as Jinja text. The fallback is
+an object (`{"template": "…"}`), not a bare string, so a definition written for the earlier
+built-in names (`"fallback": "llama3"`) is `invalid_component` instead of rendering the text
+`llama3`. Like an `inline` template, the fallback's text is taken verbatim (not a template string,
+polyp-format.md §11.1), is at most 256 KiB, and is compiled when the definition is validated.
 
-| Name | Output | Model template it equals |
+**Values for M3's families** (informative): templates written for Polypous (not copies of the model
+templates) that render exactly like the model template named, on every conversation of its chat
+fixtures (testing-strategy.md §3.14) with that family's `bos_token` and `eos_token`, errors
+included; ChatML equals Qwen2.5's template only on conversations with a system message (Qwen2.5
+adds a default one). In the `.polyp` the text is a JSON string, so the `\n` inside its Jinja string
+literals is written `\\n`. The Mistral text is for a later definition that loads Mistral files
+without a template; `llama.polyp`, which loads Mistral v0.3 too, has Llama 3's.
+
+| Definition | Fallback | Renders like |
 |---|---|---|
-| `llama3` | `bos_token`, then per message `<\|start_header_id\|>` role `<\|end_header_id\|>\n\n` content-trimmed `<\|eot_id\|>`; with `add_generation_prompt`, `<\|start_header_id\|>assistant<\|end_header_id\|>\n\n` | Meta-Llama-3-8B-Instruct |
-| `chatml` | Per message `<\|im_start\|>` role `\n` content `<\|im_end\|>\n`; with `add_generation_prompt`, `<\|im_start\|>assistant\n` | Plain ChatML (Qwen2.5's template without tools and without its default system message) |
-| `mistral` | `bos_token`, then `[INST] ` content ` [/INST]` per user message and content `eos_token` per assistant message; roles must alternate starting with `user`, other roles are errors | Mistral-7B-Instruct-v0.3 (its GGUF template) |
-| `gemma` | `bos_token`, then `<start_of_turn>` role (`model` for `assistant`) `\n` content-trimmed `<end_of_turn>\n`; with `add_generation_prompt`, `<start_of_turn>model\n`; a `system` message or non-alternating roles are errors | gemma-2-2b-it |
-| `phi3` | `bos_token`, then `<\|user\|>\n` content `<\|end\|>\n<\|assistant\|>\n` per user message and content `<\|end\|>\n` per assistant message; other roles produce nothing | Phi-3-mini-4k-instruct (its GGUF template) |
+| `llama.polyp` | Llama 3 | Meta-Llama-3-8B-Instruct (HF and GGUF template) |
+| `qwen2.polyp` | ChatML | Qwen2.5-0.5B-Instruct's HF template, with a system message |
+| `gemma2.polyp` | Gemma | gemma-2-2b-it (HF and GGUF template) |
+| `phi3.polyp` | Phi-3 | Phi-3-mini-4k-instruct's GGUF template |
+| (none in M3) | Mistral | Mistral-7B-Instruct-v0.3's GGUF template |
 
-"Content-trimmed" is Jinja's `trim` (whitespace removed at both ends); "errors" are
-`raise_exception` with the reference's message.
+Llama 3:
+
+```jinja
+{{ bos_token }}{% for m in messages %}{{ '<|start_header_id|>' + m['role'] + '<|end_header_id|>\n\n' + m['content'] | trim + '<|eot_id|>' }}{% endfor %}{% if add_generation_prompt %}{{ '<|start_header_id|>assistant<|end_header_id|>\n\n' }}{% endif %}
+```
+
+ChatML:
+
+```jinja
+{% for m in messages %}{{ '<|im_start|>' + m['role'] + '\n' + m['content'] + '<|im_end|>\n' }}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{% endif %}
+```
+
+Gemma:
+
+```jinja
+{{ bos_token }}{% if messages[0]['role'] == 'system' %}{{ raise_exception('System role not supported') }}{% endif %}{% for m in messages %}{% if (m['role'] == 'user') != (loop.index0 % 2 == 0) %}{{ raise_exception('Conversation roles must alternate user/assistant/user/assistant/...') }}{% endif %}{{ '<start_of_turn>' + ('model' if m['role'] == 'assistant' else m['role']) + '\n' + m['content'] | trim + '<end_of_turn>\n' }}{% endfor %}{% if add_generation_prompt %}{{ '<start_of_turn>model\n' }}{% endif %}
+```
+
+Phi-3:
+
+```jinja
+{{ bos_token }}{% for m in messages %}{% if m['role'] == 'user' %}{{ '<|user|>\n' + m['content'] + '<|end|>\n<|assistant|>\n' }}{% elif m['role'] == 'assistant' %}{{ m['content'] + '<|end|>\n' }}{% endif %}{% endfor %}
+```
+
+Mistral:
+
+```jinja
+{{ bos_token }}{% for m in messages %}{% if (m['role'] == 'user') != (loop.index0 % 2 == 0) %}{{ raise_exception('Conversation roles must alternate user/assistant/user/assistant/...') }}{% endif %}{% if m['role'] == 'user' %}{{ '[INST] ' + m['content'] + ' [/INST]' }}{% elif m['role'] == 'assistant' %}{{ m['content'] + eos_token }}{% else %}{{ raise_exception('Only user and assistant roles are supported!') }}{% endif %}{% endfor %}
+```
 
 **Rendering** uses the `minijinja` crate (D10) with default features off (only the features that
 the following needs: built-in filters and tests, macros, loop controls, fuel), configured as
@@ -480,9 +550,9 @@ false`, lenient undefined values):
 - `tools`, `documents` and other variables are undefined in M3.
 
 Errors: a model's template that doesn't compile is `chat_template_error` at load (then the
-fallback rule above); an `inline` template is compiled when the definition is validated, and one
-that doesn't compile is `invalid_component` there; an unknown built-in `name` (also as
-`fallback`) is `invalid_component`; `raise_exception` while rendering is `InvalidInput` with the template's message (the request
+fallback rule above); an `inline` or `fallback` template is compiled when the definition is
+validated, and one that doesn't compile is `invalid_component` there; `raise_exception` while
+rendering is `InvalidInput` with the template's message (the request
 doesn't suit the model, for example a `system` message for Gemma 2); any other rendering error
 (unknown method or filter, fuel, recursion, output size) is `UnsupportedModel`
 (`chat_template_error`) with minijinja's message.
@@ -687,7 +757,7 @@ versions pinned in `tools/reference`:
 - **Chat templates:** rendered text identical to transformers' `apply_chat_template(tokenize=False)`
   for each M3 family's template (from GGUF and from `tokenizer_config.json`) on single-user,
   system-and-user and multi-turn conversations, with and without the generation prompt, and the
-  same errors; built-ins identical to the template they are named after; prompt tokens (§2.2, with
+  same errors; each family definition's `fallback` identical to the model template it stands in for (§2.4); prompt tokens (§2.2, with
   `parse_special_in_content: true`) identical to llama.cpp's for GGUF and, for HF, to Python
   `tokenizers`' `encode(add_special_tokens=False)` on `tokenizer.json` of the text rendered by
   `apply_chat_template(tokenize=False)`.
