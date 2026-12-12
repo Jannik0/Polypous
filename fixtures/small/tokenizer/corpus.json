@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "description": "The tokenizer corpus (docs/testing-strategy.md 3.14): Polypous's cases and llama.cpp's tokenizer test inputs",
-  "notes": "Texts are exact JSON strings (Rust: serde_json into a String). Cases llamacpp_*: llama.cpp's models/ggml-vocab-llama-bpe.gguf.inp at commit 75bfc7d, split at its separator; llama.cpp, Copyright (c) 2023-2026 The ggml authors, MIT License. The replacement_* cases hold the already-replaced text (a Rust str can't hold lone surrogates or invalid UTF-8).",
+  "notes": "Texts are exact JSON strings (Rust: serde_json into a String). Cases llamacpp_*: llama.cpp's models/ggml-vocab-llama-bpe.gguf.inp at commit 75bfc7d, split at its separator; llama.cpp, Copyright (c) 2023-2026 The ggml authors, MIT License. The replacement_* cases hold the already-replaced text (a Rust str can't hold lone surrogates or invalid UTF-8). long_cases: texts too long for a line, given as a construction: repeat, count times, then suffix; the tokenizer files hold their ids run-length encoded ([[id, count], ...]) and their decoded text as its length in Unicode scalar values and its last 16 of them.",
   "cases": [
     {"name":"empty","purpose":"The empty string: no ids without add_special, only BOS/EOS with it","text":""},
     {"name":"ascii_sentence","purpose":"Plain ASCII words","text":"Hello world"},
@@ -108,6 +108,9 @@
     {"name":"llamacpp_43","purpose":"llama.cpp's tokenizer test input 43 (models/ggml-vocab-llama-bpe.gguf.inp)","text":"C\u1eeda Vi\u1ec7t"},
     {"name":"llamacpp_44","purpose":"llama.cpp's tokenizer test input 44 (models/ggml-vocab-llama-bpe.gguf.inp)","text":" discards"},
     {"name":"llamacpp_45","purpose":"llama.cpp's tokenizer test input 45 (models/ggml-vocab-llama-bpe.gguf.inp)","text":"\n \n\n \n\n\n \t \t\t \t\n  \n   \n    \n     \n\ud83d\ude80 (normal) \ud83d\ude36\u200d\ud83c\udf2b\ufe0f (multiple emojis concatenated) \u2705 \ud83e\udd99\ud83e\udd99 3 33 333 3333 33333 333333 3333333 33333333 3.3 3..3 3...3 \u1780\u17b6\u1793\u17cb\u178f\u17c2\u1796\u17b7\u179f\u17c1\u179f\u17a2\u17b6\u1785\ud83d\ude01 ?\u6211\u60f3\u5728apple\u5de5\u4f5c1314151\u5929\uff5e ------======= \u043d\u0435\u0449\u043e \u043d\u0430 \u0411\u044a\u043b\u0433\u0430\u0440\u0441\u043a\u0438 ''''''```````\"\"\"\"......!!!!!!?????? I've been 'told he's there, 'RE you sure? 'M not sure I'll make it, 'D you like some tea? We'Ve a'lL"}
+  ],
+  "long_cases": [
+    {"name":"long_whitespace","purpose":"1,000,000 spaces, then 'x yz' (pipelines.md 2.9, M3-9): the Llama 3 and Qwen2.5 patterns split it into exactly three pieces (pipelines.md 2.3.9), where a backtracking engine can hit its limits","construction":{"repeat":" ","count":1000000,"suffix":"x yz"}}
   ],
   "generator": "tools/reference/gen_tokenizer.py",
   "versions": {"python":"3.14","transformers":"5.24.1","tokenizers":"0.23.3","jinja2":"3.1.6"}

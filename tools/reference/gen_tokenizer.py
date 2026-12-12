@@ -25,6 +25,11 @@ placeholders, and each raw fragment is tokenized by the reference with special m
 (`parse_special = false`, `encode_special_tokens = true`). The generator proves the fragment path on
 every case: without placeholders it reproduces the references' whole-string result exactly.
 
+Long cases (§3.14's `long_cases`: pipelines.md §2.9's 1,000,000 spaces then `x yz`) have their text
+as a construction and their ids run-length encoded; for the split patterns of pipelines.md §2.3.8
+the references' pieces must be §2.3.9's. `fallbacks.json` compares each definition's fallback
+template, read from pipelines.md §2.4, with the model template it stands in for.
+
 Vocabularies are never committed: they are manifest entries (§3.4) fetched by
 `fetch_fixtures.py`. The vocabulary-only GGUF files the generator writes from the pinned model files
 (the metadata of the model file, byte for byte, without tensors) are hosted on the release
@@ -371,6 +376,106 @@ def polypous_corpus() -> list[dict[str, str]]:
     return [{"name": n, "purpose": p, "text": t} for n, t, p in c]
 
 
+# Long cases (testing-strategy.md §3.14): too long for a corpus line, so the text is a construction
+# (fixturelib.long_case_text) and the ids are run-length encoded. long_whitespace is pipelines.md
+# §2.9's long-whitespace expectation (register finding M3-9).
+LONG_CASES: tuple[dict[str, Any], ...] = (
+    {"name": "long_whitespace",
+     "purpose": "1,000,000 spaces, then 'x yz' (pipelines.md 2.9, M3-9): the Llama 3 and Qwen2.5 patterns split it "
+                "into exactly three pieces (pipelines.md 2.3.9), where a backtracking engine can hit its limits",
+     "construction": {"repeat": " ", "count": 1000000, "suffix": "x yz"}},
+)
+# The pieces pipelines.md §2.3.9 gives each long case with the patterns of §2.3.8 (character offsets).
+LONG_PIECES: dict[str, tuple[tuple[int, int], ...]] = {
+    "long_whitespace": ((0, 999999), (999999, 1000001), (1000001, 1000004)),
+}
+# The gpt2 `tokenizer.ggml.pre` values with a pattern of pipelines.md §2.3.8, and the families whose
+# tokenizer.json splits with that pattern (a Split pre-tokenizer with a Regex): their references'
+# pieces of every long case are checked against LONG_PIECES.
+SPLIT_PRE = ("llama-bpe", "llama3", "llama-v3", "qwen2")
+HF_SPLIT_FAMILIES = ("llama3", "qwen25", "tiny")
+
+
+def long_corpus() -> list[dict[str, Any]]:
+    cases = [dict(c) for c in LONG_CASES]
+    for c in cases:
+        text = fixturelib.long_case_text(c["construction"])
+        if c["name"] in LONG_PIECES:
+            pieces = LONG_PIECES[c["name"]]
+            if pieces[0][0] != 0 or pieces[-1][1] != len(text) or any(a[1] != b[0] for a, b in zip(pieces, pieces[1:])):
+                raise SystemExit(f"error: LONG_PIECES[{c['name']!r}] doesn't cover the text")
+    return cases
+
+
+def hf_regex_split(hf: "HfTok") -> bool:
+    """Whether tokenizer.json's pre-tokenizer has a Split with a Regex pattern."""
+    def walk(node: Any) -> bool:
+        if isinstance(node, dict):
+            if node.get("type") == "Split" and isinstance(node.get("pattern"), dict) and "Regex" in node["pattern"]:
+                return True
+            return any(walk(v) for v in node.values())
+        if isinstance(node, list):
+            return any(walk(v) for v in node)
+        return False
+    return walk(json.loads(hf.tok.to_str()).get("pre_tokenizer"))
+
+
+def gguf_regex_split(gguf: bytes) -> bool:
+    return metadata_value(gguf, "tokenizer.ggml.model") == "gpt2" and metadata_value(gguf, "tokenizer.ggml.pre") in SPLIT_PRE
+
+
+def hf_long_cases(family: str, hf: "HfTok", longs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Python tokenizers' ids, both add_special, and transformers' decode, as §3.14's encodings; with a
+    split pattern, the pre-tokenizer's pieces must be pipelines.md §2.3.9's."""
+    split = hf_regex_split(hf)
+    if split != (family in HF_SPLIT_FAMILIES):
+        raise SystemExit(f"error: {family}/hf: a Regex split is {'' if split else 'not '}in tokenizer.json, "
+                         "HF_SPLIT_FAMILIES says otherwise")
+    out = []
+    for c in longs:
+        text = fixturelib.long_case_text(c["construction"])
+        if split and c["name"] in LONG_PIECES:
+            pieces = tuple(tuple(o) for _, o in hf.tok.pre_tokenizer.pre_tokenize_str(text))
+            if pieces != LONG_PIECES[c["name"]]:
+                raise SystemExit(f"error: {family}/hf/{c['name']}: tokenizers' pieces {pieces[:8]} (of {len(pieces)}) are not "
+                                 f"pipelines.md 2.3.9's {LONG_PIECES[c['name']]}")
+        ids = hf.encode(text, False)
+        out.append({"case": c["name"], "ids": fixturelib.run_lengths(ids),
+                    "ids_add_special": fixturelib.run_lengths(hf.encode(text, True)),
+                    "decoded": fixturelib.decoded_summary(hf.decode(ids))})
+    return out
+
+
+def gguf_long_requests(longs: list[dict[str, Any]], split: bool) -> list[tuple[str, bool, bool]]:
+    reqs = []
+    for c in longs:
+        text = fixturelib.long_case_text(c["construction"])
+        reqs += [(text, False, True), (text, True, True)]
+        if split and c["name"] in LONG_PIECES:
+            reqs += [(text[a:b], False, False) for a, b in LONG_PIECES[c["name"]]]
+    return reqs
+
+
+def gguf_long_ids(family: str, longs: list[dict[str, Any]], split: bool, res: list[list[int]]) -> list[tuple[list[int], list[int]]]:
+    """llama.cpp's ids of each long case, both add_special, from gguf_long_requests' results. With a
+    split pattern, the ids must be the concatenation of the ids of pipelines.md §2.3.9's pieces, each
+    tokenized on its own (llama.cpp's pieces aren't visible through llama.h; on long_whitespace the
+    wrong split [1,000,000 spaces, 'x', ' yz'] gives other ids for every such vocabulary)."""
+    out, k = [], 0
+    for c in longs:
+        ids, ids_s = res[k], res[k + 1]
+        k += 2
+        if split and c["name"] in LONG_PIECES:
+            n = len(LONG_PIECES[c["name"]])
+            joined = [i for r in res[k:k + n] for i in r]
+            k += n
+            if joined != ids:
+                raise SystemExit(f"error: {family}/gguf/{c['name']}: llama.cpp's ids are not those of pipelines.md "
+                                 f"2.3.9's pieces {LONG_PIECES[c['name']]}")
+        out.append((ids, ids_s))
+    return out
+
+
 def llamacpp_corpus(llama: str) -> list[dict[str, str]]:
     """llama.cpp's tokenizer test inputs at the reference commit (MIT), as corpus cases."""
     path = os.path.join(llama, LLAMACPP_INP)
@@ -481,16 +586,20 @@ def chat_cases() -> list[dict[str, Any]]:
     return cases
 
 
-# Built-in templates (pipelines.md §2.4): the model template each one must equal, and the
-# conversations it is compared on (system/user/assistant messages; chatml only with a system
-# message, since Qwen2.5's template adds a default one otherwise).
-BUILTINS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
-    ("llama3", "llama3", "hf", ("single_user", "system_user", "multi_turn", "system_multi_turn", "whitespace_contents", "assistant_last")),
-    ("chatml", "qwen25", "hf", ("system_user", "system_multi_turn")),
-    ("mistral", "mistral_v03", "gguf", ("single_user", "multi_turn", "assistant_last", "system_user", "two_users", "assistant_first")),
-    ("gemma", "gemma2", "hf", ("single_user", "multi_turn", "whitespace_contents", "assistant_last", "system_user", "two_users", "assistant_first")),
-    ("phi3", "phi3", "gguf", ("single_user", "multi_turn", "system_user", "system_multi_turn", "assistant_last")),
-)
+# Fallback templates (pipelines.md §2.4, ADR-0016): the conversations each definition's fallback is
+# compared on, against the model template it stands in for (fixturelib.FALLBACK_TEMPLATES). ChatML
+# only with a system message, since Qwen2.5's template adds a default one otherwise. The fallback
+# texts themselves are read from pipelines.md §2.4 (fixturelib.spec_fallback_templates).
+FALLBACK_CONVERSATIONS: dict[str, tuple[str, ...]] = {
+    "llama.polyp": ("single_user", "system_user", "multi_turn", "system_multi_turn", "whitespace_contents", "assistant_last"),
+    "qwen2.polyp": ("system_user", "system_multi_turn"),
+    "mistral.polyp": ("single_user", "multi_turn", "assistant_last", "system_user", "two_users", "assistant_first"),
+    "gemma2.polyp": ("single_user", "multi_turn", "whitespace_contents", "assistant_last", "system_user", "two_users",
+                     "assistant_first"),
+    "phi3.polyp": ("single_user", "multi_turn", "system_user", "system_multi_turn", "assistant_last"),
+}
+SPEC_PIPELINES = os.path.join(REPO, "docs", "specs", "pipelines.md")
+CHAT_FALLBACKS = os.path.join(REPO, "crates", "polypous-pipelines", "tests", "data", "chat_fallbacks.json")
 
 
 # =============================================================================================
@@ -1083,7 +1192,7 @@ def version_problems() -> list[str]:
     return problems + [f"{p} {have[p]} is installed, requirements.txt pins {pins.get(p)}" for p in PACKAGES if pins.get(p) != have[p]]
 
 
-def corpus_doc(corpus: list[dict[str, str]], versions: dict[str, str]) -> dict[str, Any]:
+def corpus_doc(corpus: list[dict[str, str]], longs: list[dict[str, Any]], versions: dict[str, str]) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "description": "The tokenizer corpus (docs/testing-strategy.md 3.14): Polypous's cases and llama.cpp's "
@@ -1091,15 +1200,20 @@ def corpus_doc(corpus: list[dict[str, str]], versions: dict[str, str]) -> dict[s
         "notes": "Texts are exact JSON strings (Rust: serde_json into a String). Cases llamacpp_*: llama.cpp's "
                  f"{LLAMACPP_INP} at commit {LLAMA_CPP_COMMIT[:7]}, split at its separator; llama.cpp, Copyright (c) "
                  "2023-2026 The ggml authors, MIT License. The replacement_* cases hold the already-replaced text "
-                 "(a Rust str can't hold lone surrogates or invalid UTF-8).",
+                 "(a Rust str can't hold lone surrogates or invalid UTF-8). long_cases: texts too long for a line, "
+                 "given as a construction: repeat, count times, then suffix; the tokenizer files hold their ids "
+                 "run-length encoded ([[id, count], ...]) and their decoded text as its length in Unicode scalar "
+                 "values and its last 16 of them.",
         "cases": corpus,
+        "long_cases": longs,
         "generator": GENERATOR,
         "versions": versions,
     }
 
 
 def tokenizer_doc(family: str, source: str, description: str, vocabulary: dict[str, Any], reference: str,
-                  facts: dict[str, Any], cases: list[dict[str, Any]], notes: str, versions: dict[str, str]) -> dict[str, Any]:
+                  facts: dict[str, Any], cases: list[dict[str, Any]], long_cases: list[dict[str, Any]], notes: str,
+                  versions: dict[str, str]) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "kind": "tokenizer",
@@ -1111,6 +1225,7 @@ def tokenizer_doc(family: str, source: str, description: str, vocabulary: dict[s
         **facts,
         "notes": notes,
         "cases": cases,
+        "long_cases": long_cases,
         "generator": GENERATOR,
         "versions": versions,
     }
@@ -1184,15 +1299,21 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
     names = [c["name"] for c in corpus]
     if len(set(names)) != len(names):
         raise SystemExit("error: duplicate corpus case names")
-    write_bytes(os.path.join(out, "corpus.json"), fixture_text(corpus_doc(corpus, versions)).encode("utf-8"))
+    longs = long_corpus()
+    if set(names) & {c["name"] for c in longs}:
+        raise SystemExit("error: a long case has the name of a corpus case")
+    write_bytes(os.path.join(out, "corpus.json"), fixture_text(corpus_doc(corpus, longs, versions)).encode("utf-8"))
     n_files = 1
     build = llama_build_record()
     with tempfile.TemporaryDirectory() as tmp:
         src = collect_sources(cache, manifest, tmp)
         chats = chat_cases()
         renders: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+        tokens: dict[tuple[str, str], tuple[str | None, str | None]] = {}
+        hfs: dict[str, HfTok] = {}
         for f in FAMILIES:
             hf = HfTok(src.hf_dir[f.name])
+            hfs[f.name] = hf
             # --- corpus, hf
             cases = []
             tf_differ = []
@@ -1204,6 +1325,7 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
                     tf_differ.append(c["name"])
             report.add(f"{f.name}/hf: transformers' tokenizer(text) differs from tokenizers' encode on {len(tf_differ)} of "
                        f"{len(corpus)} corpus cases: {', '.join(tf_differ)}")
+            hf_longs = hf_long_cases(f.name, hf, longs)
             vocab_hf = {"entries": [hf_entry_name(f.name, x.name) for x in f.hf.files] if f.hf else list(f.hf_entries or ()),
                         "repo": f.hf.repo if f.hf else None, "revision": f.hf.revision if f.hf else None,
                         "gated": f.hf.gated if f.hf else False}
@@ -1211,8 +1333,9 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
                                 f"tokenizers {versions['tokenizers']}: Tokenizer.from_file('tokenizer.json').encode(text, "
                                 f"add_special_tokens); decoded: transformers {versions['transformers']} "
                                 "AutoTokenizer.decode(ids, skip_special_tokens=True)",
-                                hf_facts(hf), cases, "ids: add_special_tokens=False; ids_add_special: True. Special tokens "
-                                "are parsed in both. decoded: the decode of ids.", versions)
+                                hf_facts(hf), cases, hf_longs, "ids: add_special_tokens=False; ids_add_special: True. Special "
+                                "tokens are parsed in both. decoded: the decode of ids. long_cases: the same, run-length "
+                                "encoded and summarized (corpus.json's notes).", versions)
             write_bytes(os.path.join(out, f.name, "hf.json"), fixture_text(doc).encode("utf-8"))
             n_files += 1
             v = None
@@ -1221,7 +1344,10 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
                 v = LlamaVocab(exe, src.gguf[f.name])
                 check_metaspace(src.gguf_bytes[f.name], f.name)
                 reqs = [(c["text"], a, True) for c in corpus for a in (False, True)]
-                res = v.tokenize_many(reqs)
+                split = gguf_regex_split(src.gguf_bytes[f.name])
+                long_reqs = gguf_long_requests(longs, split)
+                res = v.tokenize_many(reqs + long_reqs)
+                long_ids = gguf_long_ids(f.name, longs, split, res[len(reqs):])
                 cases = []
                 for i, c in enumerate(corpus):
                     ids, ids_s = res[2 * i], res[2 * i + 1]
@@ -1248,15 +1374,30 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
                 report.add(f"{f.name}/gguf: decoded differs from the HF tokenizer's decode on {len(hf_differ)} cases: "
                            f"{', '.join(hf_differ)}")
                 cross_check_corpus(report, f.name, corpus, cases, hf)
+                l_texts, l_pieces = v.detokenize_many([ids for ids, _ in long_ids])
+                g_longs = []
+                for c, (ids, ids_s), raw, ps, h in zip(longs, long_ids, l_texts, l_pieces, hf_longs):
+                    streamed = gguf_streamed(ps, strip)
+                    if streamed != raw:
+                        report.add(f"{f.name}/gguf: detokenize and pieces differ on {c['name']}")
+                    text = (raw if GGUF_DECODE == "detokenize" else streamed).decode("utf-8", "replace")
+                    g_longs.append({"case": c["name"], "ids": fixturelib.run_lengths(ids),
+                                    "ids_add_special": fixturelib.run_lengths(ids_s),
+                                    "decoded": fixturelib.decoded_summary(text)})
+                    report.add(f"{f.name}: long case {c['name']}: hf and gguf ids "
+                               f"{'identical' if g_longs[-1]['ids'] == h['ids'] else 'differ'} "
+                               f"(hf {h['ids'][:4]}..., gguf {g_longs[-1]['ids'][:4]}...); decoded "
+                               f"{'identical' if g_longs[-1]['decoded'] == h['decoded'] else 'differs'}")
                 doc = tokenizer_doc(f.name, "gguf", f.description, dict(src.vocab_record[f.name]),
                                     f"llama.cpp {LLAMA_CPP_COMMIT[:7]}: llama_tokenize(vocab, text, add_special, parse_special=true) "
                                     "on a vocabulary-only load; decoded: llama_token_to_piece(vocab, id, lstrip, special=false) "
                                     "of each id on the same load, concatenated (lstrip = 1 for the first id's piece only when "
                                     "the vocabulary strips a leading space; no clean_spaces), as UTF-8 with U+FFFD for "
                                     "invalid sequences",
-                                    {**gguf_facts(v), "llama_cpp": build}, cases,
+                                    {**gguf_facts(v), "llama_cpp": build}, cases, g_longs,
                                     "ids: add_special=false; ids_add_special: true. Special tokens are parsed in both. decoded: "
-                                    "llama.cpp's detokenization of ids (pipelines.md 2.3.5).", versions)
+                                    "llama.cpp's detokenization of ids (pipelines.md 2.3.5). long_cases: the same, run-length "
+                                    "encoded and summarized (corpus.json's notes).", versions)
                 write_bytes(os.path.join(out, f.name, "gguf.json"), fixture_text(doc).encode("utf-8"))
                 n_files += 1
             if not f.chat:
@@ -1265,6 +1406,7 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
             hf_doc, hf_renders = chat_hf(f, hf, hf.config.get("chat_template"), chats, versions, report)
             write_bytes(os.path.join(out, f.name, "chat_hf.json"), fixture_text(hf_doc).encode("utf-8"))
             renders[(f.name, "hf")] = hf_renders
+            tokens[(f.name, "hf")] = tuple((t or {}).get("text") for t in (hf_doc["bos_token"], hf_doc["eos_token"]))
             n_files += 1
             if v is not None:
                 gguf_template = metadata_value(src.gguf_bytes[f.name], "tokenizer.chat_template")
@@ -1274,6 +1416,7 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
                 g_doc, g_renders = chat_gguf(f, hf, v, gguf_template, g_location, chats, versions, build, report)
                 write_bytes(os.path.join(out, f.name, "chat_gguf.json"), fixture_text(g_doc).encode("utf-8"))
                 renders[(f.name, "gguf")] = g_renders
+                tokens[(f.name, "gguf")] = tuple((t or {}).get("text") for t in (g_doc["bos_token"], g_doc["eos_token"]))
                 n_files += 1
         # --- llama.cpp's test vocabularies
         for name, entry_name in TEST_VOCABS:
@@ -1281,18 +1424,24 @@ def generate(out: str, cache: str, manifest: str, llama: str, exe: str, report: 
             path = os.path.join(tmp, "gguf", f"{name}.gguf")
             write_bytes(path, cached(cache, entry))
             v = LlamaVocab(exe, path)
-            res = v.tokenize_many([(c["text"], a, True) for c in corpus for a in (False, True)])
+            reqs = [(c["text"], a, True) for c in corpus for a in (False, True)]
+            split = gguf_regex_split(cached(cache, entry))
+            res = v.tokenize_many(reqs + gguf_long_requests(longs, split))
             cases = [{"case": c["name"], "ids": res[2 * i], "ids_add_special": res[2 * i + 1]} for i, c in enumerate(corpus)]
+            t_longs = [{"case": c["name"], "ids": fixturelib.run_lengths(ids), "ids_add_special": fixturelib.run_lengths(ids_s)}
+                       for c, (ids, ids_s) in zip(longs, gguf_long_ids(name, longs, split, res[len(reqs):]))]
             check_llamacpp_out(report, v, llama, entry_name.removeprefix("ggml-vocab-"), corpus)
             doc = tokenizer_doc(name, "gguf", f"llama.cpp's test vocabulary {entry_name}.gguf (pipelines.md 2.9)",
                                 {"entry": entry_name, "sha256": entry["sha256"]},
                                 f"llama.cpp {LLAMA_CPP_COMMIT[:7]}: llama_tokenize(vocab, text, add_special, parse_special=true)",
-                                {**gguf_facts(v), "llama_cpp": build}, cases,
+                                {**gguf_facts(v), "llama_cpp": build}, cases, t_longs,
                                 "ids: add_special=false; ids_add_special: true; special tokens parsed. No HF tokenizer is "
-                                "pinned for this vocabulary, so no decoded text.", versions)
+                                "pinned for this vocabulary, so no decoded text. long_cases: the ids, run-length encoded "
+                                "(corpus.json's notes).", versions)
             write_bytes(os.path.join(out, name, "gguf.json"), fixture_text(doc).encode("utf-8"))
             n_files += 1
-        write_bytes(os.path.join(out, "builtins.json"), fixture_text(builtins_doc(renders, chats, versions)).encode("utf-8"))
+        write_bytes(os.path.join(out, "fallbacks.json"),
+                    fixture_text(fallbacks_doc(renders, tokens, hfs, chats, versions)).encode("utf-8"))
         n_files += 1
     return n_files, src
 
@@ -1523,31 +1672,65 @@ def chat_doc(family: str, source: str, template: dict[str, Any], tokens: dict[st
     return doc
 
 
-def builtins_doc(renders: dict[tuple[str, str], dict[str, dict[str, Any]]], chats: list[dict[str, Any]],
-                 versions: dict[str, str]) -> dict[str, Any]:
+def fallback_templates() -> dict[str, str]:
+    """The fallback texts of pipelines.md §2.4, the one place the generator takes them from; the
+    test-data copy chat_fallbacks.json must equal them (checked here and by check_fixtures.py)."""
+    with open(SPEC_PIPELINES, encoding="utf-8") as fh:
+        spec_text = fh.read()
+    try:
+        texts = fixturelib.spec_fallback_templates(spec_text)
+    except ValueError as e:
+        raise SystemExit(f"error: {SPEC_PIPELINES}: {e}")
+    with open(CHAT_FALLBACKS, encoding="utf-8") as fh:
+        problems = fixturelib.chat_fallbacks_problems(spec_text, json.load(fh), CHAT_FALLBACKS)
+    if problems:
+        raise SystemExit("error: " + "; ".join(problems))
+    if sorted(texts) != sorted(FALLBACK_CONVERSATIONS):
+        raise SystemExit(f"error: fallbacks {sorted(texts)} vs conversations for {sorted(FALLBACK_CONVERSATIONS)}")
+    return texts
+
+
+def fallbacks_doc(renders: dict[tuple[str, str], dict[str, dict[str, Any]]],
+                  tokens: dict[tuple[str, str], tuple[str | None, str | None]], hfs: dict[str, HfTok],
+                  chats: list[dict[str, Any]], versions: dict[str, str]) -> dict[str, Any]:
+    """Each definition's fallback rendered with transformers (apply_chat_template with the fallback as
+    chat_template and the chat file's bos_token/eos_token), which must equal the model template's
+    render, text or error message, on every conversation; the expected values are that render."""
+    texts = fallback_templates()
     by_name = {c["name"]: c for c in chats}
-    cases = []
-    for builtin, family, source, convs in BUILTINS:
+    cases, templates = [], {}
+    for definition, family, source in fixturelib.FALLBACK_TEMPLATES:
         if (family, source) not in renders:
-            continue  # the family has no source of that kind yet (the mistral built-in: Mistral v0.3's GGUF)
+            raise SystemExit(f"error: {definition}: no {family}/chat_{source}.json to compare its fallback with")
         r = renders[(family, source)]
-        for conv in convs:
+        bos, eos = tokens[(family, source)]
+        templates[definition] = {"sha256": sha256_hex(texts[definition].encode("utf-8"))}
+        for conv in FALLBACK_CONVERSATIONS[definition]:
             for gen in ("gen", "nogen"):
                 name = f"{conv}_{gen}"
                 c = by_name[name]
-                case = {"builtin": builtin, "family": family, "source": source, "name": name, "messages": c["messages"],
-                        "add_generation_prompt": c["add_generation_prompt"]}
-                if "error" in r[name]:
-                    case["error"] = {"kind": "InvalidInput", "message": r[name]["error"]}
+                text, err = hfs[family].render(c["messages"], c["add_generation_prompt"], texts[definition], bos, eos)
+                want = r[name]
+                got = {"error": err} if err is not None else {"text": text}
+                if got != want:
+                    raise SystemExit(f"error: {definition}'s fallback (pipelines.md 2.4) renders {got!r} on {name}, "
+                                     f"{family}/chat_{source}.json has {want!r}")
+                case = {"definition": definition, "family": family, "source": source, "name": name,
+                        "messages": c["messages"], "add_generation_prompt": c["add_generation_prompt"]}
+                if "error" in want:
+                    case["error"] = {"kind": "InvalidInput", "message": want["error"]}
                 else:
-                    case["text"] = r[name]["text"]
+                    case["text"] = want["text"]
                 cases.append(case)
     return {
         "schema_version": SCHEMA_VERSION,
-        "kind": "builtins",
-        "description": "The built-in chat templates of pipelines.md 2.4 against the model templates they are named "
-                       "after: each case's expected text (or error) is that model template's render, from "
-                       "<family>/chat_<source>.json, with that file's bos_token and eos_token",
+        "kind": "fallbacks",
+        "description": "The fallback chat templates of the definitions (pipelines.md 2.4) against the model templates "
+                       "they stand in for: each case's expected text (or error) is that model template's render, from "
+                       "<family>/chat_<source>.json, with that file's bos_token and eos_token; the fallback, rendered "
+                       "the same way by transformers, equals it. templates: the SHA-256 of each fallback text (UTF-8) "
+                       "as pipelines.md 2.4 and crates/polypous-pipelines/tests/data/chat_fallbacks.json hold it",
+        "templates": templates,
         "cases": cases,
         "generator": GENERATOR,
         "versions": versions,

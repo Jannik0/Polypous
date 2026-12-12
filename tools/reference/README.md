@@ -29,7 +29,7 @@ Setup: [docs/dev-environment.md](../../docs/dev-environment.md#python-reference-
 | `gen_llm_tiny.py` | The tiny LLM test models and their references (testing-strategy.md §3.13): a BPE tokenizer trained on public-domain text, three random-weight models (`llama_mha`, `llama_gqa`, `mistral_swa`) as HF files and as GGUF through the pinned llama.cpp (F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K) into `fixtures/cache/llm-tiny/` (hosted on the release `fixtures-llm-tiny-v1`, `llm-tiny-*` manifest entries), and `fixtures/small/llm/`: PyTorch f64 references on each file (dequantized by gguf-py) and llama.cpp references (first-step logits, greedy tokens, top-1/top-2 gaps). Needs llama.cpp at the reference commit, CMake and a C++ compiler, or `--check --torch-only` without them |
 | `llamacpp_logits.cpp` | The llama.cpp side of `gen_llm_tiny.py`: raw logits and greedy tokens through `llama.h` (built by the generator against the static libraries) |
 | `gen_llama32_ref.py` | The Llama-3.2-1B reference of owner decision D2 into `fixtures/small/llama32_1b/` (§3.13): transformers in f64 and f32 on a downloaded `meta-llama/Llama-3.2-1B` directory (gated, never hosted) |
-| `gen_tokenizer.py` | Tokenizer and chat-template fixtures in `fixtures/small/tokenizer/` (testing-strategy.md §3.14): a documented corpus with llama.cpp's tokenizer test inputs; for Llama 3, Mistral v0.3, Qwen2.5, Gemma 2, Phi-3 and the tiny tokenizer the ids of Python `tokenizers` (`tokenizer.json`) and of llama.cpp at the reference commit (GGUF, where the family has a GGUF source), with and without `add_special`, and the decoded texts (transformers' for `hf`, llama.cpp's pieces token by token for `gguf`); rendered chat templates (HF and GGUF) and prompt tokens in both content modes of pipelines.md §2.2.1; the built-in templates' expected outputs. Writes the `tokenizer-*` manifest entries and the vocabulary-only GGUF files of the release `fixtures-tokenizer-v1`. Needs llama.cpp, a C++ compiler, network access (Hugging Face) and, for the gated Llama 3 and Gemma 2 files, `HF_TOKEN` |
+| `gen_tokenizer.py` | Tokenizer and chat-template fixtures in `fixtures/small/tokenizer/` (testing-strategy.md §3.14): a documented corpus with llama.cpp's tokenizer test inputs; for Llama 3, Mistral v0.3, Qwen2.5, Gemma 2, Phi-3 and the tiny tokenizer the ids of Python `tokenizers` (`tokenizer.json`) and of llama.cpp at the reference commit (GGUF, where the family has a GGUF source), with and without `add_special`, and the decoded texts (transformers' for `hf`, llama.cpp's pieces token by token for `gguf`); a long case (`long_whitespace`, 1,000,000 spaces then `x yz`: the text as a construction, the ids run-length encoded) checked against the pieces of pipelines.md §2.3.9; rendered chat templates (HF and GGUF) and prompt tokens in both content modes of pipelines.md §2.2.1; the definitions' fallback templates (taken from pipelines.md §2.4) against the model templates they stand in for (`fallbacks.json`). Writes the `tokenizer-*` manifest entries and the vocabulary-only GGUF files of the release `fixtures-tokenizer-v1`. Needs llama.cpp, a C++ compiler, network access (Hugging Face) and, for the gated Llama 3 and Gemma 2 files, `HF_TOKEN` |
 | `llamacpp_tokenize.cpp` | The llama.cpp side of `gen_tokenizer.py`: `llama_tokenize` with per-call `add_special`/`parse_special`, `llama_detokenize` and `llama_token_to_piece`, and the vocabulary's special tokens and attributes, on a vocabulary-only load (built by the generator against the static libraries) |
 | `gen_sampler.py` | Sampler fixtures in `fixtures/small/sampler/` (testing-strategy.md §3.15): a Python reference of pipelines.md §2.5 in `f64` with the draw from `polyrng.py`; per case the logits (`F32`, safetensors) and the session's tokens, per run the parameters, seed and step and the chosen id or `Internal`; `validation.json` for the request validation of the sampler fields. Standard library only, so CI runs its `--check` |
 | `crosscheck_sampler.py`, `llamacpp_sampler.cpp` | The one-time cross-check of the sampler reference against llama.cpp's samplers at the reference commit (surviving candidates and their probabilities; the draws differ by design). Not a CI step |
@@ -276,9 +276,18 @@ directory; it builds only the library and `llamacpp_tokenize.cpp`).
   `fixtures-tokenizer-v1`: after a regeneration that changes them, `--check --stage DIR` writes the
   files under their asset names (`<family>-vocab.gguf`) for upload. A changed file needs a new
   release name (`RELEASE`), so that the old manifest keeps working.
-- **Add a case.** A corpus case: an entry in `polypous_corpus()` with its purpose. A conversation, a
-  marker or a position: `chat_cases()`, `MARKERS`, `POSITIONS`. A family: an entry in `FAMILIES`
-  (HF files and the GGUF source); its chat files and, if it has one, its built-in in `BUILTINS`.
+- **Fallback templates.** The generator reads each definition's fallback from pipelines.md §2.4 (its
+  table row and the Jinja block it names), renders it with transformers and stops unless it equals
+  the model template's render on every case of `FALLBACK_CONVERSATIONS`. A changed fallback in the
+  spec needs the generator run and the test-data copy
+  `crates/polypous-pipelines/tests/data/chat_fallbacks.json` updated by hand; `check_fixtures.py`
+  fails until all three agree.
+- **Add a case.** A corpus case: an entry in `polypous_corpus()` with its purpose; one too long for a
+  line: an entry in `LONG_CASES` (a construction), and its pieces in `LONG_PIECES` if a split pattern
+  of pipelines.md §2.3.8 must give them. A conversation, a marker or a position: `chat_cases()`,
+  `MARKERS`, `POSITIONS`. A family: an entry in `FAMILIES` (HF files and the GGUF source); its chat
+  files and, if its definition has a fallback, the definition in `fixturelib.FALLBACK_TEMPLATES`
+  and `FALLBACK_CONVERSATIONS`.
   Then run the generator, `--check`, the unit tests and `tools/ci/check_fixtures.py`.
 
 ## Sampler
