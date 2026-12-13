@@ -22,9 +22,12 @@ use std::sync::Barrier;
 
 use polypous_backend::device::{
     BackendKind, DeviceId, DeviceInfo, DeviceStatus, describe_device, list_backend_devices,
-    note_probe_results, probe_device, unprobed_device, vulkan_open_step,
+    note_probe_results, unprobed_device, vulkan_open_step,
 };
-use polypous_backend::{DType, DynTensor, TensorData, TensorError};
+use polypous_backend::{DType, DynTensor, TensorData};
+// Used only by the fault-injection scenario.
+#[cfg(feature = "test-fault-injection")]
+use polypous_backend::{TensorError, device::probe_device};
 
 const SCENARIO_VAR: &str = "POLYPOUS_TEST_OPEN_SET_SCENARIO";
 
