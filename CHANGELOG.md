@@ -25,7 +25,10 @@ All notable changes to Polypous are documented here. The format follows
   piece for about a million spaces); a pattern over its budget stops the encode with
   `TokenizerError::Unsupported` (`UnsupportedModel`) naming the pattern and its source. Its pieces
   equal fancy-regex's for the Llama 3, Qwen2.5 and GPT-2 patterns on the tokenizer corpus and on
-  20,000 random strings each.
+  20,000 random strings each. `polypous_pipelines::tokenizer::take_split_bytes_examined` reports
+  the bytes the patterns examined on the current thread (statistics). The tokenizer fixture tests
+  also check the long case `long_whitespace` (1,000,000 spaces, then `x yz`) against llama.cpp's
+  and Python `tokenizers`' ids.
 - Token lists on the `.polyp` tokenizer component (pipelines.md §2.3.6, polyp-format.md §11.2):
   `eog_tokens`, `fim_tokens` (`pre`, `suf`, `mid`, `pad`, `rep`, `sep`) and
   `strip_after_special` (`{"except": [...]}`) on the kinds `auto` and `gguf`, checked when a

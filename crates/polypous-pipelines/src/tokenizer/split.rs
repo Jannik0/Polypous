@@ -100,7 +100,6 @@ pub(crate) fn with_budget<T>(len: usize, f: impl FnOnce() -> T) -> T {
 }
 
 /// The bytes the splitters examined on this thread since the last call (§2.9's measurements).
-#[cfg(test)]
 pub(crate) fn take_examined() -> u64 {
     EXAMINED.with(|e| e.replace(0))
 }

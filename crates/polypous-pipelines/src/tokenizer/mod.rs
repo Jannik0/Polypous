@@ -19,6 +19,13 @@ mod hf;
 pub(crate) mod json;
 pub(crate) mod split;
 
+/// The bytes the split patterns (pipelines.md §2.3.9) examined on this thread since the last
+/// call, for every tokenizer: statistics for tests and reports (the scan budget is
+/// `32 × text bytes + 1 MiB` per encode). Resets the count.
+pub fn take_split_bytes_examined() -> u64 {
+    split::take_examined()
+}
+
 use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;

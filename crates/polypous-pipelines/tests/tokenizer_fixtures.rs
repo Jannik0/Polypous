@@ -7,6 +7,9 @@
 //!
 //! The vocabularies are fetched with `fetch_fixtures.py`; a test whose vocabulary is missing skips
 //! with the command that fetches it.
+//!
+//! The long cases (`long_cases`, testing-strategy.md §3.14: the text as a construction, the ids
+//! run-length encoded) are checked the same way, with the decoded text as its length and end.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
 
@@ -287,7 +290,141 @@ fn check(family: &str, source: &str) {
         "{family}/{source}: {matched}/{} cases with identical ids (encode, both add_special; fragments), {decoded_matched}/{n_decoded} decoded texts identical",
         cases.len()
     );
+    check_long_cases(family, source, &tok, &fixture, &corpus, &mut fail);
     assert!(failures.is_empty(), "{} mismatches", failures.len());
+}
+
+/// The most characters a long case's construction may give (testing-strategy.md §3.14).
+const MAX_LONG_CASE_CHARS: u64 = 4 << 20;
+
+/// A long case's text from its construction (testing-strategy.md §3.14): `repeat` `count` times,
+/// then `suffix`.
+fn long_case_text(construction: &Value) -> String {
+    let repeat = construction["repeat"].as_str().expect("repeat");
+    let count = construction["count"].as_u64().expect("count");
+    let suffix = construction["suffix"].as_str().expect("suffix");
+    let chars = (repeat.chars().count() as u64)
+        .checked_mul(count)
+        .and_then(|n| n.checked_add(suffix.chars().count() as u64))
+        .expect("the construction's length fits");
+    assert!(
+        chars <= MAX_LONG_CASE_CHARS,
+        "a long case of {chars} characters"
+    );
+    let mut text = repeat.repeat(count as usize);
+    text.push_str(suffix);
+    text
+}
+
+/// Run-length encoded ids (`[[id, count], …]`, each run maximal) expanded.
+fn run_length_ids(v: &Value) -> Vec<u32> {
+    let runs = v.as_array().expect("runs");
+    let mut out = Vec::new();
+    let mut prev = None;
+    for r in runs {
+        let [id, count] = r.as_array().expect("a run").as_slice() else {
+            panic!("a run is [id, count]: {r}");
+        };
+        let id = id.as_u64().expect("id") as u32;
+        let count = count.as_u64().expect("count") as usize;
+        assert!(count >= 1 && prev != Some(id), "runs are maximal: {v}");
+        prev = Some(id);
+        out.extend(std::iter::repeat_n(id, count));
+    }
+    out
+}
+
+/// The long cases (testing-strategy.md §3.14, pipelines.md §2.9): each text built from its
+/// construction; `encode` with and without `add_special` and the fragment paths against the
+/// run-length encoded ids, and the decoded text against `{length, end}` (its length in Unicode
+/// scalar values and its last 16 of them).
+fn check_long_cases(
+    family: &str,
+    source: &str,
+    tok: &Tokenizer,
+    fixture: &Value,
+    corpus: &Value,
+    fail: &mut impl FnMut(String),
+) {
+    let texts = corpus["long_cases"].as_array().expect("long_cases");
+    let cases = fixture["long_cases"].as_array().expect("long_cases");
+    assert_eq!(
+        texts.len(),
+        cases.len(),
+        "one long case per corpus long case"
+    );
+    for (c, t) in cases.iter().zip(texts) {
+        let name = c["case"].as_str().expect("case");
+        assert_eq!(name, t["name"].as_str().expect("name"));
+        let text = long_case_text(&t["construction"]);
+        let mut ok = true;
+        let start = std::time::Instant::now();
+        let _ = polypous_pipelines::tokenizer::take_split_bytes_examined();
+        let mut examined = None;
+        for (add, key) in [(false, "ids"), (true, "ids_add_special")] {
+            let want = run_length_ids(&c[key]);
+            let frags = tok.split_special(&text).expect("split");
+            let plain: Vec<Fragment<'_>> = frags
+                .iter()
+                .map(|f| match f {
+                    Fragment::Text { text, .. } => Fragment::plain(text.clone()),
+                    s => s.clone(),
+                })
+                .collect();
+            let first = tok.encode(&text, add);
+            if examined.is_none() {
+                // The bytes one encode examined (the first; the others are the same).
+                examined = Some(polypous_pipelines::tokenizer::take_split_bytes_examined());
+            }
+            for (path, got) in [
+                ("encode", first),
+                ("fragments", tok.encode_fragments(&frags, add)),
+                ("plain fragments", tok.encode_fragments(&plain, add)),
+            ] {
+                match got {
+                    Ok(got) if got == want => {}
+                    Ok(got) => {
+                        ok = false;
+                        let at = got.iter().zip(&want).position(|(a, b)| a != b);
+                        fail(format!(
+                            "{name} {key} ({path}): {} ids, want {}; first difference at {at:?}",
+                            got.len(),
+                            want.len()
+                        ));
+                    }
+                    Err(e) => {
+                        ok = false;
+                        fail(format!("{name} {key} ({path}): error {e}"));
+                    }
+                }
+            }
+        }
+        let encoded = start.elapsed();
+        let mut decoded = "no decoded text in the fixture".to_string();
+        if let Some(want) = c.get("decoded").filter(|d| !d.is_null()) {
+            let got = tok.decode(&run_length_ids(&c["ids"]));
+            let length = got.chars().count() as u64;
+            let chars: Vec<char> = got.chars().collect();
+            let end: String = chars[chars.len().saturating_sub(16)..].iter().collect();
+            let want_length = want["length"].as_u64().expect("length");
+            let want_end = want["end"].as_str().expect("end");
+            if length != want_length || end != want_end {
+                ok = false;
+                fail(format!(
+                    "{name} decoded: length {length}, end {end:?}; want {want_length}, {want_end:?}"
+                ));
+            } else {
+                decoded = "decoded text identical (length and end)".to_string();
+            }
+        }
+        let examined = examined.unwrap_or(0);
+        eprintln!(
+            "{family}/{source}: long case {name} {}: {} bytes; 6 encodes (both add_special, encode and fragment paths) in {encoded:?}; {decoded}; split pattern bytes examined by one encode: {examined} ({:.2} × the text)",
+            if ok { "identical" } else { "DIFFERS" },
+            text.len(),
+            examined as f64 / text.len() as f64
+        );
+    }
 }
 
 macro_rules! fixture_tests {
