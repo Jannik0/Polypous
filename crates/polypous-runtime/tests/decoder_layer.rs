@@ -1,5 +1,5 @@
 //! The one-layer session reference (`fixtures/small/models/decoder_layer`, testing-strategy.md
-//! §3.5, model case schema version 2): a Llama-style decoder layer (RMS norm, RoPE, GQA attention
+//! §3.5, model case schema version 3): a Llama-style decoder layer (RMS norm, RoPE, GQA attention
 //! with a KV cache, SwiGLU MLP) run as a prefill, a chunked prefill step and decode steps on one
 //! [`Session`], for an f32 and an f16 KV cache, against PyTorch in f64 (runtime.md §7).
 //!

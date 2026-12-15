@@ -15,7 +15,7 @@
   the params of `model.graph.json` (F32, declared shapes), and every case sidecar follows the model
   schema, names the graph's inputs and outputs in order and matches its safetensors header.
 - Every session model under fixtures/small/models/<model>/ (a graph with `state`; §3.5, model case
-  schema version 2): its graphs (`model.graph.json` and other `*.graph.json`, one per KV cache dtype,
+  schema version 3): its graphs (`model.graph.json` and other `*.graph.json`, one per KV cache dtype,
   with the same inputs, outputs and params and state entries that differ only in their dtype),
   `model.safetensors` as for models, and every case: keys and their order, the graph it names, the
   compute dtype `f32`, the KV cache dtype against that graph's state, `state_dims` naming exactly
@@ -117,7 +117,7 @@ def check_gguf(root: str, files: list[str]) -> list[str]:
     return problems
 
 
-SESSION_SCHEMA_VERSION = 2
+SESSION_SCHEMA_VERSION = 3
 SESSION_SIDECAR_KEYS = (
     "schema_version", "model", "case", "description", "graph", "compute_dtype", "kv_cache", "state_dims",
     "steps", "tolerance", "reference", "notes", "seed", "generator", "versions",

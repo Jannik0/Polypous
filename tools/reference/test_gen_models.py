@@ -126,7 +126,7 @@ class GraphExportTest(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_TORCH, "needs the pinned PyTorch environment from tools/reference/requirements.txt")
 class DecoderLayerTest(unittest.TestCase):
-    """The session model `decoder_layer` (testing-strategy.md §3.5, schema version 2)."""
+    """The session model `decoder_layer` (testing-strategy.md §3.5, schema version 3)."""
 
     def test_reference_matches_transformers(self) -> None:
         """The generator's f64 layer, run as a session with an f64 cache, equals transformers'

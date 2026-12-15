@@ -514,12 +514,12 @@ def tf32_report(report: list[str]) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
-# Session models (docs/testing-strategy.md §3.5, model case schema version 2): a graph with state,
+# Session models (docs/testing-strategy.md §3.5, model case schema version 3): a graph with state,
 # run as a sequence of calls on one session. `decoder_layer` is one Llama-style decoder layer
 # (RMS norm, RoPE, grouped-query attention with a KV cache, SwiGLU MLP), written as a graph with
 # `transformer.rope` and `transformer.attention` (graph-ir.md §3.4.3).
 
-SESSION_SCHEMA_VERSION = 2
+SESSION_SCHEMA_VERSION = 3
 
 DECODER = {
     "name": "decoder_layer",

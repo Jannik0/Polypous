@@ -2,8 +2,8 @@
 //!
 //! Responsibility: graph interpreter, executable plan compilation, placement planner, weight
 //! residency (resident / streamed), prefetching, KV/state management. M1 implements the
-//! single-device interpreter of `docs/specs/runtime.md`, M3 quantized and mapped weights;
-//! placement and streaming (M4) and sessions (M3) come later. See `docs/architecture.md` §2.
+//! single-device interpreter of `docs/specs/runtime.md`, with M3's quantized and mapped weights,
+//! the `transformer` ops and sessions; placement and streaming (M4) come later. See `docs/architecture.md` §2.
 //!
 //! - [`Plan`]: a validated graph compiled for one device and compute dtype (runtime.md §1):
 //!   device check, topological order, value lifetimes.
@@ -15,6 +15,8 @@
 //! - [`Model::run_with`] and [`Plan::run`]: a call in a [`RunMode`] (inference or training,
 //!   runtime.md §3.1), with the loaded params or with [`Params`] given by the caller (§3.2). A
 //!   training-mode call returns the new `batch_norm` running statistics (§3.3).
+//! - [`Session`]: a model's state between calls (runtime.md §7): KV caches written in place by
+//!   their attention node, `filled`, failed and cancelled calls, `reset` and `truncate`.
 //! - [`CancellationToken`] (runtime.md §4) and [`RuntimeError`] with its [`ErrorKind`]
 //!   (runtime.md §5).
 //!
