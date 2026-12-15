@@ -52,7 +52,9 @@ mod plan;
 mod weights;
 
 pub use cancel::CancellationToken;
-pub use error::{ErrorKind, ParamProblem, Result, RuntimeError, WeightProblem, gguf_error_kind};
+pub use error::{
+    ErrorKind, ParamProblem, Result, RuntimeError, SessionProblem, WeightProblem, gguf_error_kind,
+};
 pub use exec::{Model, Params, RunMode, RunOptions, RunOutput, TraceStep};
 pub use plan::{Plan, PlanOptions, ScheduledStep};
 pub use weights::{LoadOptions, LoadProgress, WeightFile};
