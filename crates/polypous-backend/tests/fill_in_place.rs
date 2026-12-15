@@ -157,7 +157,12 @@ fn fill_in_place_on_gpus() {
             parts.handle.offset_start
         )
     }
+    // Every device; the test fails at the end, listing each failing device (its message above).
+    let mut failures = Vec::new();
     for device in common::gpu_devices() {
-        check(device, buffer);
+        if std::panic::catch_unwind(|| check(device, buffer)).is_err() {
+            failures.push(device.to_string());
+        }
     }
+    assert!(failures.is_empty(), "failed on: {}", failures.join(", "));
 }
