@@ -25,6 +25,10 @@ polypous-ir.workspace = true
 polypous-backend.workspace = true
 polypous-quant.workspace = true
 polypous-formats.workspace = true
+# The resolved weight map of a `.polyp` definition (polyp-format.md §10.7) and its host transforms
+# (`apply_host_transform`), taken as they are (owner decision for #146: no second entry type, no
+# copy of the transform code). Workspace crate below the runtime; it brings no new external crate.
+polypous-polyp.workspace = true
 # Error enums (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
 thiserror = "2.0.21"
 # Logging of plan building and weight loading (CLAUDE.md conventions). MIT; already in the lock file.

@@ -1,8 +1,10 @@
 //! Errors of the runtime (`docs/specs/runtime.md` §5).
 
 use polypous_backend::TensorError;
+use polypous_formats::gguf;
 use polypous_formats::safetensors::{Error as FormatError, ErrorKind as FormatErrorKind};
 use polypous_ir::{BindError, Dtype, ValidationReport};
+use polypous_quant::{Error as QuantError, QuantErrorKind};
 
 /// The category of a [`RuntimeError`]: the `polypous::ErrorKind` it maps to at the facade
 /// (`docs/specs/public-api.md` §2 rule 7, runtime.md §5).
@@ -19,6 +21,9 @@ pub enum ErrorKind {
     UnsupportedOperation,
     /// Reading the weight file failed.
     Io,
+    /// A weight or an op's output doesn't fit in the device's largest buffer, or memory ran out
+    /// (runtime.md §2 step 4, §5).
+    OutOfMemory,
     /// The device can't be used.
     BackendUnavailable,
     /// The backend failed while running.
@@ -40,17 +45,57 @@ pub enum WeightProblem {
     /// The file has a tensor that the graph doesn't declare as a param.
     #[error("the weight file has this tensor, but the graph declares no param of that name")]
     Extra,
-    /// The tensor is not a float tensor.
-    #[error("stored as {stored}, but params are float tensors (F32, F16 or BF16)")]
+    /// The tensor is not a float tensor (`WeightDtype`, runtime.md §2 step 2).
+    #[error("stored as {stored}, but params are float or quantized tensors")]
     NotFloat {
-        /// The stored dtype, as the safetensors header names it.
+        /// The stored dtype, as the file names it.
         stored: String,
     },
-    /// The tensor is a float tensor in a storage format this version can't load.
-    #[error("stored as {stored}; this version loads params stored as F32, F16 or BF16")]
+    /// The tensor is a float or quantized tensor in a storage format this version can't load
+    /// (`UnsupportedWeightDtype`, runtime.md §2 step 2).
+    #[error(
+        "stored as {stored}; this version loads params stored as F32, F16, BF16, a native quantized format (Q8_0, Q4_K, Q5_K, Q6_K) or a GGUF type with a dequantize-on-load fallback"
+    )]
     UnsupportedStorage {
-        /// The stored dtype, as the safetensors header names it.
+        /// The stored dtype, as the file names it.
         stored: String,
+    },
+    /// A quantized tensor whose row length (last dim) isn't a multiple of its format's block
+    /// size (runtime.md §2 step 3).
+    #[error(
+        "stored as {format} with row length {row_len}, which is not a multiple of the block size {block_size}"
+    )]
+    RowLength {
+        /// The format (`Q4_K`).
+        format: String,
+        /// The row length.
+        row_len: usize,
+        /// The format's block size.
+        block_size: usize,
+    },
+    /// The weight map names a tensor that its file doesn't hold, or describes it differently
+    /// from the file (storage dtype, a byte range outside the tensor's data): a malformed map.
+    #[error("the weight map doesn't fit the file {file}: {reason}")]
+    NotInFile {
+        /// The file, as the map names it.
+        file: String,
+        /// What doesn't fit.
+        reason: String,
+    },
+    /// The tensor (or one row chunk of a quantized tensor) is not strictly below the device's
+    /// largest buffer (`WeightTooLarge`, runtime.md §2 step 4).
+    #[error(
+        "{what} of {bytes} bytes is not strictly below the largest buffer of device {device} ({limit} bytes)"
+    )]
+    TooLarge {
+        /// `the tensor`, `one row`, `its f32 staging tensor`.
+        what: &'static str,
+        /// The size in bytes.
+        bytes: u64,
+        /// The device's largest buffer.
+        limit: usize,
+        /// The device, as its id text.
+        device: String,
     },
     /// The stored shape differs from the declared one.
     #[error("stored with shape {stored:?}, but the graph declares {declared:?}")]
@@ -176,6 +221,57 @@ pub enum RuntimeError {
         source: TensorError,
     },
 
+    /// A GGUF file of a weight map can't be opened or read (formats.md §2.5): its kind maps as
+    /// [`gguf_error_kind`] says.
+    #[error("cannot read the GGUF file: {source}")]
+    GgufFile {
+        /// The reader's error (it names the file, and the key or tensor where known).
+        #[source]
+        source: gguf::Error,
+    },
+
+    /// Building, dequantizing or uploading a quantized weight failed (quantization.md §3).
+    #[error("weight `{tensor}`: {source}")]
+    WeightQuant {
+        /// The tensor (param) name.
+        tensor: String,
+        /// The quantization error.
+        #[source]
+        source: QuantError,
+    },
+
+    /// A host transform of the weight map failed on the tensor's values (polyp-format.md §10.4):
+    /// the map doesn't fit the tensor.
+    #[error("weight `{tensor}`: its host transform failed: {reason}")]
+    HostTransform {
+        /// The tensor (param) name.
+        tensor: String,
+        /// Why.
+        reason: String,
+    },
+
+    /// A `transformer.rope` `freq_factors` param whose stored values are not all finite and
+    /// `> 0` (runtime.md §2 step 7). Nothing of it was uploaded.
+    #[error("weight `{param}` (freq_factors of node `{node}`): {source}")]
+    FreqFactors {
+        /// The param name.
+        param: String,
+        /// A node path using it.
+        node: String,
+        /// The backend's check (`InvalidValue` names the first bad index). Boxed to keep
+        /// `RuntimeError` small.
+        #[source]
+        source: Box<TensorError>,
+    },
+
+    /// Loading the weights was cancelled before param `before` (runtime.md §2 step 8). Every
+    /// tensor uploaded so far was freed.
+    #[error("loading the weights was cancelled before param `{before}`")]
+    LoadCancelled {
+        /// The param that wasn't loaded.
+        before: String,
+    },
+
     /// The call's inputs or state values don't fit the graph (graph-ir.md §2.3.4).
     #[error("{0}")]
     Bind(#[from] BindError),
@@ -260,6 +356,19 @@ pub enum RuntimeError {
         source: TensorError,
     },
 
+    /// A quantized op (`qmatvec`, `qmatmul`, `qget_rows`; quantization.md §4) failed while
+    /// running an `nn.linear` or `nn.embedding` node with a quantized weight.
+    #[error("node `{node}` ({op}): {source}")]
+    QuantNode {
+        /// The node path.
+        node: String,
+        /// The op, `nn.linear` or `nn.embedding`.
+        op: String,
+        /// The quantization error.
+        #[source]
+        source: QuantError,
+    },
+
     /// A broken invariant: a bug in Polypous, never caused by a graph, file or input alone.
     #[error("internal error: {message}")]
     Internal {
@@ -281,9 +390,22 @@ impl RuntimeError {
             },
             RuntimeError::Weight { problem, .. } => match problem {
                 WeightProblem::UnsupportedStorage { .. } => ErrorKind::UnsupportedModel,
+                WeightProblem::TooLarge { .. } | WeightProblem::Allocation { .. } => {
+                    ErrorKind::OutOfMemory
+                }
                 _ => ErrorKind::InvalidInput,
             },
             RuntimeError::WeightUpload { source, .. } => tensor_error_kind(source),
+            RuntimeError::GgufFile { source } => gguf_error_kind(source),
+            RuntimeError::WeightQuant { source, .. } | RuntimeError::QuantNode { source, .. } => {
+                quant_error_kind(source)
+            }
+            RuntimeError::HostTransform { .. } => ErrorKind::InvalidInput,
+            RuntimeError::FreqFactors { source, .. } => match source.as_ref() {
+                TensorError::InvalidValue { .. } => ErrorKind::InvalidInput,
+                other => tensor_error_kind(other),
+            },
+            RuntimeError::LoadCancelled { .. } => ErrorKind::Cancelled,
             RuntimeError::Bind(BindError::Unbound { .. }) => ErrorKind::Internal,
             RuntimeError::Bind(_)
             | RuntimeError::WrongDevice { .. }
@@ -303,9 +425,10 @@ impl RuntimeError {
         match self {
             RuntimeError::UnsupportedDtype { node, .. } => node.as_deref(),
             RuntimeError::Cancelled { before } => Some(before),
-            RuntimeError::Node { node, .. } | RuntimeError::BatchNormValues { node, .. } => {
-                Some(node)
-            }
+            RuntimeError::Node { node, .. }
+            | RuntimeError::QuantNode { node, .. }
+            | RuntimeError::FreqFactors { node, .. }
+            | RuntimeError::BatchNormValues { node, .. } => Some(node),
             _ => None,
         }
     }
@@ -317,14 +440,50 @@ impl RuntimeError {
     }
 }
 
+/// The kind of a GGUF reader error (formats.md §2.5, public-api.md §1.5's error table): `Io` is
+/// `Io`; a file Polypous doesn't support rather than a broken one (`UnsupportedVersion`,
+/// `BigEndian`, `UnknownGgmlType`, `SplitFile`) is `UnsupportedModel`; every other kind is
+/// `InvalidInput`. The error keeps the file, key and tensor as context.
+pub fn gguf_error_kind(err: &gguf::Error) -> ErrorKind {
+    match err.kind() {
+        gguf::ErrorKind::Io(_) => ErrorKind::Io,
+        gguf::ErrorKind::UnsupportedVersion { .. }
+        | gguf::ErrorKind::BigEndian { .. }
+        | gguf::ErrorKind::UnknownGgmlType { .. }
+        | gguf::ErrorKind::SplitFile { .. } => ErrorKind::UnsupportedModel,
+        _ => ErrorKind::InvalidInput,
+    }
+}
+
+/// The kind of a quantization error (quantization.md §3, "Errors"; runtime.md §5). The runtime's
+/// own checks run first, so a shape, dtype or device mismatch here is a bug.
+fn quant_error_kind(err: &QuantError) -> ErrorKind {
+    match err.kind() {
+        QuantErrorKind::InvalidShape
+        | QuantErrorKind::LayoutMismatch
+        | QuantErrorKind::SizeOverflow
+        | QuantErrorKind::IndexOutOfRange => ErrorKind::InvalidInput,
+        QuantErrorKind::RowTooLarge
+        | QuantErrorKind::OutputTooLarge
+        | QuantErrorKind::AllocationFailed => ErrorKind::OutOfMemory,
+        QuantErrorKind::Backend => match err.backend_error() {
+            Some(source) => tensor_error_kind(source),
+            None => ErrorKind::Backend,
+        },
+        _ => ErrorKind::Internal,
+    }
+}
+
 /// The kind of a backend error raised by a node (runtime.md §5). After binding, shape and dtype
 /// errors can't happen; if one does, it is a bug.
 fn tensor_error_kind(err: &TensorError) -> ErrorKind {
     match err {
-        TensorError::IndexOutOfRange { .. } => ErrorKind::InvalidInput,
-        TensorError::UnsupportedDType { .. } | TensorError::UnsupportedOperation { .. } => {
-            ErrorKind::UnsupportedOperation
+        TensorError::IndexOutOfRange { .. } | TensorError::InvalidValue { .. } => {
+            ErrorKind::InvalidInput
         }
+        TensorError::UnsupportedDType { .. }
+        | TensorError::UnsupportedOperation { .. }
+        | TensorError::InferenceOnly { .. } => ErrorKind::UnsupportedOperation,
         TensorError::DeviceUnavailable { .. } => ErrorKind::BackendUnavailable,
         TensorError::Backend { .. } => ErrorKind::Backend,
         _ => ErrorKind::Internal,
@@ -373,5 +532,59 @@ mod tests {
             before: "layers[2]".into(),
         };
         assert_eq!(cancelled.kind(), ErrorKind::Cancelled);
+    }
+
+    /// The backend errors of the transformer ops (#146, from PR 178): `InvalidValue` (a position
+    /// or `past` out of range, a bad `freq_factors` value) is `InvalidInput`, `InferenceOnly` (a
+    /// tracked input) is `UnsupportedOperation`; both name the node.
+    #[test]
+    fn transformer_op_errors() {
+        let node = |source| RuntimeError::Node {
+            node: "layers[0]/attn".into(),
+            op: "transformer.attention".into(),
+            source,
+        };
+        let invalid = node(TensorError::InvalidValue {
+            op: "attention",
+            reason: "past 9 + seq 1 exceeds max_ctx 8".into(),
+        });
+        assert_eq!(invalid.kind(), ErrorKind::InvalidInput);
+        assert_eq!(invalid.node(), Some("layers[0]/attn"));
+        assert!(invalid.to_string().contains("layers[0]/attn"));
+        let tracked = node(TensorError::InferenceOnly {
+            op: "attention",
+            input: "q",
+        });
+        assert_eq!(tracked.kind(), ErrorKind::UnsupportedOperation);
+        assert_eq!(tracked.node(), Some("layers[0]/attn"));
+    }
+
+    /// Weight problems that are about memory are `OutOfMemory` (runtime.md §5).
+    #[test]
+    fn weight_memory_kinds() {
+        let weight = |problem| RuntimeError::Weight {
+            tensor: "w".into(),
+            problem,
+        };
+        let large = weight(WeightProblem::TooLarge {
+            what: "the tensor",
+            bytes: 10,
+            limit: 10,
+            device: "vulkan:0".into(),
+        });
+        assert_eq!(large.kind(), ErrorKind::OutOfMemory);
+        assert!(large.to_string().contains("vulkan:0"), "{large}");
+        let alloc = weight(WeightProblem::Allocation { bytes: 1 << 40 });
+        assert_eq!(alloc.kind(), ErrorKind::OutOfMemory);
+        let rows = weight(WeightProblem::RowLength {
+            format: "Q4_K".into(),
+            row_len: 128,
+            block_size: 256,
+        });
+        assert_eq!(rows.kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            RuntimeError::LoadCancelled { before: "w".into() }.kind(),
+            ErrorKind::Cancelled
+        );
     }
 }

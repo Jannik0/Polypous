@@ -15,7 +15,7 @@ use polypous_formats::safetensors::{
     self, Dtype as StorageDtype, SafetensorsFile, ShardedSafetensors, WriteTensor,
 };
 use polypous_ir::BindError;
-use polypous_runtime::{Plan, PlanOptions, RunOptions, RuntimeError, WeightFile};
+use polypous_runtime::{Plan, PlanOptions, RunOptions, RuntimeError, WeightFile, WeightProblem};
 use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancellationToken;
@@ -171,6 +171,7 @@ fn runtime_error(prefix: &str, error: RuntimeError, weights: Option<&Path>) -> E
         Rk::UnsupportedModel => ErrorKind::UnsupportedModel,
         Rk::UnsupportedOperation => ErrorKind::UnsupportedOperation,
         Rk::Io => ErrorKind::Io,
+        Rk::OutOfMemory => ErrorKind::OutOfMemory,
         Rk::BackendUnavailable => ErrorKind::BackendUnavailable,
         Rk::Backend => ErrorKind::Backend,
         Rk::Cancelled => ErrorKind::Cancelled,
@@ -208,9 +209,27 @@ fn runtime_error(prefix: &str, error: RuntimeError, weights: Option<&Path>) -> E
                 out = out.with_file(path);
             }
         }
-        RuntimeError::Weight { tensor, .. } | RuntimeError::WeightUpload { tensor, .. } => {
+        RuntimeError::GgufFile { source } => {
+            // formats.md §2.5: the file and the tensor as context (the key is in the message).
+            if let Some(tensor) = source.tensor() {
+                out = out.with_tensor(tensor);
+            }
+            if let Some(path) = source.path() {
+                out = out.with_file(path);
+            }
+        }
+        RuntimeError::Weight { tensor, problem } => {
+            out = out.with_tensor(tensor.clone());
+            if let WeightProblem::TooLarge { device, .. } = problem {
+                out = out.with_device(device.clone());
+            }
+        }
+        RuntimeError::WeightUpload { tensor, .. }
+        | RuntimeError::WeightQuant { tensor, .. }
+        | RuntimeError::HostTransform { tensor, .. } => {
             out = out.with_tensor(tensor.clone());
         }
+        RuntimeError::FreqFactors { param, .. } => out = out.with_tensor(param.clone()),
         RuntimeError::Bind(bind) => match bind {
             BindError::Missing { name, .. }
             | BindError::Unknown { name, .. }
@@ -771,5 +790,101 @@ impl fmt::Debug for Model {
             .field("compute_dtype", &self.inner.info.compute_dtype)
             .field("closed", &closed)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use polypous_formats::gguf::GgufFile;
+
+    use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/small/gguf/{name}.gguf"))
+    }
+
+    /// The runtime error of opening a GGUF file of a weight map.
+    fn gguf_runtime_error(path: &Path) -> RuntimeError {
+        let source = GgufFile::open(path).expect_err("the fixture is not a valid GGUF file");
+        RuntimeError::GgufFile { source }
+    }
+
+    /// formats.md §2.5's mapping at the facade (public-api.md §1.5's error table), one case per
+    /// group: `Io` → `Io`; `UnsupportedVersion`, `BigEndian`, `UnknownGgmlType`, `SplitFile` →
+    /// `UnsupportedModel`; every other kind → `InvalidInput`; the file and the tensor as context.
+    #[test]
+    fn gguf_errors_map_to_facade_kinds() {
+        let missing = fixture("does_not_exist");
+        let error = runtime_error(
+            "Could not load the model",
+            gguf_runtime_error(&missing),
+            None,
+        );
+        assert_eq!(error.kind, ErrorKind::Io);
+        assert_eq!(
+            error.context.file.as_deref(),
+            Some(missing.display().to_string().as_str())
+        );
+
+        for (name, tensor) in [
+            ("err_version_1", None),
+            ("err_big_endian", None),
+            ("err_type_44", Some("t1")),
+            ("err_split_count_2", None),
+        ] {
+            let path = fixture(name);
+            let error = runtime_error("Could not load the model", gguf_runtime_error(&path), None);
+            assert_eq!(error.kind, ErrorKind::UnsupportedModel, "{name}");
+            assert_eq!(
+                error.context.file.as_deref(),
+                Some(path.display().to_string().as_str()),
+                "{name}"
+            );
+            assert_eq!(error.context.tensor.as_deref(), tensor, "{name}");
+            assert!(
+                error.message.starts_with("Could not load the model: "),
+                "{name}"
+            );
+        }
+
+        for name in [
+            "err_too_many_tensors",
+            "err_partial_block",
+            "err_duplicate_key",
+        ] {
+            let path = fixture(name);
+            let error = runtime_error("Could not load the model", gguf_runtime_error(&path), None);
+            assert_eq!(error.kind, ErrorKind::InvalidInput, "{name}");
+            assert_eq!(
+                error.context.file.as_deref(),
+                Some(path.display().to_string().as_str()),
+                "{name}"
+            );
+        }
+    }
+
+    /// The runtime's new kinds at the facade: a weight too large for the device is
+    /// `OutOfMemory` with the tensor and the device; a cancelled load is `Cancelled`.
+    #[test]
+    fn weight_errors_map_to_facade_kinds() {
+        let large = RuntimeError::Weight {
+            tensor: "blk.0.ffn_up.weight".into(),
+            problem: WeightProblem::TooLarge {
+                what: "one row",
+                bytes: 1 << 31,
+                limit: 1 << 30,
+                device: "vulkan:0".into(),
+            },
+        };
+        let error = runtime_error("Could not load the model", large, None);
+        assert_eq!(error.kind, ErrorKind::OutOfMemory);
+        assert_eq!(error.context.tensor.as_deref(), Some("blk.0.ffn_up.weight"));
+        assert_eq!(error.context.device.as_deref(), Some("vulkan:0"));
+
+        let cancelled = RuntimeError::LoadCancelled { before: "w".into() };
+        let error = runtime_error("Could not load the model", cancelled, None);
+        assert_eq!(error.kind, ErrorKind::Cancelled);
     }
 }
