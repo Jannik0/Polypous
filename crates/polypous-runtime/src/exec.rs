@@ -879,7 +879,7 @@ impl Run<'_> {
         let mut kv_entries = [0usize; 2];
         let mut past = None;
         if let Some(cache) = cache {
-            past = Some(self.node_past(id, step, bound)?);
+            past = Some(self.checked_past(id, step, bound)?);
             for (k, (input, _)) in cache.iter().enumerate() {
                 let Some(OpInput::One(o)) = step.inputs.get(*input) else {
                     return Err(RuntimeError::internal(format!(
@@ -1115,16 +1115,6 @@ impl Run<'_> {
                 filled,
             }),
         }
-    }
-
-    /// `past` of the attention step about to run.
-    fn node_past(
-        &mut self,
-        id: &str,
-        step: &OpStep,
-        bound: &polypous_ir::BoundOp,
-    ) -> Result<(usize, usize)> {
-        self.checked_past(id, step, bound)
     }
 
     /// §3 step 5: every attention node with a cache whose `past` is a graph input, in plan order
