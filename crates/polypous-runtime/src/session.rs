@@ -68,6 +68,16 @@ impl Session {
     /// strictly below the device's largest buffer (`OutOfMemory`). Then each entry is allocated
     /// once, as zeros of its dtype; a failed allocation releases the others (`OutOfMemory`).
     pub fn new(model: Arc<Model>, state_dims: &[(&str, u64)]) -> Result<Session> {
+        Self::with_limit(model, state_dims, None)
+    }
+
+    /// [`Session::new`], with the device's largest buffer replaced by `limit` in unit tests (the
+    /// CPU has no limit).
+    fn with_limit(
+        model: Arc<Model>,
+        state_dims: &[(&str, u64)],
+        limit: Option<usize>,
+    ) -> Result<Session> {
         let plan = model.plan();
         let analysis = plan.analysis();
         let session_error = |problem| RuntimeError::Session { problem };
@@ -107,12 +117,15 @@ impl Session {
         }
 
         // 2. Every shape and size, before anything is allocated.
-        let limit = kernel_access::max_buffer_bytes(plan.device()).map_err(|source| {
-            RuntimeError::DeviceUnavailable {
-                device: plan.device().to_string(),
-                source,
-            }
-        })?;
+        let limit = match limit {
+            Some(limit) => limit,
+            None => kernel_access::max_buffer_bytes(plan.device()).map_err(|source| {
+                RuntimeError::DeviceUnavailable {
+                    device: plan.device().to_string(),
+                    source,
+                }
+            })?,
+        };
         let value_of = |s: &str| given.get(s).and_then(|&v| i64::try_from(v).ok());
         let mut shapes = Vec::with_capacity(analysis.state.len());
         for entry in &analysis.state {
@@ -274,16 +287,9 @@ impl Session {
                         self.filled[k] = *past;
                     }
                 }
-                let kind = err.kind();
-                // A device error leaves the buffers untrusted; a cache lost inside a failed
-                // node (only a device error or a bug can do that) has to be reallocated.
-                let device = matches!(
-                    kind,
-                    ErrorKind::Backend | ErrorKind::OutOfMemory | ErrorKind::Internal
-                );
                 let lost = self.state.iter().any(Option::is_none);
-                if device || lost {
-                    self.needs_reset = Some(if device { kind } else { ErrorKind::Internal });
+                self.needs_reset = reset_after(err.kind(), lost);
+                if self.needs_reset.is_some() {
                     tracing::warn!(error = %err, "the session needs a reset");
                 }
                 Err(err)
@@ -352,5 +358,117 @@ impl Session {
         }
         self.filled.iter_mut().for_each(|f| *f = (*f).min(n));
         Ok(())
+    }
+}
+
+/// Whether a failed call leaves the session needing a reset (§7.4), and the kind it reports: after
+/// a `Backend`, `OutOfMemory` or `Internal` error the device buffers can't be trusted; a cache
+/// lost inside a failed node (only a device error or a bug can do that) must be reallocated too.
+fn reset_after(kind: ErrorKind, lost: bool) -> Option<ErrorKind> {
+    match kind {
+        ErrorKind::Backend | ErrorKind::OutOfMemory | ErrorKind::Internal => Some(kind),
+        _ if lost => Some(ErrorKind::Internal),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use polypous_backend::device::DeviceId;
+    use polypous_ir::Graph;
+
+    use super::*;
+    use crate::{Plan, PlanOptions};
+
+    /// One f32 state entry `[n]`.
+    fn model() -> Arc<Model> {
+        let graph = Graph::from_json(
+            br#"{
+              "format": "polypous.graph", "format_version": 1, "opsets": { "core": 1 },
+              "dims": { "n": {} },
+              "inputs": [ { "name": "x", "dtype": "f32", "shape": ["n"] } ],
+              "state": [ { "name": "s", "dtype": "f32", "shape": ["n"], "init": "zeros" } ],
+              "outputs": [ { "name": "y", "value": "add" } ],
+              "state_updates": { "s": "add" },
+              "nodes": [ { "id": "add", "op": "core.add", "inputs": { "a": "s", "b": "x" } } ]
+            }"#,
+        )
+        .expect("valid graph");
+        let plan = Plan::new(&graph, PlanOptions::new(DeviceId::Cpu)).expect("plan");
+        Arc::new(Model::without_weights(plan).expect("model"))
+    }
+
+    /// §7.1 step 2: an entry strictly below the device's largest buffer. 15 f32 values (60
+    /// bytes) fit a limit of 61; 16 values (64 bytes) don't fit 64.
+    #[test]
+    fn state_entries_at_and_past_the_largest_buffer() {
+        assert!(Session::with_limit(model(), &[("n", 15)], Some(61)).is_ok());
+        assert!(Session::with_limit(model(), &[("n", 16)], Some(65)).is_ok());
+        let err = Session::with_limit(model(), &[("n", 16)], Some(64)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::OutOfMemory);
+        assert!(
+            matches!(
+                &err,
+                RuntimeError::Session {
+                    problem: SessionProblem::StateTooLarge { entry, bytes: 64, limit: 64, .. }
+                } if entry == "s"
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// §7.4: after a device error every call fails with `InvalidInput` naming the original kind,
+    /// until `reset`.
+    #[test]
+    fn device_errors_need_a_reset() {
+        for kind in [
+            ErrorKind::Backend,
+            ErrorKind::OutOfMemory,
+            ErrorKind::Internal,
+        ] {
+            assert_eq!(reset_after(kind, false), Some(kind));
+        }
+        for kind in [
+            ErrorKind::InvalidInput,
+            ErrorKind::Cancelled,
+            ErrorKind::UnsupportedOperation,
+        ] {
+            assert_eq!(reset_after(kind, false), None);
+            assert_eq!(reset_after(kind, true), Some(ErrorKind::Internal));
+        }
+        let mut session = Session::new(model(), &[("n", 2)]).expect("session");
+        session.needs_reset = Some(ErrorKind::Backend);
+        let x = || {
+            let bytes = [1.0f32, 2.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+            let data =
+                polypous_backend::TensorData::new(polypous_backend::DType::F32, vec![2], bytes)
+                    .expect("data");
+            vec![(
+                "x".to_owned(),
+                DynTensor::from_data(&data, DeviceId::Cpu).expect("x"),
+            )]
+        };
+        let err = session
+            .run(x(), None, &RunOptions::default())
+            .expect_err("needs a reset");
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert!(
+            matches!(
+                &err,
+                RuntimeError::Session {
+                    problem: SessionProblem::NeedsReset {
+                        kind: ErrorKind::Backend
+                    }
+                }
+            ),
+            "{err:?}"
+        );
+        // A lost value (as after a failed node) is reallocated by `reset`.
+        session.state[0] = None;
+        session.reset().expect("reset");
+        assert_eq!(session.needs_reset(), None);
+        session
+            .run(x(), None, &RunOptions::default())
+            .expect("a call after the reset");
     }
 }
