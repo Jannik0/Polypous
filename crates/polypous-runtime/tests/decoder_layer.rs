@@ -42,9 +42,10 @@ fn tensor_of(file: &SafetensorsFile, name: &str, device: DeviceId) -> DynTensor 
     tensor(dtype, view.info().shape(), view.data().to_vec(), device)
 }
 
-/// The largest error of a case on a device, as a fraction of the tolerance, or `None` if the
-/// device lacks the cache dtype.
-fn run_case(case: &str, device: DeviceId) -> Option<f64> {
+/// The largest error of a case on a device, as a fraction of the tolerance (over every element of
+/// every step, out-of-tolerance ones included), or `None` if the device lacks the cache dtype; and
+/// the case's failures. Steps continue after an element misses the tolerance.
+fn run_case(case: &str, device: DeviceId, failures: &mut Vec<String>) -> Option<f64> {
     let dir = model_dir();
     let sidecar = read_json(&dir.join(format!("{case}.json")));
     let graph =
@@ -87,6 +88,8 @@ fn run_case(case: &str, device: DeviceId) -> Option<f64> {
         sidecar["tolerance"]["rtol"].as_f64().unwrap(),
     );
     let mut worst = 0.0f64;
+    let mut missed = 0usize;
+    let mut first_miss = None;
     for step in sidecar["steps"].as_array().unwrap() {
         let name = step["name"].as_str().unwrap();
         let inputs = vec![
@@ -109,11 +112,18 @@ fn run_case(case: &str, device: DeviceId) -> Option<f64> {
         for (k, (&a, &e)) in actual.iter().zip(&expected).enumerate() {
             let allowed = atol + rtol * f64::from(e).abs();
             let err = (f64::from(a) - f64::from(e)).abs();
-            assert!(
-                err <= allowed,
-                "{case}/{name} on {device}: element {k} is {a}, expected {e} (allowed {allowed:.3e})"
-            );
-            worst = worst.max(err / allowed);
+            // NaN counts as outside.
+            if err.is_nan() || err > allowed {
+                missed += 1;
+                first_miss.get_or_insert_with(|| {
+                    format!("{name}: element {k} is {a}, expected {e} (allowed {allowed:.3e})")
+                });
+            }
+            worst = worst.max(if err.is_nan() {
+                f64::INFINITY
+            } else {
+                err / allowed
+            });
         }
         // runtime.md §7.3: after a successful call, `filled` is past + seq.
         let end = step["past"].as_u64().unwrap() + step["seq"].as_u64().unwrap();
@@ -123,29 +133,61 @@ fn run_case(case: &str, device: DeviceId) -> Option<f64> {
             assert_eq!(session.state_entry(name).unwrap().dtype(), cache_dtype);
         }
     }
+    if let Some(first) = first_miss {
+        failures.push(format!(
+            "decoder_layer/{case} on {device}: {missed} element(s) outside the tolerance, the first {first}"
+        ));
+    }
     Some(worst)
 }
 
-fn run_on(device: DeviceId) {
+/// Both cases on `device`, each to its end (a panic, an unexpected error, counts as a failure of
+/// that case); prints a SUMMARY line per case and returns the failures.
+fn run_on(device: DeviceId) -> Vec<String> {
+    let mut failures = Vec::new();
     for case in ["kv_f32", "kv_f16"] {
-        if let Some(worst) = run_case(case, device) {
-            eprintln!(
-                "SUMMARY decoder_layer/{case} {device}: largest error {worst:.3e} of the tolerance"
-            );
+        let mut case_failures = Vec::new();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_case(case, device, &mut case_failures)
+        }));
+        match result {
+            Ok(Some(worst)) => eprintln!(
+                "SUMMARY decoder_layer/{case} {device}: largest error {worst:.3e} of the tolerance{}",
+                if case_failures.is_empty() {
+                    ""
+                } else {
+                    " (FAILED)"
+                }
+            ),
+            Ok(None) => {}
+            Err(_) => case_failures.push(format!(
+                "decoder_layer/{case} on {device}: panicked (see the message above)"
+            )),
         }
+        failures.extend(case_failures);
     }
+    failures
+}
+
+fn fail_if_any(failures: &[String]) {
+    assert!(
+        failures.is_empty(),
+        "{} failure(s):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]
 fn decoder_layer_session_matches_pytorch_on_cpu() {
-    run_on(DeviceId::Cpu);
+    fail_if_any(&run_on(DeviceId::Cpu));
 }
 
+/// Every GPU device; the test fails at the end, listing every failing device and case.
 #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
 #[test]
 #[ignore = "gpu"]
 fn decoder_layer_session_matches_pytorch_on_gpus() {
-    for device in gpu_devices() {
-        run_on(device);
-    }
+    let failures: Vec<String> = gpu_devices().into_iter().flat_map(run_on).collect();
+    fail_if_any(&failures);
 }

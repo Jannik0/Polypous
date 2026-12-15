@@ -31,9 +31,21 @@ const CPU: DeviceId = DeviceId::Cpu;
 // ---------------------------------------------------------------------------------------------
 // Files.
 
-/// A fresh directory for one test's files.
+/// A fresh directory for one test's files. `test` may contain a device id (`cuda:0`): every
+/// character but ASCII letters, digits, `-` and `_` becomes `-`, since Windows paths forbid `:`
+/// and others.
 fn temp_dir(test: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    let test: String = test
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
     let dir = std::env::temp_dir().join(format!(
         "polypous-weight-map-{}-{test}-{}",
         std::process::id(),
@@ -402,11 +414,41 @@ fn quantized_linear_and_embedding_match_the_dequantized_graph_on_cpu() {
 #[ignore = "gpu"]
 #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
 fn quantized_linear_and_embedding_match_the_dequantized_graph_on_gpus() {
+    // Every format on every device; the test fails at the end, listing each failing pair (the
+    // panic message of each is printed above).
+    let mut failures = Vec::new();
     for device in gpu_devices() {
         for ty in NATIVE {
-            compare_quantized(ty, device, &ROWS);
+            let run = std::panic::catch_unwind(|| compare_quantized(ty, device, &ROWS));
+            match run {
+                Ok(()) => eprintln!("SUMMARY quantized {ty} {device}: within the tolerance"),
+                Err(_) => {
+                    eprintln!("SUMMARY quantized {ty} {device}: FAILED");
+                    failures.push(format!("{ty} on {device}"));
+                }
+            }
         }
     }
+    assert!(
+        failures.is_empty(),
+        "{} failure(s) (messages above): {}",
+        failures.len(),
+        failures.join(", ")
+    );
+}
+
+/// Temp-dir names built from device ids are valid on Windows (`cuda:0` has a `:`).
+#[test]
+fn temp_dir_names_are_valid_paths() {
+    let dir = temp_dir("cmp-Q8_0-cuda:0 vulkan:1/x\\y*?");
+    let name = dir.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(
+        name.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+        "{name}"
+    );
+    assert!(name.contains("cmp-Q8_0-cuda-0-vulkan-1-x-y--"), "{name}");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// runtime.md §7: sessions of one model may run concurrently, so a model with quantized and

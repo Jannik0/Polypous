@@ -92,11 +92,35 @@ fn in_use(device: DeviceId) -> (i64, Option<u64>) {
     }
 }
 
-/// Runs the `decoder_layer` fixture (f32 KV cache, max_ctx 64) as a prefill and decode steps on
-/// `device`; checks after every decode step that both caches keep their buffer, and that the
-/// memory in use after the warm-up steps doesn't change. Returns (memory after the warm-up, after
-/// the last step, the cache buffer).
-fn decode(device: DeviceId) -> (i64, i64, String) {
+/// Repeats of one decode step at a fixed position, after the growing steps: every repeat has the
+/// same shapes, so memory a cache keeps per new kernel shape stays constant there, and a leak
+/// doesn't.
+const REPEATS: usize = 50;
+
+/// `first`, `last`, the step count and the set of per-step differences of `sizes`, for a failure.
+fn compact(sizes: &[i64]) -> String {
+    let diffs: std::collections::BTreeSet<i64> = sizes.windows(2).map(|w| w[1] - w[0]).collect();
+    format!(
+        "{} → {} bytes over {} steps, per-step differences {diffs:?}",
+        sizes.first().copied().unwrap_or(0),
+        sizes.last().copied().unwrap_or(0),
+        sizes.len()
+    )
+}
+
+/// Runs the `decoder_layer` fixture (f32 KV cache, max_ctx 64) on `device` as a prefill, decode
+/// steps with a growing key length, [`REPEATS`] decode steps at one fixed position, a reset and a
+/// prefill after it. Checks that both caches keep their buffer throughout, that the memory in use
+/// is constant over the growing steps after the warm-up, over the repeats and across the reset,
+/// and that the reset gives zeros. Prints its `IN_PLACE`, `REPEAT`, `RESET` and `AUXILIARY` lines
+/// and returns every failure (empty if it passed); it continues after a failed check.
+fn decode(device: DeviceId) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut check = |ok: bool, message: String| {
+        if !ok {
+            failures.push(format!("{device}: {message}"));
+        }
+    };
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/small/models/decoder_layer");
     let graph = Graph::from_json(&std::fs::read(dir.join("model.graph.json")).unwrap()).unwrap();
@@ -124,22 +148,22 @@ fn decode(device: DeviceId) -> (i64, i64, String) {
     };
     let first = identity(&session);
     step(&mut session, 5, 0, 1);
-    assert_eq!(
-        identity(&session),
-        first,
-        "{device}: the prefill copied a cache"
+    check(
+        identity(&session) == first,
+        "the prefill copied a cache".into(),
     );
+
+    // Growing key lengths.
     let mut warm = 0;
-    // Allocated before measuring: its own growth would count on the CPU.
+    // Allocated before measuring: their own growth would count on the CPU.
     let mut sizes = Vec::with_capacity(DECODE_STEPS);
     let mut auxiliary = Vec::with_capacity(DECODE_STEPS);
+    let mut copied = None;
     for k in 0..DECODE_STEPS {
         step(&mut session, 1, 5 + k as i64, 100 + k as u64);
-        assert_eq!(
-            identity(&session),
-            first,
-            "{device}: decode step {k} copied a cache"
-        );
+        if copied.is_none() && identity(&session) != first {
+            copied = Some(k);
+        }
         let (used, aux) = in_use(device);
         if let Some(aux) = aux {
             auxiliary.push(aux);
@@ -151,41 +175,33 @@ fn decode(device: DeviceId) -> (i64, i64, String) {
             sizes.push(used);
         }
     }
-    assert_eq!(session.min_filled(), Some(5 + DECODE_STEPS));
-    assert!(
-        sizes.iter().all(|&s| s == warm),
-        "{device}: memory in use changed between decode steps: {sizes:?}"
-    );
-    // runtime.md §7.5: `reset` writes zeros into the same buffers, with no new allocation.
-    let (before_reset, _) = in_use(device);
-    session.reset().unwrap();
-    let (after_reset, _) = in_use(device);
-    assert_eq!(
-        identity(&session),
-        first,
-        "{device}: reset reallocated a cache"
-    );
-    assert_eq!(
-        after_reset, before_reset,
-        "{device}: memory in use changed across reset"
-    );
-    assert_eq!(session.min_filled(), Some(0));
-    for name in ["k_cache", "v_cache"] {
-        assert!(
-            read_f32(session.state_entry(name).unwrap())
-                .iter()
-                .all(|&v| v == 0.0),
-            "{device}: {name} is not zero after reset"
-        );
+    if let Some(k) = copied {
+        check(false, format!("decode step {k} copied a cache"));
     }
-    step(&mut session, 5, 0, 1);
-    assert_eq!(
-        identity(&session),
-        first,
-        "{device}: the prefill after reset copied a cache"
+    check(
+        session.min_filled() == Some(5 + DECODE_STEPS),
+        format!(
+            "filled is {:?} after the decode steps",
+            session.min_filled()
+        ),
     );
+    let last = sizes.last().copied().unwrap_or(warm);
     eprintln!(
-        "RESET {device}: memory in use {before_reset} bytes before reset, {after_reset} after; same cache buffers"
+        "IN_PLACE {device}: memory in use {warm} bytes after {WARM_UP} decode steps, {last} after \
+         {DECODE_STEPS}; k_cache buffer {} throughout{}",
+        first.0,
+        if copied.is_some() {
+            " (NOT: copied)"
+        } else {
+            ""
+        }
+    );
+    check(
+        sizes.iter().all(|&s| s == warm),
+        format!(
+            "memory in use changed between decode steps: {}",
+            compact(&sizes)
+        ),
     );
     if let (Some(a), Some(b)) = (auxiliary.first(), auxiliary.last()) {
         eprintln!(
@@ -193,29 +209,109 @@ fn decode(device: DeviceId) -> (i64, i64, String) {
              (launch metadata of new kernel shapes; not checked)"
         );
     }
-    (warm, *sizes.last().unwrap(), first.0)
+
+    // The same shapes every step: one position, written again and again.
+    let p = 5 + DECODE_STEPS;
+    let mut repeat_sizes = Vec::with_capacity(REPEATS);
+    let mut repeat_aux = Vec::with_capacity(REPEATS);
+    for r in 0..REPEATS {
+        session.truncate(p).unwrap();
+        step(&mut session, 1, p as i64, 1000 + r as u64);
+        let (used, aux) = in_use(device);
+        repeat_sizes.push(used);
+        if let Some(aux) = aux {
+            repeat_aux.push(aux);
+        }
+    }
+    check(
+        identity(&session) == first,
+        "a repeated step copied a cache".into(),
+    );
+    let aux_text = match (repeat_aux.first(), repeat_aux.last()) {
+        (Some(a), Some(b)) => format!("{a} → {b}"),
+        _ => "none (heap)".into(),
+    };
+    let what = if repeat_aux.is_empty() {
+        "heap"
+    } else {
+        "tensor pools"
+    };
+    eprintln!(
+        "REPEAT {device}: {what} {} bytes after the first repeat, {} after {REPEATS}; auxiliary {aux_text}",
+        repeat_sizes[0],
+        repeat_sizes[REPEATS - 1]
+    );
+    check(
+        repeat_sizes.iter().all(|&s| s == repeat_sizes[0]),
+        format!(
+            "memory in use changed between repeats of one shape (a leak): {}",
+            compact(&repeat_sizes)
+        ),
+    );
+
+    // runtime.md §7.5: `reset` writes zeros into the same buffers, with no new allocation.
+    let (before_reset, _) = in_use(device);
+    session.reset().unwrap();
+    let (after_reset, _) = in_use(device);
+    check(
+        identity(&session) == first,
+        "reset reallocated a cache".into(),
+    );
+    check(
+        after_reset == before_reset,
+        format!("memory in use changed across reset: {before_reset} → {after_reset}"),
+    );
+    check(
+        session.min_filled() == Some(0),
+        format!("filled is {:?} after reset", session.min_filled()),
+    );
+    for name in ["k_cache", "v_cache"] {
+        let zero = read_f32(session.state_entry(name).unwrap())
+            .iter()
+            .all(|&v| v == 0.0);
+        check(zero, format!("{name} is not zero after reset"));
+    }
+    step(&mut session, 5, 0, 1);
+    check(
+        identity(&session) == first,
+        "the prefill after reset copied a cache".into(),
+    );
+    eprintln!(
+        "RESET {device}: memory in use {before_reset} bytes before reset, {after_reset} after"
+    );
+    failures
+}
+
+/// [`decode`] on `device`, with a panic (an unexpected error) counted as a failure.
+fn decode_or_failure(device: DeviceId) -> Vec<String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(device)))
+        .unwrap_or_else(|_| vec![format!("{device}: panicked (see the message above)")])
+}
+
+fn fail_if_any(failures: &[String]) {
+    assert!(
+        failures.is_empty(),
+        "{} failure(s):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]
 fn kv_cache_is_written_in_place_on_cpu() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let (warm, last, buffer) = decode(DeviceId::Cpu);
-    eprintln!(
-        "IN_PLACE cpu: heap in use {warm} bytes after {WARM_UP} decode steps, {last} after {DECODE_STEPS}; \
-         k_cache buffer {buffer} throughout"
-    );
+    fail_if_any(&decode_or_failure(DeviceId::Cpu));
 }
 
+/// Every GPU device; the test fails at the end, listing every failing device.
 #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
 #[test]
 #[ignore = "gpu"]
 fn kv_cache_is_written_in_place_on_gpus() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    for device in gpu_devices() {
-        let (warm, last, buffer) = decode(device);
-        eprintln!(
-            "IN_PLACE {device}: tensor pools in use {warm} bytes after {WARM_UP} decode steps, {last} after \
-             {DECODE_STEPS}; k_cache buffer {buffer} throughout"
-        );
-    }
+    let failures: Vec<String> = gpu_devices()
+        .into_iter()
+        .flat_map(decode_or_failure)
+        .collect();
+    fail_if_any(&failures);
 }
