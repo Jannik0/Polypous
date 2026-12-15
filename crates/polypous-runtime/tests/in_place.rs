@@ -1,8 +1,13 @@
 //! The in-place KV cache (runtime.md §7.2): a session's decode steps write into the same cache
 //! buffer, and the memory in use doesn't grow per step. On the CPU the memory is the heap, counted
-//! by this binary's global allocator; on a GPU it is the device's pools, read through
+//! by this binary's global allocator; on a GPU it is the device's tensor pools, read through
 //! `polypous-backend`'s test-only queries (feature `test-memory-queries`), which also give the
-//! buffer identity. Its own test binary: the allocator counts every thread of the process.
+//! buffer identity. CubeCL's auxiliary memory (the uniform buffers of kernel launches) is
+//! reported but not checked: it caches launch metadata per new kernel shape, and every decode step
+//! has a new key length (it stays constant when a step repeats a shape).
+//!
+//! Its own test binary, and its tests hold a lock: the allocator counts every thread of the
+//! process.
 //!
 //! ```text
 //! cargo test -p polypous-runtime --test in_place -- --nocapture
@@ -17,6 +22,7 @@ mod support;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use polypous_backend::device::DeviceId;
@@ -69,15 +75,19 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
+/// Held by every test: a test on another thread would allocate while the CPU test counts.
+static SERIAL: Mutex<()> = Mutex::new(());
+
 const MAX_CTX: u64 = 64;
 const DECODE_STEPS: usize = 24;
 const WARM_UP: usize = 4;
 
-/// The memory in use on `device`: its pools on a GPU, the heap on the CPU.
-fn in_use(device: DeviceId) -> i64 {
+/// The memory in use on `device`: its tensor pools on a GPU, the heap on the CPU; and on a GPU
+/// the auxiliary memory (reported only).
+fn in_use(device: DeviceId) -> (i64, Option<u64>) {
     match memory_in_use(device).unwrap() {
-        Some(bytes) => bytes as i64,
-        None => LIVE.load(Ordering::Relaxed),
+        Some(m) => (m.pools as i64, Some(m.auxiliary)),
+        None => (LIVE.load(Ordering::Relaxed), None),
     }
 }
 
@@ -121,6 +131,7 @@ fn decode(device: DeviceId) -> (i64, i64, String) {
     let mut warm = 0;
     // Allocated before measuring: its own growth would count on the CPU.
     let mut sizes = Vec::with_capacity(DECODE_STEPS);
+    let mut auxiliary = Vec::with_capacity(DECODE_STEPS);
     for k in 0..DECODE_STEPS {
         step(&mut session, 1, 5 + k as i64, 100 + k as u64);
         assert_eq!(
@@ -128,7 +139,10 @@ fn decode(device: DeviceId) -> (i64, i64, String) {
             first,
             "{device}: decode step {k} copied a cache"
         );
-        let used = in_use(device);
+        let (used, aux) = in_use(device);
+        if let Some(aux) = aux {
+            auxiliary.push(aux);
+        }
         if k + 1 == WARM_UP {
             warm = used;
         }
@@ -141,11 +155,18 @@ fn decode(device: DeviceId) -> (i64, i64, String) {
         sizes.iter().all(|&s| s == warm),
         "{device}: memory in use changed between decode steps: {sizes:?}"
     );
+    if let (Some(a), Some(b)) = (auxiliary.first(), auxiliary.last()) {
+        eprintln!(
+            "AUXILIARY {device}: {a} bytes after the first decode step, {b} after the last \
+             (launch metadata of new kernel shapes; not checked)"
+        );
+    }
     (warm, *sizes.last().unwrap(), first.0)
 }
 
 #[test]
 fn kv_cache_is_written_in_place_on_cpu() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let (warm, last, buffer) = decode(DeviceId::Cpu);
     eprintln!(
         "IN_PLACE cpu: heap in use {warm} bytes after {WARM_UP} decode steps, {last} after {DECODE_STEPS}; \
@@ -157,10 +178,11 @@ fn kv_cache_is_written_in_place_on_cpu() {
 #[test]
 #[ignore = "gpu"]
 fn kv_cache_is_written_in_place_on_gpus() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     for device in gpu_devices() {
         let (warm, last, buffer) = decode(device);
         eprintln!(
-            "IN_PLACE {device}: memory in use {warm} bytes after {WARM_UP} decode steps, {last} after \
+            "IN_PLACE {device}: tensor pools in use {warm} bytes after {WARM_UP} decode steps, {last} after \
              {DECODE_STEPS}; k_cache buffer {buffer} throughout"
         );
     }
