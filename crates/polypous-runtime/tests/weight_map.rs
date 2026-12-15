@@ -4,6 +4,8 @@
 //! host transforms, casts, progress and cancellation, and the GGUF error mapping (formats.md
 //! §2.5). Malformed or hostile maps must never panic.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
+
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -405,6 +407,32 @@ fn quantized_linear_and_embedding_match_the_dequantized_graph_on_gpus() {
             compare_quantized(ty, device, &ROWS);
         }
     }
+}
+
+/// runtime.md §7: sessions of one model may run concurrently, so a model with quantized and
+/// memory-mapped weights is shared between threads.
+#[test]
+fn models_are_send_and_sync() {
+    fn shared<T: Send + Sync>() {}
+    shared::<Model>();
+    let f = quant_files("threads", BlockType::Q8_0);
+    let model = load(&quant_graph(), CPU, &quant_map(&f)).unwrap();
+    std::thread::scope(|s| {
+        for k in 0..3 {
+            let model = &model;
+            s.spawn(move || {
+                let out = model
+                    .run(
+                        vec![("ids".into(), ids(1, k + 1, CPU))],
+                        vec![],
+                        &RunOptions::default(),
+                    )
+                    .unwrap();
+                assert_eq!(out.output("logits").unwrap().shape(), vec![1, k + 1, VOCAB]);
+            });
+        }
+    });
+    std::fs::remove_dir_all(&f.dir).ok();
 }
 
 #[test]
@@ -905,7 +933,7 @@ fn shapes_and_row_lengths() {
             "nodes": [ { "id": "fc", "op": "nn.linear", "inputs": { "x": "x" }, "params": { "weight": "w" } } ]
         }));
         // The file holds a valid tensor of whole blocks; the map claims `row_len`.
-        let stored: usize = (row_len as usize).div_ceil(ty.block_size()) * ty.block_size();
+        let stored: usize = row_len.div_ceil(ty.block_size()) * ty.block_size();
         let path = write_gguf(
             &dir,
             &format!("{}_{row_len}.gguf", ty.name()),

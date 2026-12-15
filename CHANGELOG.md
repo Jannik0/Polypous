@@ -7,6 +7,22 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Weights from a resolved weight map in `polypous-runtime` (#146, runtime.md §2):
+  `Model::from_weight_map` loads a `.polyp` definition's `ResolvedWeightMap` (GGUF or
+  safetensors files, each opened once and read through its memory map). Every entry is checked
+  against the graph and its file's header before any data is read: strict names, storage dtypes
+  (`F32`/`F16`/`BF16`, the native formats `Q8_0`, `Q4_K`, `Q5_K`, `Q6_K`, the GGUF fallback
+  types), shapes after the host transform, quantized row lengths, byte ranges, sizes with checked
+  arithmetic and the device's largest buffer (`OutOfMemory`). A native-format `weight` of
+  `nn.linear`/`nn.embedding` stays quantized (row chunks of `i32` words on a GPU, the file's
+  blocks in place on the CPU) and runs on `qmatvec`/`qmatmul`/`qget_rows`; any other use, a host
+  transform or a fallback type dequantizes it once when loading, with a warning. `LoadOptions`
+  gives both load paths a per-param progress callback and a cancellation token
+  (`Model::load_with`). New runtime errors and kinds: `OutOfMemory`, `GgufFile` (formats.md
+  §2.5's mapping, `gguf_error_kind`), `WeightQuant`, `QuantNode`, `HostTransform`,
+  `FreqFactors`, `LoadCancelled`; the backend's `InvalidValue` is `InvalidInput` and
+  `InferenceOnly` `UnsupportedOperation`. The facade maps them (`OutOfMemory`, the GGUF file and
+  tensor as context).
 - BOS/EOS defaults and pre-tokenizer patterns on the `.polyp` tokenizer component (ADR-0016,
   pipelines.md §2.3.7, §2.3.8, polyp-format.md §3.3, §11.2): `add_bos` and `add_eos` (bool or
   null) and `pre_tokenizers` (`tokenizer.ggml.pre` value → `{"pattern", "ignore_merges",
@@ -547,6 +563,9 @@ All notable changes to Polypous are documented here. The format follows
   budget and sidecars (`tools/ci/check_fixtures.py`) in the "Dependency boundary" job.
 
 ### Changed
+- `polypous-runtime`: a weight whose host buffer can't be allocated is `OutOfMemory` (was
+  `InvalidInput`), like a weight too large for the device (runtime.md §5); the messages of
+  unsupported and non-float weight dtypes name the quantized formats too (#146).
 - The `gguf` tokenizer no longer has built-in end-of-generation names, FIM name lists or a
   Phi-3 rule keyed on `general.name`: a definition gives them as data (pipelines.md §2.3.6).
   `Tokenizer::from_gguf` without lists uses only the file's EOG ids and token types.
