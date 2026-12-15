@@ -29,7 +29,9 @@ use polypous_formats::safetensors::{
 };
 use polypous_ir::names::expand_prefix;
 use polypous_polyp::source::{StorageDtype, WeightClass};
-use polypous_polyp::weights::{ResolvedTransform, ResolvedWeightMap, apply_host_transform};
+use polypous_polyp::weights::{
+    HOST_TRANSFORM_ALLOCATION_FAILED, ResolvedTransform, ResolvedWeightMap, apply_host_transform,
+};
 use polypous_quant::{BlockType, HostBlocks, QTensor, QuantFormat, dequantize_host};
 
 use crate::cancel::CancellationToken;
@@ -1060,11 +1062,22 @@ fn upload_values(
         (values, entry.shape.clone())
     } else {
         let shape: Vec<u64> = entry.shape.iter().map(|&d| d as u64).collect();
+        let values_len = values.len();
         let (values, shape) =
             apply_host_transform(entry.transform, values, shape).map_err(|reason| {
-                RuntimeError::HostTransform {
-                    tensor: name.to_owned(),
-                    reason,
+                if reason.starts_with(HOST_TRANSFORM_ALLOCATION_FAILED) {
+                    // An output buffer couldn't be reserved: `OutOfMemory` (runtime.md §5).
+                    weight_error(
+                        name,
+                        WeightProblem::Allocation {
+                            bytes: values_len.saturating_mul(4),
+                        },
+                    )
+                } else {
+                    RuntimeError::HostTransform {
+                        tensor: name.to_owned(),
+                        reason,
+                    }
                 }
             })?;
         let shape = shape

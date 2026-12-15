@@ -849,13 +849,30 @@ pub(crate) fn unmapped_tensors(
     unmapped.len()
 }
 
+/// The start of [`apply_host_transform`]'s error when an output buffer can't be reserved, so a
+/// caller can tell an allocation failure (`OutOfMemory`, runtime.md §5) from a transform that
+/// doesn't fit the tensor.
+pub const HOST_TRANSFORM_ALLOCATION_FAILED: &str = "could not allocate";
+
+/// A zero-filled or empty `f32` buffer of `len` values, reserved fallibly.
+fn reserve_f32(len: u64, what: &str) -> Result<Vec<f32>, String> {
+    let fail = || {
+        format!("{HOST_TRANSFORM_ALLOCATION_FAILED} {len} f32 values for the output of `{what}`")
+    };
+    let len = usize::try_from(len).map_err(|_| fail())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| fail())?;
+    Ok(out)
+}
+
 /// Applies a host transform (§10.3, §10.4) to `f32` values of `shape` (row-major). Pure; the
 /// runtime calls it after dequantizing or widening the entry's tensor.
 ///
 /// # Errors
 ///
 /// A transform whose shape rule the input doesn't meet, or values whose count doesn't match the
-/// shape.
+/// shape; an output buffer that can't be reserved (the message starts with
+/// [`HOST_TRANSFORM_ALLOCATION_FAILED`]).
 pub fn apply_host_transform(
     transforms: &[ResolvedTransform],
     mut values: Vec<f32>,
@@ -885,7 +902,7 @@ pub fn apply_host_transform(
                 let inner: u64 = shape[dim + 1..].iter().product();
                 let before: u64 = sizes[..*index].iter().sum();
                 let take = sizes[*index];
-                let mut out = Vec::with_capacity((outer * take * inner) as usize);
+                let mut out = reserve_f32(outer * take * inner, "split")?;
                 for o in 0..outer {
                     let base = (o * shape[*dim] + before) * inner;
                     out.extend_from_slice(&values[base as usize..(base + take * inner) as usize]);
@@ -894,7 +911,8 @@ pub fn apply_host_transform(
             }
             ResolvedTransform::Transpose => {
                 let (r, c) = (shape[0] as usize, shape[1] as usize);
-                let mut out = vec![0.0f32; values.len()];
+                let mut out = reserve_f32(values.len() as u64, "transpose")?;
+                out.resize(values.len(), 0.0);
                 for i in 0..r {
                     for j in 0..c {
                         out[j * r + i] = values[i * c + j];
@@ -907,7 +925,7 @@ pub fn apply_host_transform(
                 let in_strides: Vec<u64> =
                     (0..rank).map(|d| shape[d + 1..].iter().product()).collect();
                 let total = values.len();
-                let mut out = Vec::with_capacity(total);
+                let mut out = reserve_f32(total as u64, "permute")?;
                 let mut idx = vec![0u64; rank];
                 for _ in 0..total {
                     let src: u64 = (0..rank).map(|k| idx[k] * in_strides[dims[k]]).sum();
@@ -931,6 +949,25 @@ pub fn apply_host_transform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Output buffers are reserved fallibly: a reservation that can't succeed is an error that
+    /// starts with `HOST_TRANSFORM_ALLOCATION_FAILED`, not an abort.
+    #[test]
+    fn host_transform_buffers_are_reserved_fallibly() {
+        let err = reserve_f32(u64::MAX, "split").unwrap_err();
+        assert!(err.starts_with(HOST_TRANSFORM_ALLOCATION_FAILED), "{err}");
+        let err = reserve_f32((isize::MAX as u64) / 2, "transpose").unwrap_err();
+        assert!(err.starts_with(HOST_TRANSFORM_ALLOCATION_FAILED), "{err}");
+        assert_eq!(reserve_f32(3, "permute").unwrap().capacity(), 3);
+        // The transforms still give the same values.
+        let (v, s) = apply_host_transform(
+            &[ResolvedTransform::Transpose],
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            vec![2, 3],
+        )
+        .unwrap();
+        assert_eq!((v, s), (vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0], vec![3, 2]));
+    }
 
     #[test]
     fn ignore_patterns() {

@@ -92,9 +92,15 @@ files and the map are untrusted.
    squeezing): `WeightShape` naming the tensor, the declared and the stored shape. A quantized tensor
    also needs a last dim (row length) that is a multiple of its format's block size (32 for `Q8_0`,
    256 for the `_K` formats, the GGUF type's own block size for a fallback type), else `WeightShape`
-   naming the tensor, its format and the row length.
+   naming the tensor, its format and the row length. With a host transform (a weight map's), the
+   shape compared with the declared one is the transform's output shape for the entry's shape
+   (after its views), and the block-size check uses the stored row length, before the transform.
 4. **Checks before allocation.** Steps 1–3 run for every tensor, using only header metadata,
    before any tensor data is read or uploaded. Then, still before reading data, for each tensor:
+   - a weight map's entry must fit its file: the entry's tensor exists in the file with the
+     entry's storage dtype, and its byte range lies inside that tensor's data and starts on an
+     element (float) or row (quantized) boundary; otherwise `InvalidInput` naming the tensor and
+     the file (the map is malformed);
    - its element count and byte sizes are computed with checked arithmetic: the stored size (for a
      quantized format, `rows · (row length / block size) · block bytes`), and the size of what will
      be uploaded (the compute dtype, or the block bytes rounded up to whole `i32` words for a tensor
@@ -105,8 +111,11 @@ files and the map are untrusted.
      decision 4; one row that doesn't fit is an error). Every other tensor (a float param, a
      dequantized one) must itself be strictly below it. Otherwise `WeightTooLarge` naming the
      tensor, its size and the device's limit: CubeCL reports a too-large allocation only at the next
-     read, so it must never be attempted (spike of #129, question 4);
-   - host buffers are reserved fallibly.
+     read, so it must never be attempted (spike of #129, question 4). A tensor uploaded as `f32`
+     and cast on the device (an `F16`/`BF16` param widened on the host, or a dequantized one, with
+     another compute dtype; step 5) allocates that `f32` staging tensor too, so it must also be
+     strictly below the largest buffer (`WeightTooLarge` likewise);
+   - host buffers are reserved fallibly; a failed reservation is `OutOfMemory` naming the tensor.
 5. **Upload.** Each param is uploaded once, in the form its uses need (graph-ir.md §2.2):
    - **Quantized, kept quantized**: a native-format param without a host transform whose every use
      (after expanding repeats) is the `weight` of `nn.linear` or `nn.embedding`. Its block bytes go to the device unchanged, as
@@ -134,7 +143,9 @@ files and the map are untrusted.
    (graph-ir.md §3.4.1) is read once as `f32` values on the host, from the stored values widened
    exactly (or dequantized), before the cast of step 5, and every value must be finite and `> 0`;
    otherwise `InvalidInput` naming the param, a node using it and the first bad index, before the
-   param is uploaded. The `f32` values are kept with the model for the frequency tables.
+   param is uploaded. The `f32` values are kept with the model for the frequency tables, and the
+   param is uploaded as `f32` whatever the compute dtype, without the cast of step 5 (the op reads
+   it as `f32` values, as for a given one, §3.2).
 8. **Progress and cancellation (M3).** Loading takes an optional per-param callback and an optional
    cancellation token. Steps 1–4 (metadata only) run first. Then the params are uploaded one at a
    time in declaration order: the token is checked before each param (and a set token stops the
@@ -298,9 +309,9 @@ kinds of binding and device failures.
 | Graph validation (§1 step 1) | `InvalidGraph` |
 | Device lacks the compute dtype or a value dtype (§1 step 2), or an op reports an unsupported dtype or operation while running | `UnsupportedOperation` |
 | The device is not available (backend not compiled in, no such device) | `BackendUnavailable` |
-| Missing, extra, non-float or wrong-shape weight, or a quantized row length that isn't a multiple of the block size (§2) | `InvalidInput` |
+| Missing, extra, non-float or wrong-shape weight, a quantized row length that isn't a multiple of the block size, or a weight-map entry that doesn't fit its file (§2) | `InvalidInput` |
 | Storage other than `F32`/`F16`/`BF16`, a native quantized format or a fallback type (§2 step 2) | `UnsupportedModel` |
-| A weight (or a row chunk of a quantized one) not strictly below the device's largest buffer (§2 step 4); a state entry of a session likewise (§7.1) | `OutOfMemory` |
+| A weight (or a row chunk of a quantized one, or its `f32` staging tensor) not strictly below the device's largest buffer (§2 step 4); a state entry of a session likewise (§7.1); a host buffer for a weight that can't be reserved (§2 step 4) | `OutOfMemory` |
 | Weight file can't be read (I/O) | `Io` |
 | Weight file malformed or truncated (header, offsets, index) | `InvalidInput` |
 | Binding or device check of a call (§3) | `InvalidInput` |

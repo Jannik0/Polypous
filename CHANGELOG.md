@@ -566,6 +566,9 @@ All notable changes to Polypous are documented here. The format follows
 - `polypous-runtime`: a weight whose host buffer can't be allocated is `OutOfMemory` (was
   `InvalidInput`), like a weight too large for the device (runtime.md §5); the messages of
   unsupported and non-float weight dtypes name the quantized formats too (#146).
+- `polypous_polyp::weights::apply_host_transform` reserves its output buffers fallibly (`split`,
+  `transpose`, `permute`): a failed reservation is an error starting with
+  `HOST_TRANSFORM_ALLOCATION_FAILED`, which the runtime reports as `OutOfMemory` (#146).
 - The `gguf` tokenizer no longer has built-in end-of-generation names, FIM name lists or a
   Phi-3 rule keyed on `general.name`: a definition gives them as data (pipelines.md §2.3.6).
   `Tokenizer::from_gguf` without lists uses only the file's EOG ids and token types.
