@@ -8,9 +8,12 @@
 //! the list against the catalog). An attribute the analysis should have filled in but didn't is an
 //! internal error, never a panic.
 
+use std::sync::Arc;
+
 use polypous_backend::device::DeviceId;
 use polypous_backend::{DType, DynTensor, Scalar, TensorData, TensorError};
 use polypous_ir::{AttrValue, Attrs, BoundDim, BoundOp, Dtype, OpInfo};
+use polypous_quant::{Error as QuantError, QTensor};
 
 /// The value dtype of the backend for an IR dtype.
 pub(crate) fn to_backend_dtype(dtype: Dtype) -> DType {
@@ -144,10 +147,24 @@ pub(crate) enum OpMode<'a> {
     },
 }
 
+/// A param bound to an op node: a tensor in the compute dtype, or quantized blocks (only the
+/// `weight` of `nn.linear` and `nn.embedding`, graph-ir.md §2.2).
+pub(crate) enum ParamArg {
+    /// Boxed, like [`Arg::One`].
+    Float(Box<DynTensor>),
+    Quant(Arc<QTensor>),
+}
+
+/// The most activation rows `nn.linear` runs with `qmatvec`; more use `qmatmul`
+/// (quantization.md §4: a performance choice, the result is the same within §6's tolerance).
+pub(crate) const QMATVEC_MAX_ROWS: usize = 8;
+
 /// Why `run_op` failed.
 pub(crate) enum OpFailure {
     /// The backend returned an error.
     Tensor(TensorError),
+    /// A quantized op returned an error.
+    Quant(QuantError),
     /// A broken invariant (an attribute or input the analysis guarantees is missing).
     Internal(String),
 }
@@ -174,7 +191,9 @@ struct Node<'a> {
     info: &'a OpInfo,
     bound: &'a BoundOp,
     inputs: Vec<Option<Arg>>,
-    params: Vec<Option<DynTensor>>,
+    params: Vec<Option<ParamArg>>,
+    /// The plan's compute dtype (the dtype of `qget_rows`' output).
+    compute: DType,
 }
 
 impl Node<'_> {
@@ -209,15 +228,43 @@ impl Node<'_> {
         self.info.op.inputs.get(k).map_or("?", |i| i.name)
     }
 
-    /// Param `k` (catalog order), if bound.
-    fn param(&mut self, k: usize) -> Option<DynTensor> {
+    /// Param `k` (catalog order), if bound, as stored: a tensor or quantized blocks.
+    fn param_arg(&mut self, k: usize) -> Option<ParamArg> {
         self.params.get_mut(k).and_then(Option::take)
+    }
+
+    /// Param `k` (catalog order), if bound. Only the `weight` of `nn.linear` and `nn.embedding`
+    /// can be quantized; quantized blocks anywhere else are a bug of the loader.
+    fn param(&mut self, k: usize) -> R<Option<DynTensor>> {
+        match self.param_arg(k) {
+            None => Ok(None),
+            Some(ParamArg::Float(t)) => Ok(Some(*t)),
+            Some(ParamArg::Quant(_)) => {
+                let name = self.info.op.params.get(k).map_or("?", |p| p.name);
+                internal(format!(
+                    "`{}`: param `{name}` is quantized, but only a `weight` of nn.linear or \
+                     nn.embedding can be",
+                    self.info.op.name
+                ))
+            }
+        }
     }
 
     /// A required param.
     fn required_param(&mut self, k: usize) -> R<DynTensor> {
-        match self.param(k) {
+        match self.param(k)? {
             Some(t) => Ok(t),
+            None => {
+                let name = self.info.op.params.get(k).map_or("?", |p| p.name);
+                self.missing("param", name)
+            }
+        }
+    }
+
+    /// A required param, as stored.
+    fn required_param_arg(&mut self, k: usize) -> R<ParamArg> {
+        match self.param_arg(k) {
+            Some(p) => Ok(p),
             None => {
                 let name = self.info.op.params.get(k).map_or("?", |p| p.name);
                 self.missing("param", name)
@@ -355,12 +402,16 @@ fn scalar(s: polypous_ir::Scalar) -> Scalar {
 /// temporaries their own stack slots, and a `DynTensor` result is several hundred bytes, so with
 /// the arms inline this one frame was about 600 KB with `vulkan` and overflowed the 1 MB main
 /// thread on Windows (#114). Split, only the arm that runs is on the stack.
+// The node's parts and the call's context, each used by some arm; bundling them would only move
+// the list into a struct built once per node.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_op(
     info: &OpInfo,
     bound: &BoundOp,
     inputs: Vec<Option<Arg>>,
-    params: Vec<Option<DynTensor>>,
+    params: Vec<Option<ParamArg>>,
     device: DeviceId,
+    compute: DType,
     mode: OpMode<'_>,
     running: &mut Option<(DynTensor, DynTensor)>,
 ) -> R<Vec<DynTensor>> {
@@ -369,6 +420,7 @@ pub(crate) fn run_op(
         bound,
         inputs,
         params,
+        compute,
     };
     let name = info.op.name;
     match name {
@@ -710,21 +762,43 @@ fn core_top_k(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
 // #114: own frame, see `run_op`.
 #[inline(never)]
 fn nn_linear(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
-    let (weight, bias) = (n.required_param(0)?, n.param(1));
-    one(n.input(0)?.linear(weight, bias)?)
+    let (weight, bias) = (n.required_param_arg(0)?, n.param(1)?);
+    let x = n.input(0)?;
+    match weight {
+        ParamArg::Float(weight) => one(x.linear(*weight, bias)?),
+        ParamArg::Quant(weight) => {
+            // Activation rows: every dim of `x` but the last (quantization.md §4).
+            let shape = x.shape();
+            let rows = shape
+                .split_last()
+                .map_or(1, |(_, outer)| outer.iter().product::<usize>());
+            let y = if rows <= QMATVEC_MAX_ROWS {
+                polypous_quant::qmatvec(&x, &weight, bias.as_ref())
+            } else {
+                polypous_quant::qmatmul(&x, &weight, bias.as_ref())
+            };
+            one(y.map_err(OpFailure::Quant)?)
+        }
+    }
 }
 
 // #114: own frame, see `run_op`.
 #[inline(never)]
 fn nn_embedding(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
-    let weight = n.required_param(0)?;
-    one(n.input(0)?.embedding(weight)?)
+    let weight = n.required_param_arg(0)?;
+    let ids = n.input(0)?;
+    match weight {
+        ParamArg::Float(weight) => one(ids.embedding(*weight)?),
+        ParamArg::Quant(weight) => {
+            one(polypous_quant::qget_rows(&weight, &ids, n.compute).map_err(OpFailure::Quant)?)
+        }
+    }
 }
 
 // #114: own frame, see `run_op`.
 #[inline(never)]
 fn nn_conv1d(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
-    let (weight, bias) = (n.required_param(0)?, n.param(1));
+    let (weight, bias) = (n.required_param(0)?, n.param(1)?);
     let (stride, padding, dilation, groups) = (
         n.uint("stride")?,
         n.uint("padding")?,
@@ -739,7 +813,7 @@ fn nn_conv1d(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
 // #114: own frame, see `run_op`.
 #[inline(never)]
 fn nn_conv2d(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
-    let (weight, bias) = (n.required_param(0)?, n.param(1));
+    let (weight, bias) = (n.required_param(0)?, n.param(1)?);
     let (stride, padding, dilation, groups) = (
         n.pair("stride")?,
         n.pair("padding")?,
@@ -809,7 +883,7 @@ fn nn_batch_norm(
     running: &mut Option<(DynTensor, DynTensor)>,
 ) -> R<Vec<DynTensor>> {
     let (mean, var) = (n.required_param(0)?, n.required_param(1)?);
-    let (weight, bias, eps) = (n.param(2), n.param(3), n.float("eps")?);
+    let (weight, bias, eps) = (n.param(2)?, n.param(3)?, n.float("eps")?);
     match mode {
         OpMode::Training { .. } => {
             let momentum = n.float("momentum")?;
@@ -826,7 +900,7 @@ fn nn_batch_norm(
 // #114: own frame, see `run_op`.
 #[inline(never)]
 fn nn_layer_norm(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
-    let (weight, bias) = (n.param(0), n.param(1));
+    let (weight, bias) = (n.param(0)?, n.param(1)?);
     let (shape, eps) = (n.uints("normalized_shape")?, n.float("eps")?);
     one(n.input(0)?.layer_norm(&shape, weight, bias, eps)?)
 }
@@ -834,7 +908,7 @@ fn nn_layer_norm(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
 // #114: own frame, see `run_op`.
 #[inline(never)]
 fn nn_group_norm(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
-    let (weight, bias) = (n.param(0), n.param(1));
+    let (weight, bias) = (n.param(0)?, n.param(1)?);
     let (groups, eps) = (n.uint("num_groups")?, n.float("eps")?);
     one(n.input(0)?.group_norm(groups, weight, bias, eps)?)
 }
@@ -842,7 +916,7 @@ fn nn_group_norm(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
 // #114: own frame, see `run_op`.
 #[inline(never)]
 fn nn_rms_norm(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
-    let weight = n.param(0);
+    let weight = n.param(0)?;
     let (shape, eps) = (n.uints("normalized_shape")?, n.float("eps")?);
     one(n.input(0)?.rms_norm(&shape, weight, eps)?)
 }

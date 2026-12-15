@@ -4,23 +4,27 @@
 //! new running statistics (§3.3).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use polypous_backend::DynTensor;
 use polypous_ir::names::expand_prefix;
 use polypous_ir::{Bindings, BoundNode, ComputeDtype, NodeInfo, TensorDesc};
+use polypous_polyp::weights::ResolvedWeightMap;
+use polypous_quant::QTensor;
 
 use crate::cancel::CancellationToken;
 use crate::error::{ParamProblem, Result, RuntimeError};
-use crate::ops::{self, Arg, OpFailure, OpMode};
+use crate::ops::{self, Arg, OpFailure, OpMode, ParamArg};
 use crate::plan::{Block, OpInput, OpStep, Operand, Plan, RepeatStep, Slot, StepKind};
-use crate::weights::{self, WeightFile};
+use crate::weights::{self, LoadOptions, Loaded, ParamValue, WeightFile};
 
 /// A plan with its params loaded on the plan's device (runtime.md §2). Calls share the params
-/// read-only; [`Model::run`] takes `&self`.
+/// read-only; [`Model::run`] takes `&self`, and a `Model` is `Send + Sync`, so calls (and, in
+/// M3, sessions) of one model can run on several threads.
 #[derive(Debug)]
 pub struct Model {
     plan: Plan,
-    params: HashMap<String, DynTensor>,
+    loaded: Loaded,
 }
 
 /// Params given to a call by the caller (runtime.md §3.2): param name → tensor, for every
@@ -111,18 +115,47 @@ pub struct TraceStep {
 impl Model {
     /// Loads the params of `plan` from `weights` (runtime.md §2).
     ///
-    /// Errors name the tensor: [`RuntimeError::Weight`] (missing, extra, wrong dtype or shape),
-    /// [`RuntimeError::WeightFile`] (unreadable or malformed data), [`RuntimeError::WeightUpload`].
+    /// Errors name the tensor: [`RuntimeError::Weight`] (missing, extra, wrong dtype or shape,
+    /// too large for the device), [`RuntimeError::WeightFile`] (unreadable or malformed data),
+    /// [`RuntimeError::WeightUpload`].
     pub fn load(plan: Plan, weights: &WeightFile) -> Result<Model> {
-        let params = weights::load(&plan, Some(weights))?;
-        Ok(Model { plan, params })
+        Self::load_with(plan, weights, &mut LoadOptions::default())
+    }
+
+    /// [`Model::load`] with a progress callback and a cancellation token (runtime.md §2 step 8):
+    /// [`RuntimeError::LoadCancelled`] if the token is set before a param.
+    pub fn load_with(
+        plan: Plan,
+        weights: &WeightFile,
+        options: &mut LoadOptions<'_>,
+    ) -> Result<Model> {
+        let loaded = weights::load_file(&plan, Some(weights), options)?;
+        Ok(Model { plan, loaded })
+    }
+
+    /// Loads the params of `plan` from a resolved weight map (runtime.md §2, polyp-format.md
+    /// §10.7): GGUF or safetensors files, quantized tensors kept quantized for the `weight` of
+    /// `nn.linear` and `nn.embedding` and dequantized once for any other use, a host transform or
+    /// a fallback type. Each file is opened once and read through its reader's memory map.
+    ///
+    /// Errors: as [`Model::load_with`], plus [`RuntimeError::GgufFile`] (formats.md §2.5),
+    /// [`RuntimeError::WeightQuant`], [`RuntimeError::HostTransform`] and
+    /// [`RuntimeError::FreqFactors`]. The map is untrusted: every entry is checked against the
+    /// graph and its file's header before any data is read.
+    pub fn from_weight_map(
+        plan: Plan,
+        map: &ResolvedWeightMap,
+        options: &mut LoadOptions<'_>,
+    ) -> Result<Model> {
+        let loaded = weights::load_map(&plan, map, options)?;
+        Ok(Model { plan, loaded })
     }
 
     /// A model of a graph that declares no params. Fails with a missing-weight error naming the
     /// first param otherwise.
     pub fn without_weights(plan: Plan) -> Result<Model> {
-        let params = weights::load(&plan, None)?;
-        Ok(Model { plan, params })
+        let loaded = weights::load_file(&plan, None, &mut LoadOptions::default())?;
+        Ok(Model { plan, loaded })
     }
 
     /// The plan.
@@ -131,10 +164,29 @@ impl Model {
     }
 
     /// The loaded tensor of graph param `name`, in the compute dtype on the plan's device. `None`
-    /// for a name the graph doesn't declare, and for a declared param that no node uses: those are
-    /// checked but not uploaded (runtime.md §2 step 1).
+    /// for a name the graph doesn't declare, for a declared param that no node uses (those are
+    /// checked but not uploaded, runtime.md §2 step 1), and for a param kept quantized
+    /// ([`Model::quantized_param`]). A `transformer.rope` `freq_factors` param is `f32`.
     pub fn param(&self, name: &str) -> Option<&DynTensor> {
-        self.params.get(name)
+        match self.loaded.params.get(name) {
+            Some(ParamValue::Float(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The quantized blocks of graph param `name`, if it was kept quantized (runtime.md §2 step
+    /// 5): every use is the `weight` of `nn.linear` or `nn.embedding`.
+    pub fn quantized_param(&self, name: &str) -> Option<&QTensor> {
+        match self.loaded.params.get(name) {
+            Some(ParamValue::Quant(q)) => Some(q),
+            _ => None,
+        }
+    }
+
+    /// The checked `f32` values of a `transformer.rope` `freq_factors` param (runtime.md §2 step
+    /// 7), kept for the frequency tables.
+    pub fn freq_factors(&self, name: &str) -> Option<&[f32]> {
+        self.loaded.freq_factors.get(name).map(Vec::as_slice)
     }
 
     /// Runs the graph once (runtime.md §3): `inputs` are the graph inputs by name, `state` the
@@ -151,7 +203,7 @@ impl Model {
     ) -> Result<RunOutput> {
         execute(
             &self.plan,
-            Source::Loaded(&self.params),
+            Source::Loaded(&self.loaded.params),
             RunMode::Inference,
             inputs,
             state,
@@ -177,7 +229,7 @@ impl Model {
     ) -> Result<RunOutput> {
         let source = match params {
             Some(p) => Source::Given(p),
-            None => Source::Loaded(&self.params),
+            None => Source::Loaded(&self.loaded.params),
         };
         execute(&self.plan, source, mode, inputs, state, options)
     }
@@ -234,7 +286,7 @@ impl Plan {
 #[derive(Clone, Copy)]
 enum Source<'a> {
     /// The model's weights: checked when they were loaded; declared but unused params are absent.
-    Loaded(&'a HashMap<String, DynTensor>),
+    Loaded(&'a HashMap<String, ParamValue>),
     /// Given by the caller: checked by [`check_given_params`] before any node runs.
     Given(&'a Params),
 }
@@ -292,13 +344,10 @@ fn execute(
     }
 
     // Params (§3 step 3, §3.2).
-    let params = match source {
-        Source::Loaded(p) => p,
-        Source::Given(p) => {
-            check_given_params(plan, p)?;
-            p
-        }
-    };
+    if let Source::Given(p) = source {
+        check_given_params(plan, p)?;
+    }
+    let params = source;
 
     // Mode (§3 step 4, §3.1).
     if mode.is_training() {
@@ -508,7 +557,7 @@ fn check_values_per_channel(
 /// The mutable state of one call.
 struct Run<'a> {
     plan: &'a Plan,
-    params: &'a HashMap<String, DynTensor>,
+    params: Source<'a>,
     mode: RunMode,
     env: Vec<Option<DynTensor>>,
     state_in: &'a [Option<DynTensor>],
@@ -654,7 +703,16 @@ impl Run<'_> {
                 None => None,
                 Some(local) => {
                     let full = format!("{}{local}", self.params_prefix);
-                    let t = self.params.get(&full).cloned().ok_or_else(|| {
+                    let t = match self.params {
+                        Source::Loaded(p) => p.get(&full).map(|v| match v {
+                            ParamValue::Float(t) => ParamArg::Float(t.clone()),
+                            ParamValue::Quant(q) => ParamArg::Quant(Arc::clone(q)),
+                        }),
+                        Source::Given(p) => {
+                            p.get(&full).map(|t| ParamArg::Float(Box::new(t.clone())))
+                        }
+                    };
+                    let t = t.ok_or_else(|| {
                         RuntimeError::internal(format!(
                             "node `{}`: param `{full}` is not loaded",
                             self.node_path(id)
@@ -680,11 +738,17 @@ impl Run<'_> {
             inputs,
             params,
             self.plan.device,
+            ops::to_backend_dtype(self.plan.compute_dtype().dtype()),
             op_mode,
             &mut running,
         )
         .map_err(|failure| match failure {
             OpFailure::Tensor(source) => RuntimeError::Node {
+                node: self.node_path(id),
+                op: step.op.name.to_owned(),
+                source,
+            },
+            OpFailure::Quant(source) => RuntimeError::QuantNode {
                 node: self.node_path(id),
                 op: step.op.name.to_owned(),
                 source,

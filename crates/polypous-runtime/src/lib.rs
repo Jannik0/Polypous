@@ -2,12 +2,15 @@
 //!
 //! Responsibility: graph interpreter, executable plan compilation, placement planner, weight
 //! residency (resident / streamed), prefetching, KV/state management. M1 implements the
-//! single-device interpreter of `docs/specs/runtime.md`; placement and streaming (M4) and
-//! sessions (M3) come later. See `docs/architecture.md` §2.
+//! single-device interpreter of `docs/specs/runtime.md`, M3 quantized and mapped weights;
+//! placement and streaming (M4) and sessions (M3) come later. See `docs/architecture.md` §2.
 //!
 //! - [`Plan`]: a validated graph compiled for one device and compute dtype (runtime.md §1):
 //!   device check, topological order, value lifetimes.
-//! - [`Model`]: a plan with its weights loaded from a [`WeightFile`] (runtime.md §2), and
+//! - [`Model`]: a plan with its weights loaded from a [`WeightFile`] or, with
+//!   [`Model::from_weight_map`], from a `.polyp` definition's resolved weight map (GGUF or
+//!   safetensors; quantized weights kept quantized for `nn.linear` and `nn.embedding`), with a
+//!   progress callback and a cancellation token ([`LoadOptions`]) (runtime.md §2); and
 //!   [`Model::run`], one call with inputs and state by name (runtime.md §3).
 //! - [`Model::run_with`] and [`Plan::run`]: a call in a [`RunMode`] (inference or training,
 //!   runtime.md §3.1), with the loaded params or with [`Params`] given by the caller (§3.2). A
@@ -49,7 +52,7 @@ mod plan;
 mod weights;
 
 pub use cancel::CancellationToken;
-pub use error::{ErrorKind, ParamProblem, Result, RuntimeError, WeightProblem};
+pub use error::{ErrorKind, ParamProblem, Result, RuntimeError, WeightProblem, gguf_error_kind};
 pub use exec::{Model, Params, RunMode, RunOptions, RunOutput, TraceStep};
 pub use plan::{Plan, PlanOptions, ScheduledStep};
-pub use weights::WeightFile;
+pub use weights::{LoadOptions, LoadProgress, WeightFile};

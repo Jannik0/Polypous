@@ -4747,6 +4747,7 @@ dependencies = [
  "polypous-backend",
  "polypous-formats",
  "polypous-ir",
+ "polypous-polyp",
  "polypous-quant",
  "serde_json",
  "thiserror 2.0.21",
