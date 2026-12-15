@@ -33,6 +33,9 @@ use training_fixtures::*;
 /// | `mlp(4, 16, 1)` | 388 | 352 |
 /// | 8 nested `repeat`s | 388 | 396 |
 ///
+/// A runtime session call of the `decoder_layer` fixture (prefill, then a decode step; #146) needs
+/// 160 KiB with the `vulkan` feature, on the CPU device and on lavapipe.
+///
 /// On lavapipe (the GPU test) the same graphs need up to 476 KiB. 640 KiB leaves room for other compilers and
 /// platforms below Windows' 1 MB main thread, and fails clearly if a large frame comes back.
 const STACK: usize = 640 << 10;
