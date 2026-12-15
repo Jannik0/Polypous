@@ -1,7 +1,9 @@
 //! Stack use of training and inference through the facade (issue #114): a training step and an
 //! inference call run on a thread with a [`STACK`] stack, in a debug build like every
 //! `cargo test`. The facade and `polyp` run on the caller's thread, and the main thread of a
-//! Windows program has 1 MB.
+//! Windows program has 1 MB. Since #146 also a session call of the runtime (the
+//! `decoder_layer` fixture: RMS norm, RoPE, GQA attention with a KV cache, SwiGLU), which the
+//! facade's text generation (#150) runs on the caller's thread too.
 //!
 //! The `#[ignore = "gpu"]` test does the same on every available GPU device (lavapipe with
 //! `POLYPOUS_TEST_SOFTWARE_VULKAN=1`, which the CI lavapipe job sets).
@@ -30,6 +32,9 @@ use training_fixtures::*;
 /// | `mlp(4, 16, 1)`, before #114 | 992 | 964 |
 /// | `mlp(4, 16, 1)` | 388 | 352 |
 /// | 8 nested `repeat`s | 388 | 396 |
+///
+/// A runtime session call of the `decoder_layer` fixture (prefill, then a decode step; #146) needs
+/// 160 KiB with the `vulkan` feature, on the CPU device and on lavapipe.
 ///
 /// On lavapipe (the GPU test) the same graphs need up to 476 KiB. 640 KiB leaves room for other compilers and
 /// platforms below Windows' 1 MB main thread, and fails clearly if a large frame comes back.
@@ -116,6 +121,55 @@ fn on_small_stack(engine: &Engine, device: DeviceId) {
             STACK >> 10
         );
     }
+    std::thread::Builder::new()
+        .name(format!("stack-{device}-session").replace(':', "-"))
+        .stack_size(STACK)
+        .spawn(move || session_calls(device))
+        .unwrap()
+        .join()
+        .unwrap_or_else(|_| panic!("{device}, session: the thread panicked"));
+    eprintln!(
+        "{device}: a session prefill and decode step ran on a {} KiB stack",
+        STACK >> 10
+    );
+}
+
+/// A prefill and a decode step of the `decoder_layer` fixture on a runtime session on `device`.
+fn session_calls(device: DeviceId) {
+    use polypous_backend::{DType, DynTensor, TensorData};
+    use polypous_runtime::{Model, Plan, PlanOptions, RunOptions, Session, WeightFile};
+
+    let device: polypous_backend::device::DeviceId = device.to_string().parse().unwrap();
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/small/models/decoder_layer");
+    let graph =
+        polypous_ir::Graph::from_json(&std::fs::read(dir.join("model.graph.json")).unwrap())
+            .unwrap();
+    let plan = Plan::new(&graph, PlanOptions::new(device)).unwrap();
+    let weights = WeightFile::open(dir.join("model.safetensors")).unwrap();
+    let model = std::sync::Arc::new(Model::load(plan, &weights).unwrap());
+    let mut session = Session::new(model, &[("batch", 1), ("max_ctx", 16)]).unwrap();
+    let tensor = |dtype: DType, shape: Vec<u64>, bytes: Vec<u8>| {
+        DynTensor::from_data(&TensorData::new(dtype, shape, bytes).unwrap(), device).unwrap()
+    };
+    for (seq, past) in [(5usize, 0i64), (1, 5)] {
+        let x: Vec<u8> = (0..seq * 32)
+            .flat_map(|k| ((k % 7) as f32 / 7.0 - 0.5).to_le_bytes())
+            .collect();
+        let inputs = vec![
+            (
+                "x".to_owned(),
+                tensor(DType::F32, vec![1, seq as u64, 32], x),
+            ),
+            (
+                "past".to_owned(),
+                tensor(DType::I64, vec![1], past.to_le_bytes().to_vec()),
+            ),
+        ];
+        let out = session.run(inputs, None, &RunOptions::default()).unwrap();
+        assert_eq!(out[0].1.shape(), vec![1, seq, 32]);
+    }
+    assert_eq!(session.min_filled(), Some(6));
 }
 
 /// `Engine::trainer` and `Trainer::run` (one epoch) on `device`, then the export with

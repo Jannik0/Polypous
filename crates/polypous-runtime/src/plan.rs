@@ -14,6 +14,7 @@ use polypous_backend::DynTensor;
 use polypous_backend::device::DeviceId;
 use polypous_ir::catalog::OpDef;
 use polypous_ir::model::{Dim, InputRef, Node, NodeKind};
+use polypous_ir::names::expand_prefix;
 use polypous_ir::{Analysis, ComputeDtype, Dtype, Graph, NodeInfo, ValidateOptions};
 
 use crate::error::{Result, RuntimeError};
@@ -53,6 +54,37 @@ pub struct Plan {
     pub(crate) params: Vec<(String, Vec<usize>)>,
     /// Root-level state entry name → index in `analysis.state`.
     pub(crate) state_index: HashMap<String, usize>,
+    /// The KV caches (graph-ir.md §2.5, §3.4.2): which state slots and ports they are, and which
+    /// expanded state entries.
+    pub(crate) kv: KvInfo,
+    /// The first inference-only node (graph-ir.md §3.1.11) in plan order, a body at iteration 0:
+    /// its path and op.
+    pub(crate) first_inference_only: Option<(String, &'static str)>,
+    /// Params used as `freq_factors` of `transformer.rope`, in declaration order, with a node
+    /// path using each (graph-ir.md §3.4.1).
+    pub(crate) freq_params: Vec<(String, String)>,
+}
+
+/// Which state entry a KV cache slot reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KvRef {
+    /// A root state entry: its index in `analysis.state`.
+    Root(usize),
+    /// A body state entry: its local name (the expanded name adds the current state prefix).
+    Body(String),
+}
+
+/// The KV cache entries of a plan. A KV cache value never goes through the value slots: the
+/// attention node takes it from the call's state and writes its cache port back there, so the
+/// backend sees the only reference and writes in place (runtime.md §7.2).
+#[derive(Debug, Default)]
+pub(crate) struct KvInfo {
+    /// The state slots read as `k_cache`/`v_cache` of an attention node.
+    pub reads: HashMap<Slot, KvRef>,
+    /// The `k_cache`/`v_cache` ports of attention nodes (their only use is the state update).
+    pub ports: HashSet<Slot>,
+    /// Parallel to `analysis.state`: whether the entry is a KV cache entry.
+    pub entries: Vec<bool>,
 }
 
 impl Plan {
@@ -76,25 +108,32 @@ impl Plan {
             .iter()
             .map(|p| Ok((p.name.clone(), literal_shape(&p.name, &p.shape)?)))
             .collect::<Result<Vec<_>>>()?;
-        let state_index = analysis
+        let state_index: HashMap<String, usize> = analysis
             .state
             .iter()
             .enumerate()
             .map(|(i, s)| (s.name.clone(), i))
             .collect();
+        let kv = kv_info(&program, analysis.state.len(), &state_index)?;
+        let first_inference_only = first_inference_only(&program.root, "");
         tracing::debug!(
             device = %options.device,
             compute_dtype = %options.compute_dtype.dtype(),
             slots = program.slots.len(),
             "compiled graph plan"
         );
-        Ok(Plan {
+        let mut plan = Plan {
             device: options.device,
             analysis,
             program,
             params,
             state_index,
-        })
+            kv,
+            first_inference_only,
+            freq_params: Vec::new(),
+        };
+        plan.freq_params = crate::weights::freq_factor_params(&plan)?;
+        Ok(plan)
     }
 
     /// The device the plan runs on.
@@ -242,6 +281,157 @@ pub(crate) struct CarryStep {
     pub carry_out: Slot,
     /// The repeat's output port.
     pub port: Slot,
+}
+
+// ---- KV caches and inference-only ops ----
+
+/// The op inputs that hold a KV cache, and the matching output ports (`k_cache`, `v_cache`).
+pub(crate) const KV_INPUTS: [&str; 2] = ["k_cache", "v_cache"];
+
+/// The positions of the cache inputs and ports of a `transformer.attention` step, if it has a
+/// cache: `(input index, output index)` for `k_cache` and `v_cache`.
+pub(crate) fn attention_cache(op: &OpStep) -> Option<[(usize, usize); 2]> {
+    if op.op.name != "transformer.attention" {
+        return None;
+    }
+    let mut out = [(0, 0); 2];
+    for (k, name) in KV_INPUTS.iter().enumerate() {
+        let input = op.op.inputs.iter().position(|i| i.name == *name)?;
+        if matches!(op.inputs.get(input), None | Some(OpInput::Absent)) {
+            return None;
+        }
+        // Ports: `out`, then `k_cache`, `v_cache` (graph-ir.md §3.4).
+        out[k] = (input, k + 1);
+    }
+    Some(out)
+}
+
+fn kv_info(
+    program: &Program,
+    entries: usize,
+    state_index: &HashMap<String, usize>,
+) -> Result<KvInfo> {
+    fn walk(block: &Block, state_of: &HashMap<Slot, KvRef>, info: &mut KvInfo) -> Result<()> {
+        for step in &block.steps {
+            match &step.kind {
+                StepKind::Op(op) => {
+                    let Some(cache) = attention_cache(op) else {
+                        continue;
+                    };
+                    for (input, port) in cache {
+                        let Some(OpInput::One(o)) = op.inputs.get(input) else {
+                            return Err(RuntimeError::internal(format!(
+                                "node `{}`: a KV cache input that isn't one value",
+                                step.id
+                            )));
+                        };
+                        let Some(r) = state_of.get(&o.slot) else {
+                            return Err(RuntimeError::internal(format!(
+                                "node `{}`: a KV cache input that isn't a state entry after validation",
+                                step.id
+                            )));
+                        };
+                        info.reads.insert(o.slot, r.clone());
+                        let Some(&p) = op.outputs.get(port) else {
+                            return Err(RuntimeError::internal(format!(
+                                "node `{}`: no KV cache port",
+                                step.id
+                            )));
+                        };
+                        info.ports.insert(p);
+                    }
+                }
+                StepKind::Repeat(r) => {
+                    let mut inner = state_of.clone();
+                    for (local, slot) in &r.state {
+                        inner.insert(*slot, KvRef::Body(local.clone()));
+                    }
+                    walk(&r.body, &inner, info)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Marks the expanded entries of the KV reads, iterations in order.
+    fn mark(
+        block: &Block,
+        prefix: &str,
+        info_reads: &HashMap<Slot, KvRef>,
+        state_index: &HashMap<String, usize>,
+        entries: &mut [bool],
+    ) -> Result<()> {
+        for step in &block.steps {
+            if let StepKind::Repeat(r) = &step.kind {
+                let iterations = if r.state_prefix.contains("{i}") {
+                    r.count
+                } else {
+                    r.count.min(1)
+                };
+                for i in 0..iterations {
+                    let inner = format!("{prefix}{}", expand_prefix(&r.state_prefix, i));
+                    for (local, slot) in &r.state {
+                        if info_reads.contains_key(slot) {
+                            let name = format!("{inner}{local}");
+                            let k = *state_index.get(&name).ok_or_else(|| {
+                                RuntimeError::internal(format!("state entry `{name}` is unknown"))
+                            })?;
+                            if let Some(e) = entries.get_mut(k) {
+                                *e = true;
+                            }
+                        }
+                    }
+                    mark(&r.body, &inner, info_reads, state_index, entries)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut info = KvInfo {
+        entries: vec![false; entries],
+        ..KvInfo::default()
+    };
+    let root: HashMap<Slot, KvRef> = program
+        .root_state
+        .iter()
+        .map(|&(i, slot)| (slot, KvRef::Root(i)))
+        .collect();
+    walk(&program.root, &root, &mut info)?;
+    for &(i, slot) in &program.root_state {
+        if info.reads.contains_key(&slot)
+            && let Some(e) = info.entries.get_mut(i)
+        {
+            *e = true;
+        }
+    }
+    mark(
+        &program.root,
+        "",
+        &info.reads,
+        state_index,
+        &mut info.entries,
+    )?;
+    Ok(info)
+}
+
+/// The first inference-only op node in plan order, bodies at iteration 0.
+fn first_inference_only(block: &Block, path: &str) -> Option<(String, &'static str)> {
+    for step in &block.steps {
+        match &step.kind {
+            StepKind::Op(op) if op.op.is_inference_only() => {
+                return Some((format!("{path}{}", step.id), op.op.name));
+            }
+            StepKind::Op(_) => {}
+            StepKind::Repeat(r) if r.count > 0 => {
+                if let Some(found) =
+                    first_inference_only(&r.body, &format!("{path}{}[0]/", step.id))
+                {
+                    return Some(found);
+                }
+            }
+            StepKind::Repeat(_) => {}
+        }
+    }
+    None
 }
 
 // ---- Device check (runtime.md §1 step 2) ----

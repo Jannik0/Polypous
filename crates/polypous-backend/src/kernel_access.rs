@@ -152,6 +152,15 @@ pub fn from_cube_handle(
     Ok(DynTensor::from_parts(inner, dtype, device))
 }
 
+/// The CubeCL client of `device` (the test-only memory query).
+#[cfg(all(
+    feature = "test-memory-queries",
+    any(feature = "cuda", feature = "vulkan", feature = "metal")
+))]
+pub(crate) fn cube_client_for(device: DeviceId) -> Result<cubecl::client::Client> {
+    cube_client(device)
+}
+
 /// The compute client of `device`, a CubeCL device, after the normal device resolution
 /// (enumeration check, Vulkan open set). It is the client Burn's tensors on that device use:
 /// CubeCL keeps one per device and process.

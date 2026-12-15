@@ -513,14 +513,337 @@ def tf32_report(report: list[str]) -> None:
                           f"rel {r.rel:.2e} worst/allowed {r.ratio:.3f}")
 
 
+# ---------------------------------------------------------------------------------------------
+# Session models (docs/testing-strategy.md §3.5, model case schema version 3): a graph with state,
+# run as a sequence of calls on one session. `decoder_layer` is one Llama-style decoder layer
+# (RMS norm, RoPE, grouped-query attention with a KV cache, SwiGLU MLP), written as a graph with
+# `transformer.rope` and `transformer.attention` (graph-ir.md §3.4.3).
+
+SESSION_SCHEMA_VERSION = 3
+
+DECODER = {
+    "name": "decoder_layer",
+    "hidden": 32,
+    "heads": 4,
+    "kv_heads": 2,
+    "head_dim": 8,
+    "intermediate": 64,
+    "theta": 10000.0,
+    "eps": 1e-6,
+    "batch": 2,
+    "max_ctx": 16,
+    "weight_seed": 46201,
+}
+
+# The calls of a session case: a prefill, a chunked prefill step and three decode steps.
+SESSION_STEPS = [("prefill", 5), ("chunk", 3), ("decode0", 1), ("decode1", 1), ("decode2", 1)]
+
+
+@dataclasses.dataclass(frozen=True)
+class SessionCase:
+    name: str
+    kv_cache: str  # the cache dtype: f32 or f16
+    graph: str  # the graph file of that cache dtype
+    seed: int
+
+
+SESSION_CASES = [
+    SessionCase("kv_f32", "f32", "model.graph.json", 46211),
+    SessionCase("kv_f16", "f16", "model_kv_f16.graph.json", 46212),
+]
+
+# testing-strategy.md §2, "Tiny LLMs vs PyTorch f64, compute f32" (the row the owner chose for
+# this model, #146): by KV cache dtype.
+SESSION_TOLERANCES = {
+    "f32": {"exact": False, "atol": 3e-4, "rtol": 1e-4},
+    "f16": {"exact": False, "atol": 2e-2, "rtol": 1e-3},
+}
+
+DECODER_PARAMS = [
+    # (name, shape, init): init is ("norm",) for U[0.5, 1.5) or ("matrix", gain) for
+    # U(-gain/sqrt(fan_in), gain/sqrt(fan_in)).
+    ("attn_norm.weight", ["hidden"], ("norm",)),
+    ("q_proj.weight", ["q_dim", "hidden"], ("matrix", 3.0)),
+    ("k_proj.weight", ["kv_dim", "hidden"], ("matrix", 3.0)),
+    ("v_proj.weight", ["kv_dim", "hidden"], ("matrix", 1.5)),
+    ("o_proj.weight", ["hidden", "q_dim"], ("matrix", 1.5)),
+    ("ffn_norm.weight", ["hidden"], ("norm",)),
+    ("gate_proj.weight", ["intermediate", "hidden"], ("matrix", 2.0)),
+    ("up_proj.weight", ["intermediate", "hidden"], ("matrix", 2.0)),
+    ("down_proj.weight", ["hidden", "intermediate"], ("matrix", 2.0)),
+]
+
+
+def decoder_dims() -> dict[str, int]:
+    d = DECODER
+    return {
+        "hidden": d["hidden"],
+        "q_dim": d["heads"] * d["head_dim"],
+        "kv_dim": d["kv_heads"] * d["head_dim"],
+        "intermediate": d["intermediate"],
+    }
+
+
+def decoder_weights() -> dict[str, Any]:
+    """The params, f32, from one PCG64 stream in declaration order, without f16 subnormals."""
+    rng = np.random.Generator(np.random.PCG64(DECODER["weight_seed"]))
+    dims = decoder_dims()
+    out = {}
+    for name, shape, init in DECODER_PARAMS:
+        shape = [dims[s] for s in shape]
+        if init[0] == "norm":
+            out[name] = uniform(rng, shape, 0.5, 1.5)
+        else:
+            bound = init[1] / shape[1] ** 0.5
+            out[name] = uniform(rng, shape, -bound, bound)
+    return out
+
+
+def decoder_graph(kv_cache: str) -> dict[str, Any]:
+    """The graph (graph-ir.md §3.4.3): inputs `x` [batch, seq, hidden] and `past` [1], output `y`,
+    state `k_cache`/`v_cache` [batch, kv_heads, max_ctx, head_dim] in `float` (the compute dtype) or
+    `f16`."""
+    d = DECODER
+    dims = decoder_dims()
+    heads, kv, hd = d["heads"], d["kv_heads"], d["head_dim"]
+    cache_dtype = "float" if kv_cache == "f32" else kv_cache
+
+    def linear(node_id: str, x: str) -> dict[str, Any]:
+        return {"id": node_id, "op": "nn.linear", "inputs": {"x": x}, "params": {"weight": f"{node_id}.weight"}}
+
+    def rms(node_id: str, x: str) -> dict[str, Any]:
+        return {"id": node_id, "op": "nn.rms_norm", "inputs": {"x": x},
+                "params": {"weight": f"{node_id}.weight"}, "attrs": {"eps": d["eps"]}}
+
+    def heads_of(node_id: str, x: str, n: int) -> list[dict[str, Any]]:
+        return [
+            {"id": f"{node_id}_split", "op": "core.reshape", "inputs": {"x": x},
+             "attrs": {"shape": ["batch", "seq", n, hd]}},
+            {"id": f"{node_id}_heads", "op": "core.transpose", "inputs": {"x": f"{node_id}_split"},
+             "attrs": {"dim0": 1, "dim1": 2}},
+        ]
+
+    def rope(node_id: str, x: str) -> dict[str, Any]:
+        return {"id": node_id, "op": "transformer.rope", "inputs": {"x": x, "positions": "positions"},
+                "attrs": {"style": "neox", "theta": d["theta"]}}
+
+    nodes = [
+        rms("attn_norm", "x"),
+        linear("q_proj", "attn_norm"),
+        linear("k_proj", "attn_norm"),
+        linear("v_proj", "attn_norm"),
+        *heads_of("q", "q_proj", heads),
+        *heads_of("k", "k_proj", kv),
+        *heads_of("v", "v_proj", kv),
+        {"id": "steps", "op": "core.arange", "attrs": {"end": "seq", "dtype": "i64"}},
+        {"id": "absolute", "op": "core.add", "inputs": {"a": "steps", "b": "past"}},
+        {"id": "positions", "op": "core.unsqueeze", "inputs": {"x": "absolute"}, "attrs": {"dim": 0}},
+        rope("q_rope", "q_heads"),
+        rope("k_rope", "k_heads"),
+        {"id": "attn", "op": "transformer.attention",
+         "inputs": {"q": "q_rope", "k": "k_rope", "v": "v_heads", "k_cache": "k_cache",
+                    "v_cache": "v_cache", "past": "past"},
+         "attrs": {"mask": "causal"}},
+        {"id": "attn_seq", "op": "core.transpose", "inputs": {"x": "attn"}, "attrs": {"dim0": 1, "dim1": 2}},
+        {"id": "attn_flat", "op": "core.reshape", "inputs": {"x": "attn_seq"},
+         "attrs": {"shape": ["batch", "seq", dims["q_dim"]]}},
+        linear("o_proj", "attn_flat"),
+        {"id": "h", "op": "core.add", "inputs": {"a": "x", "b": "o_proj"}},
+        rms("ffn_norm", "h"),
+        linear("gate_proj", "ffn_norm"),
+        linear("up_proj", "ffn_norm"),
+        {"id": "act", "op": "nn.silu", "inputs": {"x": "gate_proj"}},
+        {"id": "gated", "op": "core.mul", "inputs": {"a": "act", "b": "up_proj"}},
+        linear("down_proj", "gated"),
+        {"id": "y", "op": "core.add", "inputs": {"a": "h", "b": "down_proj"}},
+    ]
+    cache_shape = ["batch", kv, "max_ctx", hd]
+    return {
+        "format": "polypous.graph",
+        "format_version": 1,
+        "opsets": {"core": 1, "nn": 1, "transformer": 1},
+        "name": d["name"],
+        "dims": {"batch": {"min": 1, "max": 8}, "seq": {"min": 1, "max": 64}, "max_ctx": {"min": 1, "max": 4096}},
+        "inputs": [
+            {"name": "x", "dtype": "float", "shape": ["batch", "seq", d["hidden"]]},
+            {"name": "past", "dtype": "i64", "shape": [1]},
+        ],
+        "outputs": [{"name": "y", "value": "y"}],
+        "params": [{"name": n, "dtype": "float", "shape": [dims[s] for s in shape]} for n, shape, _ in DECODER_PARAMS],
+        "state": [
+            {"name": "k_cache", "dtype": cache_dtype, "shape": cache_shape, "init": "zeros"},
+            {"name": "v_cache", "dtype": cache_dtype, "shape": cache_shape, "init": "zeros"},
+        ],
+        "state_updates": {"k_cache": "attn:k_cache", "v_cache": "attn:v_cache"},
+        "nodes": nodes,
+    }
+
+
+def rope_tables(positions: Any) -> tuple[Any, Any]:
+    """graph-ir.md §3.4.1 (`scaling: none`): the frequencies and angles in f64, cos and sin rounded
+    once to f32, widened back to f64; [seq, head_dim / 2]."""
+    hd = DECODER["head_dim"]
+    inv = 1.0 / DECODER["theta"] ** (torch.arange(0, hd, 2, dtype=torch.float64) / hd)
+    ang = positions.to(torch.float64)[:, None] * inv
+    return torch.cos(ang).to(torch.float32).double(), torch.sin(ang).to(torch.float32).double()
+
+
+def apply_rope(x: Any, cos: Any, sin: Any) -> Any:
+    """`neox` on [batch, heads, seq, head_dim], in x's dtype."""
+    half = x.shape[-1] // 2
+    a, b = x[..., :half], x[..., half:]
+    c, s = cos.to(x.dtype), sin.to(x.dtype)
+    return torch.cat([a * c - b * s, b * c + a * s], -1)
+
+
+def decoder_step(w: dict[str, Any], x: Any, past: int, caches: list[Any], dtype: Any, cache_dtype: Any) -> Any:
+    """One call of the decoder layer in `dtype` (f64 for the reference): writes the new keys and
+    values into `caches` (in `dtype`, each value rounded once to `cache_dtype` at the write,
+    graph-ir.md §3.4.2) and returns `y`."""
+    d = DECODER
+    heads, kv, hd = d["heads"], d["kv_heads"], d["head_dim"]
+    b, s, _ = x.shape
+    p = {k: v.to(dtype) for k, v in w.items()}
+
+    def rms(t: Any, weight: Any) -> Any:
+        return t * torch.rsqrt((t * t).mean(-1, keepdim=True) + d["eps"]) * weight
+
+    h = rms(x, p["attn_norm.weight"])
+    q = (h @ p["q_proj.weight"].T).reshape(b, s, heads, hd).transpose(1, 2)
+    k = (h @ p["k_proj.weight"].T).reshape(b, s, kv, hd).transpose(1, 2)
+    v = (h @ p["v_proj.weight"].T).reshape(b, s, kv, hd).transpose(1, 2)
+    cos, sin = rope_tables(past + torch.arange(s))
+    q, k = apply_rope(q, cos, sin), apply_rope(k, cos, sin)
+    kc, vc = caches
+    kc[:, :, past:past + s] = k.to(cache_dtype).to(dtype)
+    vc[:, :, past:past + s] = v.to(cache_dtype).to(dtype)
+    keys, values = kc[:, :, :past + s], vc[:, :, :past + s]
+    g = heads // kv
+    keys, values = keys.repeat_interleave(g, dim=1), values.repeat_interleave(g, dim=1)
+    z = (q @ keys.transpose(-1, -2)) * (hd ** -0.5)
+    t = past + torch.arange(s)
+    allowed = torch.arange(past + s)[None, :] <= t[:, None]
+    attn = torch.softmax(z.masked_fill(~allowed, float("-inf")), -1) @ values
+    o = attn.transpose(1, 2).reshape(b, s, heads * hd) @ p["o_proj.weight"].T
+    h2 = x + o
+    f = rms(h2, p["ffn_norm.weight"])
+    mlp = (torch.nn.functional.silu(f @ p["gate_proj.weight"].T) * (f @ p["up_proj.weight"].T)) @ p["down_proj.weight"].T
+    return h2 + mlp
+
+
+def run_session(w: dict[str, Any], xs: list[Any], dtype: Any, cache_dtype: Any) -> list[Any]:
+    d = DECODER
+    shape = (d["batch"], d["kv_heads"], d["max_ctx"], d["head_dim"])
+    caches = [torch.zeros(shape, dtype=dtype), torch.zeros(shape, dtype=dtype)]
+    out, past = [], 0
+    for x, (_, seq) in zip(xs, SESSION_STEPS):
+        out.append(decoder_step(w, x.to(dtype), past, caches, dtype, cache_dtype))
+        past += seq
+    return out
+
+
+def write_decoder_layer(out_dir: str, versions: dict[str, str], report: list[str] | None = None) -> int:
+    d = DECODER
+    model_dir = os.path.join(out_dir, d["name"])
+    os.makedirs(model_dir, exist_ok=True)
+    weights = decoder_weights()
+    check_no_subnormals(f"{d['name']}/model", weights)
+    save_tensors(os.path.join(model_dir, MODEL_WEIGHTS_FILE), weights)
+    for case in SESSION_CASES:
+        with open(os.path.join(model_dir, case.graph), "w", encoding="utf-8", newline="\n") as f:
+            f.write(fixturelib.canonical_json(decoder_graph(case.kv_cache)))
+    for case in SESSION_CASES:
+        rng = np.random.Generator(np.random.PCG64(case.seed))
+        xs = [uniform(rng, [d["batch"], seq, d["hidden"]], -1.0, 1.0) for _, seq in SESSION_STEPS]
+        cache_dtype = torch_dtype(case.kv_cache)
+        with torch.no_grad():
+            exact = run_session(weights, xs, torch.float64, cache_dtype)
+            native = run_session(weights, xs, torch.float32, cache_dtype)
+        expected = [t.to(torch.float32) for t in exact]
+        tol = SESSION_TOLERANCES[case.kv_cache]
+        if report is not None and case.kv_cache != "f32":
+            # Informational: how much the cache's rounding moves the result.
+            f32_cache = run_session(weights, xs, torch.float64, torch.float64)
+            diff = max((a - b).abs().max().item() for a, b in zip(exact, f32_cache))
+            report.append(f"{d['name']}/{case.name}: {case.kv_cache} cache vs an f64 cache (info only): max abs diff {diff:.2e}")
+        tensors: dict[str, Any] = {}
+        steps = []
+        past = 0
+        for (step, seq), x, e, n in zip(SESSION_STEPS, xs, expected, native):
+            m = measure(n, e, tol)
+            if m.ratio > 1.0:
+                raise SystemExit(
+                    f"{d['name']}/{case.name}/{step}: PyTorch in f32 misses the tolerance "
+                    f"(max abs err {m.abs:.3e}, worst/allowed {m.ratio:.3f})"
+                )
+            if report is not None:
+                report.append(
+                    f"{d['name']}/{case.name} {step}: max|expected| {e.double().abs().max().item():.3e}; "
+                    f"torch f32: abs {m.abs:.2e} rel {m.rel:.2e} worst/allowed {m.ratio:.3f}"
+                )
+            names = {"x": f"{step}.x", "past": f"{step}.past", "y": f"{step}.y"}
+            tensors[names["x"]] = x.contiguous()
+            tensors[names["past"]] = torch.tensor([past], dtype=torch.int64)
+            tensors[names["y"]] = e.contiguous()
+            steps.append({
+                "name": step,
+                "past": past,
+                "seq": seq,
+                "inputs": [entry(names["x"], tensors[names["x"]]), entry(names["past"], tensors[names["past"]])],
+                "outputs": [entry(names["y"], tensors[names["y"]])],
+            })
+            past += seq
+        check_no_subnormals(f"{d['name']}/{case.name}", {k: t for k, t in tensors.items() if t.is_floating_point()})
+        sidecar = {
+            "schema_version": SESSION_SCHEMA_VERSION,
+            "model": d["name"],
+            "case": case.name,
+            "description": (
+                f"One Llama-style decoder layer (hidden {d['hidden']}, {d['heads']} query / {d['kv_heads']} KV heads "
+                f"x {d['head_dim']}, SwiGLU {d['intermediate']}, RoPE neox theta {d['theta']:g}) on one session: a "
+                f"prefill, a chunked prefill step and three decode steps, batch {d['batch']}, {case.kv_cache} KV cache."
+            ),
+            "graph": case.graph,
+            "compute_dtype": "f32",
+            "kv_cache": case.kv_cache,
+            "state_dims": {"batch": d["batch"], "max_ctx": d["max_ctx"]},
+            "steps": steps,
+            "tolerance": tol,
+            "reference": (
+                "the layer in f64 on the f32 weights and inputs, one call per step on a cache of max_ctx positions, "
+                "rounded once to f32"
+            ),
+            "notes": (
+                "Each step is one call on the same session; its `past` input is the sum of the earlier steps' seq. "
+                "RoPE uses graph-ir.md §3.4.1's table (f64 angles, cos and sin rounded once to f32). The KV cache "
+                "holds the keys (after RoPE) and values rounded once to its dtype when they are written "
+                "(graph-ir.md §3.4.2), the new tokens' own included; everything else is f64. Tolerance: "
+                "testing-strategy.md §2, Tiny LLMs vs PyTorch f64, compute f32, by KV cache dtype. PyTorch's own "
+                "f32 result meets it (checked by the generator)."
+            ),
+            "seed": case.seed,
+            "generator": GENERATOR,
+            "versions": versions,
+        }
+        save_tensors(os.path.join(model_dir, case.name + ".safetensors"), tensors)
+        with open(os.path.join(model_dir, case.name + ".json"), "w", encoding="utf-8", newline="\n") as f:
+            f.write(fixturelib.canonical_json(sidecar))
+    return len(SESSION_CASES)
+
+
+MODEL_WEIGHTS_FILE = "model.safetensors"
+
+
 def generate(out_dir: str, report: list[str] | None = None) -> int:
     names = [(c.model, c.name) for c in CASES]
-    if len(set(names)) != len(names) or len({c.seed for c in CASES}) != len(CASES):
+    seeds = [c.seed for c in CASES] + [DECODER["weight_seed"]] + [c.seed for c in SESSION_CASES]
+    if len(set(names)) != len(names) or len(set(seeds)) != len(seeds):
         raise SystemExit("duplicate case names or seeds")
     torch.use_deterministic_algorithms(True)
     torch.set_num_threads(1)
     versions = gen_ops.installed_versions()
-    return sum(write_model(spec, out_dir, versions, report) for spec in MODELS.values())
+    n = sum(write_model(spec, out_dir, versions, report) for spec in MODELS.values())
+    return n + write_decoder_layer(out_dir, versions, report)
 
 
 def remove_stale(out_dir: str) -> None:

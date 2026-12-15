@@ -11,6 +11,9 @@
 use std::sync::Arc;
 
 use polypous_backend::device::DeviceId;
+use polypous_backend::ops::{
+    AttentionMask, AttentionOptions, KvCache, RopeOptions, RopeScaling, RopeStyle,
+};
 use polypous_backend::{DType, DynTensor, Scalar, TensorData, TensorError};
 use polypous_ir::{AttrValue, Attrs, BoundDim, BoundOp, Dtype, OpInfo};
 use polypous_quant::{Error as QuantError, QTensor};
@@ -120,6 +123,8 @@ pub const MAPPED_OPS: &[&str] = &[
     "nn.sigmoid",
     "nn.softplus",
     "nn.mish",
+    "transformer.rope",
+    "transformer.attention",
 ];
 
 /// Whether `run_op` maps `op` (a full op name).
@@ -194,6 +199,20 @@ struct Node<'a> {
     params: Vec<Option<ParamArg>>,
     /// The plan's compute dtype (the dtype of `qget_rows`' output).
     compute: DType,
+    /// The value of a `transformer.attention` node's `past`, read and checked by the caller.
+    past: Option<i64>,
+}
+
+/// The call's context of one op node.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OpCtx<'a> {
+    pub device: DeviceId,
+    /// The plan's compute dtype.
+    pub compute: DType,
+    pub mode: OpMode<'a>,
+    /// A `transformer.attention` node's `past` value (runtime.md §3 step 5): read once per call
+    /// and checked before the node runs.
+    pub past: Option<i64>,
 }
 
 impl Node<'_> {
@@ -402,25 +421,27 @@ fn scalar(s: polypous_ir::Scalar) -> Scalar {
 /// temporaries their own stack slots, and a `DynTensor` result is several hundred bytes, so with
 /// the arms inline this one frame was about 600 KB with `vulkan` and overflowed the 1 MB main
 /// thread on Windows (#114). Split, only the arm that runs is on the stack.
-// The node's parts and the call's context, each used by some arm; bundling them would only move
-// the list into a struct built once per node.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_op(
     info: &OpInfo,
     bound: &BoundOp,
     inputs: Vec<Option<Arg>>,
     params: Vec<Option<ParamArg>>,
-    device: DeviceId,
-    compute: DType,
-    mode: OpMode<'_>,
+    ctx: OpCtx<'_>,
     running: &mut Option<(DynTensor, DynTensor)>,
 ) -> R<Vec<DynTensor>> {
+    let OpCtx {
+        device,
+        compute,
+        mode,
+        past,
+    } = ctx;
     let mut n = Node {
         info,
         bound,
         inputs,
         params,
         compute,
+        past,
     };
     let name = info.op.name;
     match name {
@@ -487,6 +508,10 @@ pub(crate) fn run_op(
         // Activations with attributes.
         "nn.leaky_relu" => nn_leaky_relu(&mut n),
         "nn.softplus" => nn_softplus(&mut n),
+
+        // Transformer (graph-ir.md §3.4).
+        "transformer.rope" => transformer_rope(&mut n),
+        "transformer.attention" => transformer_attention(&mut n),
 
         other => internal(format!("op `{other}` has no backend mapping")),
     }
@@ -782,6 +807,127 @@ fn nn_linear(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
     }
 }
 
+/// An optional float attribute.
+fn float_opt(n: &Node<'_>, name: &str) -> R<Option<f64>> {
+    match n.attrs().get(name) {
+        None => Ok(None),
+        Some(AttrValue::Float(v)) => Ok(Some(*v)),
+        Some(_) => n.missing("attribute", name),
+    }
+}
+
+/// An enum attribute.
+fn enum_attr<'n>(n: &'n Node<'_>, name: &str) -> R<&'n str> {
+    match n.attrs().get(name) {
+        Some(AttrValue::Enum(v)) => Ok(v.as_str()),
+        _ => n.missing("attribute", name),
+    }
+}
+
+/// An optional non-negative int attribute.
+fn uint_opt(n: &Node<'_>, name: &str) -> R<Option<usize>> {
+    match n.attrs().get(name) {
+        None => Ok(None),
+        Some(AttrValue::Int(v)) => match usize::try_from(*v) {
+            Ok(v) => Ok(Some(v)),
+            Err(_) => n.missing("attribute", name),
+        },
+        Some(_) => n.missing("attribute", name),
+    }
+}
+
+/// The attributes of `transformer.rope` (graph-ir.md §3.4.1), as validation normalized them
+/// (`rotary_dim` filled in).
+fn rope_options(n: &Node<'_>) -> R<RopeOptions> {
+    let style = match enum_attr(n, "style")? {
+        "neox" => RopeStyle::Neox,
+        "interleaved" => RopeStyle::Interleaved,
+        _ => return n.missing("attribute", "style"),
+    };
+    let required = |name: &str| -> R<f64> {
+        match float_opt(n, name)? {
+            Some(v) => Ok(v),
+            None => n.missing("attribute", name),
+        }
+    };
+    let scaling = match enum_attr(n, "scaling")? {
+        "none" => RopeScaling::None,
+        "linear" => RopeScaling::Linear {
+            factor: required("factor")?,
+        },
+        "llama3" => RopeScaling::Llama3 {
+            factor: required("factor")?,
+            low_freq_factor: required("low_freq_factor")?,
+            high_freq_factor: required("high_freq_factor")?,
+            original_max_position: match uint_opt(n, "original_max_position")? {
+                Some(v) => v as u64,
+                None => return n.missing("attribute", "original_max_position"),
+            },
+        },
+        _ => return n.missing("attribute", "scaling"),
+    };
+    let rotary_dim = match uint_opt(n, "rotary_dim")? {
+        Some(v) => v,
+        None => return n.missing("attribute", "rotary_dim"),
+    };
+    Ok(RopeOptions {
+        style,
+        theta: n.float("theta")?,
+        rotary_dim,
+        scaling,
+    })
+}
+
+// #114: own frame, see `run_op`.
+#[inline(never)]
+fn transformer_rope(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
+    let options = rope_options(n)?;
+    let freq_factors = n.param(0)?;
+    let x = n.input(0)?;
+    let positions = n.input(1)?;
+    one(x.rope(&positions, freq_factors.as_ref(), &options)?)
+}
+
+// #114: own frame, see `run_op`.
+#[inline(never)]
+fn transformer_attention(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
+    let mask = match enum_attr(n, "mask")? {
+        "none" => AttentionMask::None,
+        "causal" => AttentionMask::Causal,
+        "sliding" => match uint_opt(n, "window")? {
+            Some(window) => AttentionMask::Sliding { window },
+            None => return n.missing("attribute", "window"),
+        },
+        _ => return n.missing("attribute", "mask"),
+    };
+    let options = AttentionOptions {
+        mask,
+        scale: float_opt(n, "scale")?,
+        softcap: float_opt(n, "softcap")?,
+    };
+    let (q, k, v) = (n.input(0)?, n.input(1)?, n.input(2)?);
+    // The cache, handed over by value: the caller took it out of the call's state, so this is
+    // the only reference and the backend writes in place (runtime.md §7.2).
+    let k_cache = n.inputs.get_mut(3).and_then(Option::take);
+    let v_cache = n.inputs.get_mut(4).and_then(Option::take);
+    // `past` was read and checked by the caller (runtime.md §3 step 5); the tensor isn't needed.
+    let _ = n.inputs.get_mut(5).and_then(Option::take);
+    let cache = match (k_cache, v_cache, n.past) {
+        (None, None, _) => None,
+        (Some(Arg::One(k_cache)), Some(Arg::One(v_cache)), Some(past)) => Some(KvCache {
+            k_cache: *k_cache,
+            v_cache: *v_cache,
+            past,
+        }),
+        _ => return n.missing("input", "k_cache, v_cache or past"),
+    };
+    let out = q.attention(k, v, cache, &options)?;
+    match out.cache {
+        None => one(out.out),
+        Some((k_cache, v_cache)) => Ok(vec![out.out, k_cache, v_cache]),
+    }
+}
+
 // #114: own frame, see `run_op`.
 #[inline(never)]
 fn nn_embedding(n: &mut Node<'_>) -> R<Vec<DynTensor>> {
@@ -962,13 +1108,7 @@ mod tests {
 
     #[test]
     fn every_catalog_op_is_mapped_and_nothing_else() {
-        // The inference-only `transformer` ops (graph-ir.md §3.4) are in the catalog and the
-        // backend since #145; the runtime maps them with sessions and the KV cache (#146).
-        let catalog: Vec<&str> = polypous_ir::catalog::OPS
-            .iter()
-            .filter(|o| !o.is_inference_only())
-            .map(|o| o.name)
-            .collect();
+        let catalog: Vec<&str> = polypous_ir::catalog::OPS.iter().map(|o| o.name).collect();
         for op in &catalog {
             assert!(is_mapped(op), "catalog op `{op}` has no backend mapping");
         }

@@ -1,0 +1,445 @@
+{
+  "format": "polypous.graph",
+  "format_version": 1,
+  "opsets": {
+    "core": 1,
+    "nn": 1,
+    "transformer": 1
+  },
+  "name": "decoder_layer",
+  "dims": {
+    "batch": {
+      "min": 1,
+      "max": 8
+    },
+    "seq": {
+      "min": 1,
+      "max": 64
+    },
+    "max_ctx": {
+      "min": 1,
+      "max": 4096
+    }
+  },
+  "inputs": [
+    {
+      "name": "x",
+      "dtype": "float",
+      "shape": [
+        "batch",
+        "seq",
+        32
+      ]
+    },
+    {
+      "name": "past",
+      "dtype": "i64",
+      "shape": [
+        1
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "y",
+      "value": "y"
+    }
+  ],
+  "params": [
+    {
+      "name": "attn_norm.weight",
+      "dtype": "float",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "q_proj.weight",
+      "dtype": "float",
+      "shape": [
+        32,
+        32
+      ]
+    },
+    {
+      "name": "k_proj.weight",
+      "dtype": "float",
+      "shape": [
+        16,
+        32
+      ]
+    },
+    {
+      "name": "v_proj.weight",
+      "dtype": "float",
+      "shape": [
+        16,
+        32
+      ]
+    },
+    {
+      "name": "o_proj.weight",
+      "dtype": "float",
+      "shape": [
+        32,
+        32
+      ]
+    },
+    {
+      "name": "ffn_norm.weight",
+      "dtype": "float",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "gate_proj.weight",
+      "dtype": "float",
+      "shape": [
+        64,
+        32
+      ]
+    },
+    {
+      "name": "up_proj.weight",
+      "dtype": "float",
+      "shape": [
+        64,
+        32
+      ]
+    },
+    {
+      "name": "down_proj.weight",
+      "dtype": "float",
+      "shape": [
+        32,
+        64
+      ]
+    }
+  ],
+  "state": [
+    {
+      "name": "k_cache",
+      "dtype": "float",
+      "shape": [
+        "batch",
+        2,
+        "max_ctx",
+        8
+      ],
+      "init": "zeros"
+    },
+    {
+      "name": "v_cache",
+      "dtype": "float",
+      "shape": [
+        "batch",
+        2,
+        "max_ctx",
+        8
+      ],
+      "init": "zeros"
+    }
+  ],
+  "state_updates": {
+    "k_cache": "attn:k_cache",
+    "v_cache": "attn:v_cache"
+  },
+  "nodes": [
+    {
+      "id": "attn_norm",
+      "op": "nn.rms_norm",
+      "inputs": {
+        "x": "x"
+      },
+      "params": {
+        "weight": "attn_norm.weight"
+      },
+      "attrs": {
+        "eps": 1e-06
+      }
+    },
+    {
+      "id": "q_proj",
+      "op": "nn.linear",
+      "inputs": {
+        "x": "attn_norm"
+      },
+      "params": {
+        "weight": "q_proj.weight"
+      }
+    },
+    {
+      "id": "k_proj",
+      "op": "nn.linear",
+      "inputs": {
+        "x": "attn_norm"
+      },
+      "params": {
+        "weight": "k_proj.weight"
+      }
+    },
+    {
+      "id": "v_proj",
+      "op": "nn.linear",
+      "inputs": {
+        "x": "attn_norm"
+      },
+      "params": {
+        "weight": "v_proj.weight"
+      }
+    },
+    {
+      "id": "q_split",
+      "op": "core.reshape",
+      "inputs": {
+        "x": "q_proj"
+      },
+      "attrs": {
+        "shape": [
+          "batch",
+          "seq",
+          4,
+          8
+        ]
+      }
+    },
+    {
+      "id": "q_heads",
+      "op": "core.transpose",
+      "inputs": {
+        "x": "q_split"
+      },
+      "attrs": {
+        "dim0": 1,
+        "dim1": 2
+      }
+    },
+    {
+      "id": "k_split",
+      "op": "core.reshape",
+      "inputs": {
+        "x": "k_proj"
+      },
+      "attrs": {
+        "shape": [
+          "batch",
+          "seq",
+          2,
+          8
+        ]
+      }
+    },
+    {
+      "id": "k_heads",
+      "op": "core.transpose",
+      "inputs": {
+        "x": "k_split"
+      },
+      "attrs": {
+        "dim0": 1,
+        "dim1": 2
+      }
+    },
+    {
+      "id": "v_split",
+      "op": "core.reshape",
+      "inputs": {
+        "x": "v_proj"
+      },
+      "attrs": {
+        "shape": [
+          "batch",
+          "seq",
+          2,
+          8
+        ]
+      }
+    },
+    {
+      "id": "v_heads",
+      "op": "core.transpose",
+      "inputs": {
+        "x": "v_split"
+      },
+      "attrs": {
+        "dim0": 1,
+        "dim1": 2
+      }
+    },
+    {
+      "id": "steps",
+      "op": "core.arange",
+      "attrs": {
+        "end": "seq",
+        "dtype": "i64"
+      }
+    },
+    {
+      "id": "absolute",
+      "op": "core.add",
+      "inputs": {
+        "a": "steps",
+        "b": "past"
+      }
+    },
+    {
+      "id": "positions",
+      "op": "core.unsqueeze",
+      "inputs": {
+        "x": "absolute"
+      },
+      "attrs": {
+        "dim": 0
+      }
+    },
+    {
+      "id": "q_rope",
+      "op": "transformer.rope",
+      "inputs": {
+        "x": "q_heads",
+        "positions": "positions"
+      },
+      "attrs": {
+        "style": "neox",
+        "theta": 10000.0
+      }
+    },
+    {
+      "id": "k_rope",
+      "op": "transformer.rope",
+      "inputs": {
+        "x": "k_heads",
+        "positions": "positions"
+      },
+      "attrs": {
+        "style": "neox",
+        "theta": 10000.0
+      }
+    },
+    {
+      "id": "attn",
+      "op": "transformer.attention",
+      "inputs": {
+        "q": "q_rope",
+        "k": "k_rope",
+        "v": "v_heads",
+        "k_cache": "k_cache",
+        "v_cache": "v_cache",
+        "past": "past"
+      },
+      "attrs": {
+        "mask": "causal"
+      }
+    },
+    {
+      "id": "attn_seq",
+      "op": "core.transpose",
+      "inputs": {
+        "x": "attn"
+      },
+      "attrs": {
+        "dim0": 1,
+        "dim1": 2
+      }
+    },
+    {
+      "id": "attn_flat",
+      "op": "core.reshape",
+      "inputs": {
+        "x": "attn_seq"
+      },
+      "attrs": {
+        "shape": [
+          "batch",
+          "seq",
+          32
+        ]
+      }
+    },
+    {
+      "id": "o_proj",
+      "op": "nn.linear",
+      "inputs": {
+        "x": "attn_flat"
+      },
+      "params": {
+        "weight": "o_proj.weight"
+      }
+    },
+    {
+      "id": "h",
+      "op": "core.add",
+      "inputs": {
+        "a": "x",
+        "b": "o_proj"
+      }
+    },
+    {
+      "id": "ffn_norm",
+      "op": "nn.rms_norm",
+      "inputs": {
+        "x": "h"
+      },
+      "params": {
+        "weight": "ffn_norm.weight"
+      },
+      "attrs": {
+        "eps": 1e-06
+      }
+    },
+    {
+      "id": "gate_proj",
+      "op": "nn.linear",
+      "inputs": {
+        "x": "ffn_norm"
+      },
+      "params": {
+        "weight": "gate_proj.weight"
+      }
+    },
+    {
+      "id": "up_proj",
+      "op": "nn.linear",
+      "inputs": {
+        "x": "ffn_norm"
+      },
+      "params": {
+        "weight": "up_proj.weight"
+      }
+    },
+    {
+      "id": "act",
+      "op": "nn.silu",
+      "inputs": {
+        "x": "gate_proj"
+      }
+    },
+    {
+      "id": "gated",
+      "op": "core.mul",
+      "inputs": {
+        "a": "act",
+        "b": "up_proj"
+      }
+    },
+    {
+      "id": "down_proj",
+      "op": "nn.linear",
+      "inputs": {
+        "x": "gated"
+      },
+      "params": {
+        "weight": "down_proj.weight"
+      }
+    },
+    {
+      "id": "y",
+      "op": "core.add",
+      "inputs": {
+        "a": "h",
+        "b": "down_proj"
+      }
+    }
+  ]
+}

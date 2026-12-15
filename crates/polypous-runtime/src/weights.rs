@@ -234,6 +234,20 @@ fn param_uses(plan: &Plan) -> Result<HashMap<String, Uses>> {
     Ok(out)
 }
 
+/// The params used as `freq_factors` of `transformer.rope`, in declaration order, with a node
+/// path using each.
+pub(crate) fn freq_factor_params(plan: &Plan) -> Result<Vec<(String, String)>> {
+    let uses = param_uses(plan)?;
+    Ok(plan
+        .params
+        .iter()
+        .filter_map(|(name, _)| {
+            let node = uses.get(name)?.freq_factors.clone()?;
+            Some((name.clone(), node))
+        })
+        .collect())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Sources: what the checks and the uploads see of one param.
 

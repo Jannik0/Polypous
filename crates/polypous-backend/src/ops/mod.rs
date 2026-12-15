@@ -20,7 +20,7 @@
 //! | `cast.rs` | `core.cast` |
 //! | `shape.rs` | `core.reshape flatten permute transpose squeeze unsqueeze expand concat split slice pad` |
 //! | `indexing.rs` | `core.gather index_select` |
-//! | `creation.rs` | `core.constant arange zeros ones full full_like`, and the fill values of `pad` |
+//! | `creation.rs` | `core.constant arange zeros ones full full_like`, the fill values of `pad`, and `DynTensor::fill_in_place` (no IR op: every element set to a value, in place when the buffer is uniquely owned; a session's `reset`, runtime.md §7.5) |
 //! | `reduce.rs` | `core.sum mean max min argmax argmin cumsum` |
 //! | `linalg.rs` | `core.matmul` |
 //! | `softmax.rs` | `core.softmax log_softmax` |

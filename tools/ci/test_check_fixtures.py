@@ -21,6 +21,7 @@ import fixturelib  # noqa: E402  (put on sys.path by check_fixtures)
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SAMPLE = os.path.join(REPO, "fixtures", "small", "ops", "core.add", "same_shape_f32")
+SESSION_SAMPLE = os.path.join(REPO, "fixtures", "small", "models", "decoder_layer")
 MODEL_SAMPLE = os.path.join(REPO, "fixtures", "small", "models", "cnn")
 GRADS = os.path.join(REPO, "fixtures", "small", "grads")
 INIT = os.path.join(REPO, "fixtures", "small", "init")
@@ -462,6 +463,64 @@ class ModelValidationTest(unittest.TestCase):
 
 
 @unittest.skipUnless(os.path.isdir(GRADS), "committed gradient fixtures not present")
+class SessionModelValidationTest(unittest.TestCase):
+    """Copies the committed session model `decoder_layer` and breaks it in different ways."""
+
+    def setUp(self) -> None:
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        self.dir = os.path.join(self.root, "models", "decoder_layer")
+        shutil.copytree(SESSION_SAMPLE, self.dir)
+        self.json = os.path.join(self.dir, "kv_f16.json")
+
+    def edit(self, path: str, change) -> None:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        change(doc)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(fixturelib.canonical_json(doc))
+
+    def assert_problem(self, text: str) -> None:
+        problems = check_fixtures.check(self.root)
+        self.assertTrue(any(text in p for p in problems), problems)
+
+    def test_copy_is_clean(self) -> None:
+        self.assertEqual(check_fixtures.check(self.root), [])
+
+    def test_past_must_follow_the_steps(self) -> None:
+        self.edit(self.json, lambda d: d["steps"][2].update(past=7))
+        self.assert_problem("has past 7, the earlier steps' seq sum to 8")
+
+    def test_tolerance_follows_the_cache_dtype(self) -> None:
+        self.edit(self.json, lambda d: d.update(tolerance={"exact": False, "atol": 3e-4, "rtol": 1e-4}))
+        self.assert_problem("testing-strategy.md §2")
+
+    def test_cache_dtype_must_match_the_graph(self) -> None:
+        self.edit(self.json, lambda d: d.update(graph="model.graph.json"))
+        self.assert_problem("kv_cache f16 but the graph's state dtypes are ['float']")
+
+    def test_state_dims_name_the_state_symbols(self) -> None:
+        self.edit(self.json, lambda d: d["state_dims"].update(seq=4))
+        self.assert_problem("state_dims")
+
+    def test_step_tensors_are_the_graph_inputs(self) -> None:
+        self.edit(self.json, lambda d: d["steps"][0]["inputs"].reverse())
+        self.assert_problem("step 'prefill' inputs")
+
+    def test_graphs_differ_only_in_the_state_dtypes(self) -> None:
+        self.edit(os.path.join(self.dir, "model_kv_f16.graph.json"), lambda g: g["nodes"][0]["attrs"].update(eps=1e-5))
+        self.assert_problem("differs from model.graph.json in more than the state dtypes")
+
+    def test_keys_follow_the_schema(self) -> None:
+        self.edit(self.json, lambda d: d.pop("state_dims"))
+        self.assert_problem("differ from the schema")
+
+    def test_unexpected_files(self) -> None:
+        with open(os.path.join(self.dir, "notes.txt"), "w") as f:
+            f.write("x")
+        self.assert_problem("unexpected file in a model directory")
+
+
 class GradSidecarValidationTest(unittest.TestCase):
     """Copies committed gradient fixtures (schema version 2, testing-strategy.md §3.6) and breaks them."""
 

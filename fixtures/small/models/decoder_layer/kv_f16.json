@@ -1,0 +1,200 @@
+{
+  "schema_version": 3,
+  "model": "decoder_layer",
+  "case": "kv_f16",
+  "description": "One Llama-style decoder layer (hidden 32, 4 query / 2 KV heads x 8, SwiGLU 64, RoPE neox theta 10000) on one session: a prefill, a chunked prefill step and three decode steps, batch 2, f16 KV cache.",
+  "graph": "model_kv_f16.graph.json",
+  "compute_dtype": "f32",
+  "kv_cache": "f16",
+  "state_dims": {
+    "batch": 2,
+    "max_ctx": 16
+  },
+  "steps": [
+    {
+      "name": "prefill",
+      "past": 0,
+      "seq": 5,
+      "inputs": [
+        {
+          "name": "prefill.x",
+          "dtype": "f32",
+          "shape": [
+            2,
+            5,
+            32
+          ]
+        },
+        {
+          "name": "prefill.past",
+          "dtype": "i64",
+          "shape": [
+            1
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "prefill.y",
+          "dtype": "f32",
+          "shape": [
+            2,
+            5,
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "name": "chunk",
+      "past": 5,
+      "seq": 3,
+      "inputs": [
+        {
+          "name": "chunk.x",
+          "dtype": "f32",
+          "shape": [
+            2,
+            3,
+            32
+          ]
+        },
+        {
+          "name": "chunk.past",
+          "dtype": "i64",
+          "shape": [
+            1
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "chunk.y",
+          "dtype": "f32",
+          "shape": [
+            2,
+            3,
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "name": "decode0",
+      "past": 8,
+      "seq": 1,
+      "inputs": [
+        {
+          "name": "decode0.x",
+          "dtype": "f32",
+          "shape": [
+            2,
+            1,
+            32
+          ]
+        },
+        {
+          "name": "decode0.past",
+          "dtype": "i64",
+          "shape": [
+            1
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "decode0.y",
+          "dtype": "f32",
+          "shape": [
+            2,
+            1,
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "name": "decode1",
+      "past": 9,
+      "seq": 1,
+      "inputs": [
+        {
+          "name": "decode1.x",
+          "dtype": "f32",
+          "shape": [
+            2,
+            1,
+            32
+          ]
+        },
+        {
+          "name": "decode1.past",
+          "dtype": "i64",
+          "shape": [
+            1
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "decode1.y",
+          "dtype": "f32",
+          "shape": [
+            2,
+            1,
+            32
+          ]
+        }
+      ]
+    },
+    {
+      "name": "decode2",
+      "past": 10,
+      "seq": 1,
+      "inputs": [
+        {
+          "name": "decode2.x",
+          "dtype": "f32",
+          "shape": [
+            2,
+            1,
+            32
+          ]
+        },
+        {
+          "name": "decode2.past",
+          "dtype": "i64",
+          "shape": [
+            1
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "name": "decode2.y",
+          "dtype": "f32",
+          "shape": [
+            2,
+            1,
+            32
+          ]
+        }
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 0.02,
+    "rtol": 0.001
+  },
+  "reference": "the layer in f64 on the f32 weights and inputs, one call per step on a cache of max_ctx positions, rounded once to f32",
+  "notes": "Each step is one call on the same session; its `past` input is the sum of the earlier steps' seq. RoPE uses graph-ir.md \u00a73.4.1's table (f64 angles, cos and sin rounded once to f32). The KV cache holds the keys (after RoPE) and values rounded once to its dtype when they are written (graph-ir.md \u00a73.4.2), the new tokens' own included; everything else is f64. Tolerance: testing-strategy.md \u00a72, Tiny LLMs vs PyTorch f64, compute f32, by KV cache dtype. PyTorch's own f32 result meets it (checked by the generator).",
+  "seed": 46212,
+  "generator": "tools/reference/gen_models.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4"
+  }
+}

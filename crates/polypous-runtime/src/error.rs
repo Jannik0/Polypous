@@ -157,6 +157,90 @@ pub enum ParamProblem {
     },
 }
 
+/// What is wrong with a session or a call on it (runtime.md §7). Always reported in
+/// [`RuntimeError::Session`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SessionProblem {
+    /// A symbol of the state shapes has no value (§7.1).
+    #[error("symbol `{symbol}` appears in a state shape, but the session gives it no value")]
+    MissingSymbol {
+        /// The symbol.
+        symbol: String,
+    },
+    /// A value for a symbol that appears in no state shape (§7.1).
+    #[error("symbol `{symbol}` appears in no state shape of the graph")]
+    ExtraSymbol {
+        /// The symbol.
+        symbol: String,
+    },
+    /// A symbol's value is outside its `min`/`max` (§7.1).
+    #[error("symbol `{symbol}` is {value}, outside its range {min}..={}", max.map_or("".into(), |m| m.to_string()))]
+    SymbolRange {
+        /// The symbol.
+        symbol: String,
+        /// The given value.
+        value: u64,
+        /// Its `min`.
+        min: i64,
+        /// Its `max`, if declared.
+        max: Option<i64>,
+    },
+    /// A state entry's shape doesn't evaluate to dims ≥ 1 with an element count that fits (§7.1).
+    #[error("state entry `{entry}`: {reason}")]
+    StateShape {
+        /// The expanded entry name.
+        entry: String,
+        /// What is wrong.
+        reason: String,
+    },
+    /// A state entry is not strictly below the device's largest buffer (§7.1).
+    #[error(
+        "state entry `{entry}` of {bytes} bytes is not strictly below the largest buffer of device {device} ({limit} bytes)"
+    )]
+    StateTooLarge {
+        /// The expanded entry name.
+        entry: String,
+        /// Its size in bytes.
+        bytes: u64,
+        /// The device's largest buffer.
+        limit: usize,
+        /// The device, as its id text.
+        device: String,
+    },
+    /// Allocating a state entry failed (§7.1, §7.5).
+    #[error("allocating state entry `{entry}` failed: {reason}")]
+    StateAllocation {
+        /// The expanded entry name.
+        entry: String,
+        /// The backend's error.
+        reason: String,
+    },
+    /// A call on a session gives a value for a state entry (§7.2).
+    #[error("`{entry}` is a state entry: a call on a session gives the graph inputs only")]
+    StateGiven {
+        /// The entry name.
+        entry: String,
+    },
+    /// A training-mode call on a session (§7.2): sessions are inference only in M3.
+    #[error("a call on a session runs in inference mode")]
+    TrainingMode,
+    /// A call on a session after a device error, before `reset` (§7.4).
+    #[error("the session needs a reset after an earlier {kind:?} error")]
+    NeedsReset {
+        /// The kind of the error that left the session's buffers untrusted.
+        kind: ErrorKind,
+    },
+    /// `truncate` on a graph with state that isn't a KV cache (§7.5).
+    #[error(
+        "state entry `{entry}` is not a KV cache: its value has no prefix, so the session can't be truncated"
+    )]
+    NotTruncatable {
+        /// The first such entry.
+        entry: String,
+    },
+}
+
 /// An error of the runtime (runtime.md §5). [`RuntimeError::kind`] gives its category.
 ///
 /// Errors raised while running a node carry the node path (`layers[3]/attn`, runtime.md §5). The
@@ -369,6 +453,44 @@ pub enum RuntimeError {
         source: QuantError,
     },
 
+    /// An inference-only op (graph-ir.md §3.1.11) in a training-mode call (runtime.md §3.1
+    /// check 0) or in a call with tracked tensors (§3.2). Nothing has run.
+    #[error("node `{node}` ({op}) is inference only, but this is {cause}")]
+    InferenceOnly {
+        /// The first such node path in plan order.
+        node: String,
+        /// The op.
+        op: String,
+        /// `a training-mode call` or `a call with tensors tracked by autodiff`.
+        cause: &'static str,
+    },
+
+    /// A `transformer.attention` `past` out of range (runtime.md §3 step 5, §7.3): negative,
+    /// `past + seq > max_ctx`, or on a session `past > filled`. Nothing was written.
+    #[error(
+        "node `{node}` (transformer.attention): past {past} with seq {seq} doesn't fit the cache (max_ctx {max_ctx}{})",
+        filled.map_or(String::new(), |f| format!(", filled {f}"))
+    )]
+    PastOutOfRange {
+        /// The node path.
+        node: String,
+        /// The value of `past`.
+        past: i64,
+        /// The node's `seq`.
+        seq: usize,
+        /// The cache's `max_ctx`.
+        max_ctx: usize,
+        /// On a session: the smaller `filled` of the node's two cache entries.
+        filled: Option<usize>,
+    },
+
+    /// A session problem (runtime.md §7).
+    #[error("{problem}")]
+    Session {
+        /// What is wrong.
+        problem: SessionProblem,
+    },
+
     /// A broken invariant: a bug in Polypous, never caused by a graph, file or input alone.
     #[error("internal error: {message}")]
     Internal {
@@ -406,6 +528,15 @@ impl RuntimeError {
                 other => tensor_error_kind(other),
             },
             RuntimeError::LoadCancelled { .. } => ErrorKind::Cancelled,
+            RuntimeError::InferenceOnly { .. } => ErrorKind::UnsupportedOperation,
+            RuntimeError::PastOutOfRange { .. } => ErrorKind::InvalidInput,
+            RuntimeError::Session { problem } => match problem {
+                SessionProblem::StateTooLarge { .. } | SessionProblem::StateAllocation { .. } => {
+                    ErrorKind::OutOfMemory
+                }
+                SessionProblem::NotTruncatable { .. } => ErrorKind::UnsupportedOperation,
+                _ => ErrorKind::InvalidInput,
+            },
             RuntimeError::Bind(BindError::Unbound { .. }) => ErrorKind::Internal,
             RuntimeError::Bind(_)
             | RuntimeError::WrongDevice { .. }
@@ -426,6 +557,8 @@ impl RuntimeError {
             RuntimeError::UnsupportedDtype { node, .. } => node.as_deref(),
             RuntimeError::Cancelled { before } => Some(before),
             RuntimeError::Node { node, .. }
+            | RuntimeError::InferenceOnly { node, .. }
+            | RuntimeError::PastOutOfRange { node, .. }
             | RuntimeError::QuantNode { node, .. }
             | RuntimeError::FreqFactors { node, .. }
             | RuntimeError::BatchNormValues { node, .. } => Some(node),

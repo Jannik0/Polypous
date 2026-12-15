@@ -124,5 +124,72 @@ class GraphExportTest(unittest.TestCase):
             gen_models.layer_node("x", gen_models.nn.Tanh(), "image")
 
 
+@unittest.skipUnless(HAVE_TORCH, "needs the pinned PyTorch environment from tools/reference/requirements.txt")
+class DecoderLayerTest(unittest.TestCase):
+    """The session model `decoder_layer` (testing-strategy.md §3.5, schema version 3)."""
+
+    def test_reference_matches_transformers(self) -> None:
+        """The generator's f64 layer, run as a session with an f64 cache, equals transformers'
+        own `LlamaDecoderLayer` on the whole sequence at once (eager attention, causal mask),
+        within the difference of transformers' f32 RoPE angles."""
+        import torch
+        from transformers import LlamaConfig
+        from transformers.models.llama.modeling_llama import LlamaDecoderLayer, LlamaRotaryEmbedding
+
+        d = gen_models.DECODER
+        cfg = LlamaConfig(
+            hidden_size=d["hidden"], intermediate_size=d["intermediate"], num_attention_heads=d["heads"],
+            num_key_value_heads=d["kv_heads"], head_dim=d["head_dim"], rms_norm_eps=d["eps"],
+            rope_theta=d["theta"], max_position_embeddings=64, attention_bias=False, mlp_bias=False,
+        )
+        cfg._attn_implementation = "eager"
+        layer = LlamaDecoderLayer(cfg, 0).double().eval()
+        w = gen_models.decoder_weights()
+        names = {
+            "attn_norm.weight": layer.input_layernorm.weight, "ffn_norm.weight": layer.post_attention_layernorm.weight,
+            "q_proj.weight": layer.self_attn.q_proj.weight, "k_proj.weight": layer.self_attn.k_proj.weight,
+            "v_proj.weight": layer.self_attn.v_proj.weight, "o_proj.weight": layer.self_attn.o_proj.weight,
+            "gate_proj.weight": layer.mlp.gate_proj.weight, "up_proj.weight": layer.mlp.up_proj.weight,
+            "down_proj.weight": layer.mlp.down_proj.weight,
+        }
+        with torch.no_grad():
+            for name, param in names.items():
+                param.copy_(w[name].double())
+            gen = torch.Generator().manual_seed(1)
+            xs = [torch.rand(d["batch"], seq, d["hidden"], generator=gen, dtype=torch.float64) * 2 - 1
+                  for _, seq in gen_models.SESSION_STEPS]
+            ours = torch.cat(gen_models.run_session(w, xs, torch.float64, torch.float64), dim=1)
+            x = torch.cat(xs, dim=1)
+            n = x.shape[1]
+            pos = torch.arange(n)[None]
+            cos, sin = LlamaRotaryEmbedding(cfg).double()(x, pos)
+            mask = torch.full((n, n), float("-inf"), dtype=torch.float64).triu(1)[None, None]
+            out = layer(x, attention_mask=mask, position_ids=pos, position_embeddings=(cos, sin))
+            theirs = out[0] if isinstance(out, tuple) else out
+        self.assertLess((ours - theirs).abs().max().item(), 1e-5)
+
+    def test_graphs_differ_only_in_the_cache_dtype(self) -> None:
+        f32, f16 = gen_models.decoder_graph("f32"), gen_models.decoder_graph("f16")
+        self.assertEqual({e["dtype"] for e in f32["state"]}, {"float"})
+        self.assertEqual({e["dtype"] for e in f16["state"]}, {"f16"})
+        strip = lambda g: {k: v for k, v in g.items() if k != "state"}  # noqa: E731
+        self.assertEqual(strip(f32), strip(f16))
+
+    def test_the_f16_cache_rounds_at_the_write(self) -> None:
+        """The f16 reference differs from the f32 one only through the cache's rounding."""
+        import torch
+
+        w = gen_models.decoder_weights()
+        d = gen_models.DECODER
+        gen = torch.Generator().manual_seed(2)
+        xs = [torch.rand(d["batch"], seq, d["hidden"], generator=gen) for _, seq in gen_models.SESSION_STEPS]
+        with torch.no_grad():
+            a = gen_models.run_session(w, xs, torch.float64, torch.float16)
+            b = gen_models.run_session(w, xs, torch.float64, torch.float64)
+        diff = max((x - y).abs().max().item() for x, y in zip(a, b))
+        self.assertGreater(diff, 1e-6)
+        self.assertLess(diff, gen_models.SESSION_TOLERANCES["f16"]["atol"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -53,8 +53,20 @@ fn graph_for(sidecar: &Value) -> (Value, ComputeDtype) {
     let mut node_params = serde_json::Map::new();
     let mut variadic = Vec::new();
     let mut compute = None;
+    let mut state = Vec::new();
+    let mut state_updates = serde_json::Map::new();
     for t in sidecar["inputs"].as_array().unwrap() {
         let name = t["name"].as_str().unwrap();
+        if is_cache(op_name, name) {
+            // A KV cache is a state entry updated by the node's port of the same name
+            // (graph-ir.md §2.5, §3.4.2); the call gives it as state and returns it.
+            state.push(
+                json!({ "name": name, "dtype": t["dtype"], "shape": t["shape"], "init": "zeros" }),
+            );
+            node_inputs.insert(name.into(), json!(name));
+            state_updates.insert(name.into(), json!(format!("n:{name}")));
+            continue;
+        }
         assert!(
             op.param(name).is_none(),
             "{op_name}/{}: param `{name}` listed under inputs",
@@ -99,10 +111,17 @@ fn graph_for(sidecar: &Value) -> (Value, ComputeDtype) {
             };
             json!({ "name": o["name"], "value": format!("n:{port}") })
         })
+        // The cache ports are state updates, returned in the call's state list.
+        .filter(|o| {
+            !o["value"]
+                .as_str()
+                .is_some_and(|v| is_cache(op_name, &v[2..]))
+        })
         .collect();
     let graph = json!({
         "format": "polypous.graph", "format_version": 1, "opsets": { op.opset(): 1 },
         "inputs": inputs, "outputs": outputs, "params": params,
+        "state": state, "state_updates": state_updates,
         "nodes": [ { "id": "n", "op": op_name, "inputs": node_inputs, "params": node_params,
                      "attrs": sidecar["attributes"] } ]
     });
@@ -112,6 +131,11 @@ fn graph_for(sidecar: &Value) -> (Value, ComputeDtype) {
         _ => ComputeDtype::F32,
     };
     (graph, compute)
+}
+
+/// Whether input or port `name` of `op` is a KV cache.
+fn is_cache(op: &str, name: &str) -> bool {
+    op == "transformer.attention" && matches!(name, "k_cache" | "v_cache")
 }
 
 /// The case's params as an in-memory safetensors file.
@@ -144,6 +168,16 @@ fn weight_file(case: &Case) -> WeightFile {
 fn to_tensor_error(err: RuntimeError) -> TensorError {
     match err {
         RuntimeError::Node { source, .. } => source,
+        // The runtime refuses tracked tensors before any node runs (runtime.md §3.2), which is
+        // what the harness expects of an inference-only op.
+        RuntimeError::InferenceOnly { op, .. } => TensorError::InferenceOnly {
+            op: if op == "transformer.rope" {
+                "transformer.rope"
+            } else {
+                "transformer.attention"
+            },
+            input: "a tracked input",
+        },
         RuntimeError::UnsupportedDtype { dtype, device, .. } => TensorError::UnsupportedDType {
             dtype: polypous_backend::DType::from_name(dtype.as_str()).unwrap(),
             device,
@@ -193,12 +227,20 @@ fn run(
         .unwrap()
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned());
-    let inputs = names.zip(tensors).collect();
+    type Named = Vec<(String, DynTensor)>;
+    let (state, inputs): (Named, Named) = names
+        .zip(tensors)
+        .partition(|(name, _)| is_cache(&case.op, name));
     let out = model
-        .run(inputs, Vec::new(), &RunOptions::default())
+        .run(inputs, state, &RunOptions::default())
         .map_err(to_tensor_error)?;
-    assert!(out.state.is_empty());
-    Ok(out.outputs.into_iter().map(|(_, t)| t).collect())
+    // The outputs, then the written caches (the fixture's `new_k_cache`, `new_v_cache`).
+    Ok(out
+        .outputs
+        .into_iter()
+        .chain(out.state)
+        .map(|(_, t)| t)
+        .collect())
 }
 
 macro_rules! op_tests {
@@ -222,13 +264,7 @@ macro_rules! op_tests {
         #[test]
         fn every_catalog_op_is_tested() {
             let tested = [$($op),*];
-            // The inference-only `transformer` ops (graph-ir.md §3.4) run through the runtime
-            // with #146 (sessions and the KV cache); the backend harness runs their fixtures.
-            let catalog: Vec<&str> = catalog::OPS
-                .iter()
-                .filter(|o| !o.is_inference_only())
-                .map(|o| o.name)
-                .collect();
+            let catalog: Vec<&str> = catalog::OPS.iter().map(|o| o.name).collect();
             assert_eq!(tested.to_vec(), catalog);
             for op in catalog {
                 assert!(common::fixture_dir(op).is_dir(), "no fixtures for {op}");
@@ -316,4 +352,6 @@ op_tests! {
     nn_sigmoid_cpu, nn_sigmoid_gpu => "nn.sigmoid";
     nn_softplus_cpu, nn_softplus_gpu => "nn.softplus";
     nn_mish_cpu, nn_mish_gpu => "nn.mish";
+    transformer_rope_cpu, transformer_rope_gpu => "transformer.rope";
+    transformer_attention_cpu, transformer_attention_gpu => "transformer.attention";
 }

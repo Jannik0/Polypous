@@ -38,6 +38,9 @@ tracing = "0.1.44"
 # fixture harness (`tests/reference/common.rs` of polypous-backend, through `#[path]`), which
 # parses sidecars with serde_json. MIT OR Apache-2.0; already in the lock file.
 [dev-dependencies]
+# The in-place KV cache test (runtime.md §7.2) reads a cache's buffer identity and the device's
+# memory in use through the backend's test-only queries. Same crate, a test-only feature.
+polypous-backend = { workspace = true, features = ["test-memory-queries"] }
 serde_json = "1.0.157"
 
 [lints]
