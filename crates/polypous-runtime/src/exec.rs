@@ -166,6 +166,14 @@ impl Model {
         &self.plan
     }
 
+    /// The params of a call: the given ones, or the loaded weights.
+    pub(crate) fn source<'a>(&'a self, params: Option<&'a Params>) -> Source<'a> {
+        match params {
+            Some(p) => Source::Given(p),
+            None => Source::Loaded(&self.loaded.params),
+        }
+    }
+
     /// The loaded tensor of graph param `name`, in the compute dtype on the plan's device. `None`
     /// for a name the graph doesn't declare, for a declared param that no node uses (those are
     /// checked but not uploaded, runtime.md §2 step 1), and for a param kept quantized

@@ -49,6 +49,7 @@ mod error;
 mod exec;
 pub mod ops;
 mod plan;
+mod session;
 mod weights;
 
 pub use cancel::CancellationToken;
@@ -57,4 +58,5 @@ pub use error::{
 };
 pub use exec::{Model, Params, RunMode, RunOptions, RunOutput, TraceStep};
 pub use plan::{Plan, PlanOptions, ScheduledStep};
+pub use session::Session;
 pub use weights::{LoadOptions, LoadProgress, WeightFile};

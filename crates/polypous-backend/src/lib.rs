@@ -14,6 +14,11 @@ pub mod kernel_access;
 pub mod ops;
 pub mod probe;
 pub mod tensor;
+// TEST ONLY (feature `test-memory-queries`): buffer identity and memory in use, for the runtime's
+// in-place KV cache test. Not part of the documented API.
+#[cfg(feature = "test-memory-queries")]
+#[doc(hidden)]
+pub mod test_queries;
 
 pub use ops::Scalar;
 pub use tensor::{DType, DynTensor, Gradients, TensorData, TensorError};

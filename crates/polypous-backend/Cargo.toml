@@ -27,6 +27,9 @@ metal = ["burn/metal", "dep:cubecl", "cubecl/metal"]
 # dev-dependencies (polypous-cli's tests), never in a release build. See placement.md §1,
 # "Testing the prober".
 test-fault-injection = []
+# TEST ONLY: `test_queries`, the buffer identity of a tensor and the memory a device has in use,
+# for the runtime's in-place KV cache test (runtime.md §7.2). Enabled only by dev-dependencies.
+test-memory-queries = []
 
 [dependencies]
 # `autodiff`: Burn's autodiff (`burn-dispatch/autodiff`), always on (ADR-0014, #75): training and

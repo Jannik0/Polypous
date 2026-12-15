@@ -227,7 +227,8 @@ fn run(
         .unwrap()
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned());
-    let (state, inputs): (Vec<(String, DynTensor)>, Vec<(String, DynTensor)>) = names
+    type Named = Vec<(String, DynTensor)>;
+    let (state, inputs): (Named, Named) = names
         .zip(tensors)
         .partition(|(name, _)| is_cache(&case.op, name));
     let out = model

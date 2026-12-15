@@ -14,6 +14,15 @@
 - Every model under fixtures/small/models/<model>/ (§3.1, §3.5): `model.safetensors` holds exactly
   the params of `model.graph.json` (F32, declared shapes), and every case sidecar follows the model
   schema, names the graph's inputs and outputs in order and matches its safetensors header.
+- Every session model under fixtures/small/models/<model>/ (a graph with `state`; §3.5, model case
+  schema version 2): its graphs (`model.graph.json` and other `*.graph.json`, one per KV cache dtype,
+  with the same inputs, outputs and params and state entries that differ only in their dtype),
+  `model.safetensors` as for models, and every case: keys and their order, the graph it names, the
+  compute dtype `f32`, the KV cache dtype against that graph's state, `state_dims` naming exactly
+  the symbols of the state shapes, the tolerance of testing-strategy.md §2's "Tiny LLMs" row for its
+  cache dtype, and steps whose `past` is the sum of the earlier steps' `seq`, whose inputs and
+  outputs are the graph's (as `<step>.<name>`, in order, `past` as I64 [1]) and match the
+  safetensors header; no other files.
 - Every initial-value sidecar under fixtures/small/init/<kind>/ (§3.9): schema, fans of its role,
   tolerance, one `values` tensor with the param's shape.
 - Every training-mode model under fixtures/small/training/<model>/ (§3.10): graph and weights as for
@@ -108,6 +117,142 @@ def check_gguf(root: str, files: list[str]) -> list[str]:
     return problems
 
 
+SESSION_SCHEMA_VERSION = 2
+SESSION_SIDECAR_KEYS = (
+    "schema_version", "model", "case", "description", "graph", "compute_dtype", "kv_cache", "state_dims",
+    "steps", "tolerance", "reference", "notes", "seed", "generator", "versions",
+)
+SESSION_STEP_KEYS = ("name", "past", "seq", "inputs", "outputs")
+# testing-strategy.md §2, "Tiny LLMs vs PyTorch f64, compute f32", by KV cache dtype.
+SESSION_TOLERANCES = {
+    "f32": {"exact": False, "atol": 3e-4, "rtol": 1e-4},
+    "f16": {"exact": False, "atol": 2e-2, "rtol": 1e-3},
+}
+
+
+def is_session_model(model_dir: str) -> bool:
+    """Whether a model directory holds a session model: its graph declares state."""
+    graph, _ = fixturelib.read_sidecar(os.path.join(model_dir, fixturelib.MODEL_GRAPH))
+    return isinstance(graph, dict) and bool(graph.get("state"))
+
+
+def state_symbols(graph: dict) -> set[str]:
+    return {d for e in graph.get("state", []) if isinstance(e, dict) for d in e.get("shape", []) if isinstance(d, str)}
+
+
+def validate_session_case(json_path: str, graphs: dict[str, dict]) -> list[str]:
+    sidecar, text = fixturelib.read_sidecar(json_path)
+    if sidecar is None:
+        return [text or f"{json_path}: cannot read"]
+    if not isinstance(sidecar, dict) or tuple(sidecar.keys()) != SESSION_SIDECAR_KEYS:
+        keys = list(sidecar.keys()) if isinstance(sidecar, dict) else sidecar
+        return [f"{json_path}: keys {keys} differ from the schema {list(SESSION_SIDECAR_KEYS)}"]
+    problems: list[str] = []
+    if sidecar["schema_version"] != SESSION_SCHEMA_VERSION:
+        problems.append(f"{json_path}: schema_version {sidecar['schema_version']!r} is not {SESSION_SCHEMA_VERSION}")
+    if text != fixturelib.canonical_json(sidecar):
+        problems.append(f"{json_path}: not in canonical form (rerun the generator)")
+    stem = os.path.splitext(os.path.basename(json_path))[0]
+    if sidecar["case"] != stem:
+        problems.append(f"{json_path}: case {sidecar['case']!r} does not match the file name")
+    if sidecar["model"] != os.path.basename(os.path.dirname(json_path)):
+        problems.append(f"{json_path}: model {sidecar['model']!r} does not match the directory name")
+    graph = graphs.get(sidecar["graph"]) if isinstance(sidecar["graph"], str) else None
+    if graph is None:
+        return problems + [f"{json_path}: graph {sidecar['graph']!r} is not a graph of the model"]
+    if sidecar["compute_dtype"] != "f32":
+        problems.append(f"{json_path}: compute_dtype {sidecar['compute_dtype']!r} is not f32")
+    kv = sidecar["kv_cache"]
+    if kv not in SESSION_TOLERANCES:
+        return problems + [f"{json_path}: kv_cache {kv!r} is not one of {list(SESSION_TOLERANCES)}"]
+    cache_dtypes = {e.get("dtype") for e in graph["state"]}
+    if cache_dtypes != {"float" if kv == "f32" else kv}:
+        problems.append(f"{json_path}: kv_cache {kv} but the graph's state dtypes are {sorted(cache_dtypes)}")
+    if sidecar["tolerance"] != SESSION_TOLERANCES[kv]:
+        problems.append(f"{json_path}: tolerance {sidecar['tolerance']} is not {SESSION_TOLERANCES[kv]} (testing-strategy.md §2)")
+    dims = sidecar["state_dims"]
+    if not (isinstance(dims, dict) and set(dims) == state_symbols(graph)
+            and all(isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in dims.values())):
+        problems.append(f"{json_path}: state_dims {dims!r} must give an int >= 1 for exactly the symbols {sorted(state_symbols(graph))}")
+    steps = sidecar["steps"]
+    if not (isinstance(steps, list) and steps and all(isinstance(t, dict) and tuple(t) == SESSION_STEP_KEYS for t in steps)):
+        return problems + [f"{json_path}: steps must be a non-empty list of objects with keys {list(SESSION_STEP_KEYS)}"]
+    flat: dict[str, list] = {"inputs": [], "outputs": []}
+    past = 0
+    names = set()
+    for t in steps:
+        name = t["name"]
+        if not isinstance(name, str) or not name or "." in name or name in names:
+            problems.append(f"{json_path}: step name {name!r} is empty, has a '.' or repeats")
+        names.add(name)
+        if t["past"] != past:
+            problems.append(f"{json_path}: step {name!r} has past {t['past']!r}, the earlier steps' seq sum to {past}")
+        if not (isinstance(t["seq"], int) and not isinstance(t["seq"], bool) and t["seq"] >= 1):
+            problems.append(f"{json_path}: step {name!r} has seq {t['seq']!r}")
+            continue
+        past += t["seq"]
+        for role in ("inputs", "outputs"):
+            entries = t[role]
+            got = [e.get("name") for e in entries] if isinstance(entries, list) and all(isinstance(e, dict) for e in entries) else None
+            want = [f"{name}.{e['name']}" for e in graph[role]]
+            if got != want:
+                problems.append(f"{json_path}: step {name!r} {role} {got} differ from the graph's (as {want})")
+                continue
+            flat[role] += entries
+        for entry in t["inputs"] if isinstance(t["inputs"], list) else []:
+            if isinstance(entry, dict) and entry.get("name") == f"{name}.past" and (entry.get("dtype"), entry.get("shape")) != ("i64", [1]):
+                problems.append(f"{json_path}: {entry['name']} must be i64 [1]")
+    if isinstance(dims, dict) and isinstance(dims.get("max_ctx"), int) and past > dims["max_ctx"]:
+        problems.append(f"{json_path}: the steps write {past} positions, more than max_ctx {dims['max_ctx']}")
+    st_path = os.path.splitext(json_path)[0] + ".safetensors"
+    try:
+        header = fixturelib.read_safetensors_header(st_path)
+    except (OSError, fixturelib.FixtureError) as e:
+        return problems + [str(e)]
+    problems += fixturelib.entry_problems(json_path, st_path, flat, header, ("inputs", "outputs"))
+    return problems + fixturelib.subnormal_problems(st_path, header)
+
+
+def validate_session_model_dir(model_dir: str) -> list[str]:
+    """Checks a session model directory (see the module docstring)."""
+    graphs: dict[str, dict] = {}
+    problems: list[str] = []
+    names = sorted(os.listdir(model_dir))
+    for name in names:
+        if name.endswith(".graph.json"):
+            graph, text = fixturelib.read_sidecar(os.path.join(model_dir, name))
+            if not isinstance(graph, dict) or not isinstance(graph.get("state"), list) or not graph["state"]:
+                problems.append(f"{model_dir}/{name}: not a graph with state ({text or 'no state'})")
+                continue
+            graphs[name] = graph
+    main, problems_main = fixturelib.read_model_graph(model_dir)
+    problems += problems_main
+    if main is None:
+        return problems
+    problems += fixturelib.validate_model_weights(model_dir, main)
+    strip = lambda g: {k: v for k, v in g.items() if k != "state"}  # noqa: E731
+    for name, graph in graphs.items():
+        same_state = [(e.get("name"), e.get("shape")) for e in graph["state"]] == [(e.get("name"), e.get("shape")) for e in main["state"]]
+        if strip(graph) != strip(main) or not same_state:
+            problems.append(f"{model_dir}/{name}: differs from {fixturelib.MODEL_GRAPH} in more than the state dtypes")
+    cases = 0
+    for name in names:
+        path = os.path.join(model_dir, name)
+        stem, ext = os.path.splitext(name)
+        if name in graphs or name == fixturelib.MODEL_WEIGHTS:
+            continue
+        if os.path.isdir(path) or ext not in (".json", ".safetensors") or "." in stem:
+            problems.append(f"{path}: unexpected file in a model directory")
+        elif ext == ".json":
+            cases += 1
+            problems += validate_session_case(path, graphs)
+        elif stem + ".json" not in names:
+            problems.append(f"{path}: no JSON sidecar")
+    if cases == 0:
+        problems.append(f"{model_dir}: no cases")
+    return problems
+
+
 def check(root: str) -> list[str]:
     problems = fixturelib.check_sizes(root)
     files = fixturelib.list_files(root)
@@ -125,7 +270,11 @@ def check(root: str) -> list[str]:
     for area, validate in (("models", fixturelib.validate_model_dir), ("training", fixturelib.validate_training_dir)):
         dirs = sorted({rel.split("/")[1] for rel in files if rel.startswith(area + "/") and rel.count("/") >= 2})
         for model in dirs:
-            problems += validate(os.path.join(root, area, model))
+            model_dir = os.path.join(root, area, model)
+            if area == "models" and is_session_model(model_dir):
+                problems += validate_session_model_dir(model_dir)
+            else:
+                problems += validate(model_dir)
     for rel in files:
         stem, ext = os.path.splitext(rel)
         area = rel.split("/", 1)[0]
