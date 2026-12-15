@@ -1,11 +1,16 @@
 //! The in-place KV cache (runtime.md §7.2): a session's decode steps write into the same cache
-//! buffer, and the memory in use doesn't grow per step; `reset` (§7.5) writes zeros into the same
-//! buffers without allocating. On the CPU the memory is the heap, counted
-//! by this binary's global allocator; on a GPU it is the device's tensor pools, read through
-//! `polypous-backend`'s test-only queries (feature `test-memory-queries`), which also give the
-//! buffer identity. CubeCL's auxiliary memory (the uniform buffers of kernel launches) is
-//! reported but not checked: it caches launch metadata per new kernel shape, and every decode step
-//! has a new key length (it stays constant when a step repeats a shape).
+//! buffers and allocate nothing that stays; `reset` (§7.5) writes zeros into the same buffers
+//! without allocating. On the CPU the memory is the heap, counted by this binary's global
+//! allocator; on a GPU it is the device's tensor pools, read through `polypous-backend`'s
+//! test-only queries (feature `test-memory-queries`), which also give the buffer identity.
+//!
+//! What is checked: the cache buffers keep their identity throughout, the memory in use is
+//! constant over decode steps that repeat one shape (a leak fails there) and across `reset`. What
+//! is only reported: the memory over decode steps with a growing key length, where every step is
+//! a new kernel shape. The backend keeps launch metadata per kernel shape (upstream register
+//! M3-10): in the auxiliary memory on Vulkan, in the tensor pools on CUDA (80 bytes per new shape
+//! on the reference machine), bounded by the number of distinct shapes (owner decision after
+//! PR 221's Windows run).
 //!
 //! Its own test binary, and its tests hold a lock: the allocator counts every thread of the
 //! process.
@@ -111,8 +116,8 @@ fn compact(sizes: &[i64]) -> String {
 /// Runs the `decoder_layer` fixture (f32 KV cache, max_ctx 64) on `device` as a prefill, decode
 /// steps with a growing key length, [`REPEATS`] decode steps at one fixed position, a reset and a
 /// prefill after it. Checks that both caches keep their buffer throughout, that the memory in use
-/// is constant over the growing steps after the warm-up, over the repeats and across the reset,
-/// and that the reset gives zeros. Prints its `IN_PLACE`, `REPEAT`, `RESET` and `AUXILIARY` lines
+/// is constant over the repeats and across the reset, and that the reset gives zeros; the memory
+/// over the growing steps is reported, not checked (module docs). Prints its `IN_PLACE`, `REPEAT`, `RESET` and `AUXILIARY` lines
 /// and returns every failure (empty if it passed); it continues after a failed check.
 fn decode(device: DeviceId) -> Vec<String> {
     let mut failures = Vec::new();
@@ -196,13 +201,13 @@ fn decode(device: DeviceId) -> Vec<String> {
             ""
         }
     );
-    check(
-        sizes.iter().all(|&s| s == warm),
-        format!(
-            "memory in use changed between decode steps: {}",
+    // Reported only: every growing step is a new kernel shape (module docs, M3-10).
+    if sizes.iter().any(|&s| s != warm) {
+        eprintln!(
+            "GROWING {device}: memory in use over new kernel shapes: {} (per-shape backend cache, not checked)",
             compact(&sizes)
-        ),
-    );
+        );
+    }
     if let (Some(a), Some(b)) = (auxiliary.first(), auxiliary.last()) {
         eprintln!(
             "AUXILIARY {device}: {a} bytes after the first decode step, {b} after the last \

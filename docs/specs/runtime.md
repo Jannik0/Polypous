@@ -384,8 +384,13 @@ a training-mode call on a session is `InvalidInput` (training graphs have no sta
 the next call (graph-ir.md §2.5); the others are unchanged. A KV cache entry is updated **in
 place** by its attention node (graph-ir.md §3.4.2): the runtime moves the cache tensor into the node
 so that the backend sees the only reference, and the write touches positions `[past, past + seq)`
-only, with no copy of the cache per call. The implementation task checks this with a test (the
-device's memory use doesn't grow per decode step, and the cache buffer is the same). Every other
+only, with no copy of the cache per call, and a call allocates nothing that outlives it. A test
+checks this on every device: the cache buffers stay the same across decode steps and `reset`, and
+the device's memory use is constant over decode steps that repeat one shape and across `reset`.
+Over decode steps with a growing key length the memory is reported, not checked: every such step
+is a new kernel shape, and the backend may keep launch metadata per kernel shape, bounded by the
+number of distinct shapes (CubeCL does, [upstream-findings.md](../upstream-findings.md) M3-10; owner
+decision of 2026-12-15). Every other
 update produces a new tensor; the session swaps it in when the call succeeds and keeps the old
 value until then.
 

@@ -318,8 +318,11 @@ fn check_linear(what: &str, actual: &[f32], expected: &[f32], x: &[f32], w: &[f3
     eprintln!("{what}: largest error / tolerance = {worst:.3e}");
 }
 
-/// The quantized model against the same graph with the params dequantized to `f32` and given
-/// to the call (the reference formula, quantization.md §6), for `rows` activation rows.
+/// The quantized model on `device` against the same graph with the params dequantized to `f32`
+/// and given to the call (the reference formula, quantization.md §6), for `rows` activation rows.
+/// The reference always runs on the CPU: §6's tolerance is defined against dequantize and an
+/// accurate matmul, and the f32 `nn.linear` of a GPU isn't one everywhere (on `cuda:0` it runs on
+/// TF32, #64, M1-9), so a same-device reference would measure that error, not the kernels'.
 fn compare_quantized(ty: BlockType, device: DeviceId, rows_list: &[(usize, usize)]) {
     let f = quant_files(&format!("cmp-{}-{device}", ty.name()), ty);
     let g = quant_graph();
@@ -339,21 +342,25 @@ fn compare_quantized(ty: BlockType, device: DeviceId, rows_list: &[(usize, usize
         );
     }
 
+    // The reference: the graph on the CPU with the dequantized params given to the call.
+    let reference = load(&g, CPU, &quant_map(&f)).unwrap();
     let reference_params: Params = [
-        ("tok", f32_tensor(&[VOCAB, DIM], &f.tok, device)),
-        ("w1", f32_tensor(&[DIM, DIM], &f.w1, device)),
-        ("b1", f32_tensor(&[DIM], &f.b1, device)),
-        ("unused", f32_tensor(&[32], &values(32, 14), device)),
+        ("tok", f32_tensor(&[VOCAB, DIM], &f.tok, CPU)),
+        ("w1", f32_tensor(&[DIM, DIM], &f.w1, CPU)),
+        ("b1", f32_tensor(&[DIM], &f.b1, CPU)),
+        ("unused", f32_tensor(&[32], &values(32, 14), CPU)),
     ]
     .into_iter()
     .map(|(n, t)| (n.to_owned(), t))
     .collect();
     for &(batch, seq) in rows_list {
-        let inputs = || vec![("ids".to_owned(), ids(batch, seq, device))];
-        let q = model.run(inputs(), vec![], &RunOptions::default()).unwrap();
-        let r = model
+        let inputs = |on| vec![("ids".to_owned(), ids(batch, seq, on))];
+        let q = model
+            .run(inputs(device), vec![], &RunOptions::default())
+            .unwrap();
+        let r = reference
             .run_with(
-                inputs(),
+                inputs(CPU),
                 vec![],
                 Some(&reference_params),
                 RunMode::Inference,
