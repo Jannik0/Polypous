@@ -253,6 +253,9 @@ enum Bytes<'s> {
     Shard(&'s SafetensorsFile, &'s str, Range<usize>),
     /// A byte range of a tensor of a GGUF file of a weight map (relative to the tensor's data).
     Gguf(&'s Arc<GgufFile>, &'s str, Range<usize>),
+    /// No bytes: the unit tests of the step 4 checks, which never read data.
+    #[cfg(test)]
+    None,
 }
 
 impl Bytes<'_> {
@@ -281,6 +284,8 @@ impl Bytes<'_> {
                 data.get(range.clone())
                     .ok_or_else(|| out_of_range(data.len(), range))
             }
+            #[cfg(test)]
+            Bytes::None => Err(RuntimeError::internal("no bytes")),
         }
     }
 }
@@ -1165,4 +1170,186 @@ fn copy(name: &str, data: &[u8]) -> Result<Vec<u8>> {
         .map_err(|_| weight_error(name, WeightProblem::Allocation { bytes: data.len() }))?;
     out.extend_from_slice(data);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use polypous_ir::{ComputeDtype, Graph};
+
+    use super::*;
+    use crate::PlanOptions;
+
+    /// `fc = linear(x, w)`, `n = rms_norm(x, g)` with `w` `[2, 32]` and `g` `[32]`.
+    fn plan(compute: ComputeDtype) -> Plan {
+        let graph = Graph::from_json(
+            br#"{
+              "format": "polypous.graph", "format_version": 1, "opsets": { "nn": 1 },
+              "inputs": [ { "name": "x", "dtype": "float", "shape": [1, 32] } ],
+              "outputs": [ { "name": "y", "value": "fc" }, { "name": "z", "value": "n" } ],
+              "params": [
+                { "name": "w", "dtype": "float", "shape": [2, 32] },
+                { "name": "g", "dtype": "float", "shape": [32] }
+              ],
+              "nodes": [
+                { "id": "fc", "op": "nn.linear", "inputs": { "x": "x" }, "params": { "weight": "w" } },
+                { "id": "n", "op": "nn.rms_norm", "inputs": { "x": "x" }, "params": { "weight": "g" },
+                  "attrs": { "eps": 1e-6 } }
+              ]
+            }"#,
+        )
+        .expect("valid graph");
+        Plan::new(
+            &graph,
+            PlanOptions {
+                device: DeviceId::Cpu,
+                compute_dtype: compute,
+            },
+        )
+        .expect("plan")
+    }
+
+    fn entry(name: &'static str, storage: Storage, shape: Vec<usize>, len: u64) -> Entry<'static> {
+        Entry {
+            name,
+            storage,
+            shape,
+            transform: &[],
+            bytes: Bytes::None,
+            range_len: len,
+        }
+    }
+
+    fn prepared(plan: &Plan, e: Entry<'static>, limit: usize) -> Result<(Form, u64)> {
+        let uses = param_uses(plan)?;
+        let compute = to_backend_dtype(plan.compute_dtype().dtype());
+        let u = uses.get(e.name);
+        prepare(plan, e, u, compute, limit).map(|p| (p.form, p.upload_bytes))
+    }
+
+    fn too_large(err: &RuntimeError) -> (&'static str, u64, usize) {
+        match err {
+            RuntimeError::Weight {
+                problem:
+                    WeightProblem::TooLarge {
+                        what, bytes, limit, ..
+                    },
+                ..
+            } => (*what, *bytes, *limit),
+            other => panic!("expected WeightTooLarge, got {other:?}"),
+        }
+    }
+
+    /// runtime.md §2 step 4: a quantized row chunk (rounded up to `i32` words) strictly below the
+    /// device's largest buffer. A `Q8_0` row of 32 values is 34 bytes, 36 as words: a limit of
+    /// 37 holds one row per chunk, 36 holds none.
+    #[test]
+    fn quantized_rows_at_and_past_the_largest_buffer() {
+        let plan = plan(ComputeDtype::F32);
+        let q = || entry("w", Storage::Blocks(BlockType::Q8_0), vec![2, 32], 68);
+        assert_eq!(
+            prepared(&plan, q(), 37).unwrap(),
+            (Form::Quant(QuantFormat::Q8_0), 72)
+        );
+        // Both rows in one chunk: 68 bytes, 68 as words, below 69.
+        assert_eq!(prepared(&plan, q(), 73).unwrap().1, 68);
+        let err = prepared(&plan, q(), 36).unwrap_err();
+        assert_eq!(too_large(&err), ("one row", 34, 36));
+        assert_eq!(err.kind(), crate::ErrorKind::OutOfMemory);
+    }
+
+    /// A float tensor (or a dequantized one) must itself be strictly below the limit: `[2, 32]`
+    /// `f32` is 256 bytes.
+    #[test]
+    fn float_tensors_at_and_past_the_largest_buffer() {
+        let plan = plan(ComputeDtype::F32);
+        let f = || entry("w", Storage::Float(DType::F32), vec![2, 32], 256);
+        assert_eq!(prepared(&plan, f(), 257).unwrap(), (Form::Direct, 256));
+        let err = prepared(&plan, f(), 256).unwrap_err();
+        assert_eq!(too_large(&err), ("the tensor", 256, 256));
+        // A fallback type is dequantized: the f32 tensor counts, not the blocks.
+        let d = || entry("w", Storage::Blocks(BlockType::Q4_0), vec![2, 32], 36);
+        assert_eq!(prepared(&plan, d(), 257).unwrap(), (Form::Values, 256));
+        assert_eq!(too_large(&prepared(&plan, d(), 256).unwrap_err()).1, 256);
+        // Another use of a native format (rms_norm's weight): dequantized too.
+        let g = || entry("g", Storage::Blocks(BlockType::Q8_0), vec![32], 34);
+        assert_eq!(prepared(&plan, g(), 129).unwrap(), (Form::Values, 128));
+    }
+
+    /// With an `f16` compute dtype, a `BF16` tensor is widened to `f32`, uploaded and cast on the
+    /// device: the `f32` tensor must fit too. An `F16` one is uploaded as stored.
+    #[test]
+    fn staging_tensors_at_and_past_the_largest_buffer() {
+        let plan = plan(ComputeDtype::F16);
+        let bf16 = || entry("w", Storage::Float(DType::BF16), vec![2, 32], 128);
+        assert_eq!(prepared(&plan, bf16(), 257).unwrap(), (Form::Direct, 128));
+        let err = prepared(&plan, bf16(), 256).unwrap_err();
+        assert_eq!(too_large(&err), ("its f32 staging tensor", 256, 256));
+        let f16 = || entry("w", Storage::Float(DType::F16), vec![2, 32], 128);
+        assert_eq!(prepared(&plan, f16(), 129).unwrap(), (Form::Direct, 128));
+        assert_eq!(too_large(&prepared(&plan, f16(), 128).unwrap_err()).1, 128);
+        // Dequantized values go through f32 on the device.
+        let d = || entry("w", Storage::Blocks(BlockType::Q4_0), vec![2, 32], 36);
+        assert_eq!(prepared(&plan, d(), 257).unwrap(), (Form::Values, 128));
+        let err = prepared(&plan, d(), 256).unwrap_err();
+        assert_eq!(too_large(&err), ("its f32 staging tensor", 256, 256));
+    }
+
+    /// Sizes are computed with checked arithmetic and must equal the byte range's length.
+    #[test]
+    fn sizes_overflow_and_byte_range_lengths() {
+        let plan = plan(ComputeDtype::F32);
+        let size = |e| match prepared(&plan, e, usize::MAX) {
+            Err(RuntimeError::Weight {
+                problem: WeightProblem::Size { reason },
+                ..
+            }) => reason,
+            other => panic!("expected a size error, got {other:?}"),
+        };
+        let huge = 1usize << 40;
+        size(entry("w", Storage::Float(DType::F32), vec![huge, huge], 0));
+        size(entry(
+            "w",
+            Storage::Float(DType::F32),
+            vec![huge, 1 << 23],
+            0,
+        ));
+        size(entry(
+            "w",
+            Storage::Blocks(BlockType::Q8_0),
+            vec![huge, huge],
+            0,
+        ));
+        // One byte off either way.
+        size(entry("w", Storage::Float(DType::F32), vec![2, 32], 255));
+        size(entry("w", Storage::Float(DType::F32), vec![2, 32], 257));
+        size(entry(
+            "w",
+            Storage::Blocks(BlockType::Q8_0),
+            vec![2, 32],
+            67,
+        ));
+        size(entry(
+            "w",
+            Storage::Blocks(BlockType::Q8_0),
+            vec![2, 32],
+            69,
+        ));
+    }
+
+    /// runtime.md §2 step 7 through `DynTensor::read_freq_factors`: finite and `> 0`, else
+    /// `InvalidInput` naming the param, the node and the first bad index.
+    #[test]
+    fn freq_factors_are_checked() {
+        assert_eq!(
+            check_freq_factors("ff", "l[0]/rope", &[1.0, 0.5, 8.0]).unwrap(),
+            vec![1.0, 0.5, 8.0]
+        );
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY, -0.0] {
+            let err = check_freq_factors("ff", "l[0]/rope", &[1.0, 2.0, bad]).unwrap_err();
+            assert_eq!(err.kind(), crate::ErrorKind::InvalidInput, "{bad}: {err}");
+            assert_eq!(err.node(), Some("l[0]/rope"));
+            let text = err.to_string();
+            assert!(text.contains("`ff`") && text.contains('2'), "{text}");
+        }
+    }
 }

@@ -533,4 +533,58 @@ mod tests {
         };
         assert_eq!(cancelled.kind(), ErrorKind::Cancelled);
     }
+
+    /// The backend errors of the transformer ops (#146, from PR 178): `InvalidValue` (a position
+    /// or `past` out of range, a bad `freq_factors` value) is `InvalidInput`, `InferenceOnly` (a
+    /// tracked input) is `UnsupportedOperation`; both name the node.
+    #[test]
+    fn transformer_op_errors() {
+        let node = |source| RuntimeError::Node {
+            node: "layers[0]/attn".into(),
+            op: "transformer.attention".into(),
+            source,
+        };
+        let invalid = node(TensorError::InvalidValue {
+            op: "attention",
+            reason: "past 9 + seq 1 exceeds max_ctx 8".into(),
+        });
+        assert_eq!(invalid.kind(), ErrorKind::InvalidInput);
+        assert_eq!(invalid.node(), Some("layers[0]/attn"));
+        assert!(invalid.to_string().contains("layers[0]/attn"));
+        let tracked = node(TensorError::InferenceOnly {
+            op: "attention",
+            input: "q",
+        });
+        assert_eq!(tracked.kind(), ErrorKind::UnsupportedOperation);
+        assert_eq!(tracked.node(), Some("layers[0]/attn"));
+    }
+
+    /// Weight problems that are about memory are `OutOfMemory` (runtime.md §5).
+    #[test]
+    fn weight_memory_kinds() {
+        let weight = |problem| RuntimeError::Weight {
+            tensor: "w".into(),
+            problem,
+        };
+        let large = weight(WeightProblem::TooLarge {
+            what: "the tensor",
+            bytes: 10,
+            limit: 10,
+            device: "vulkan:0".into(),
+        });
+        assert_eq!(large.kind(), ErrorKind::OutOfMemory);
+        assert!(large.to_string().contains("vulkan:0"), "{large}");
+        let alloc = weight(WeightProblem::Allocation { bytes: 1 << 40 });
+        assert_eq!(alloc.kind(), ErrorKind::OutOfMemory);
+        let rows = weight(WeightProblem::RowLength {
+            format: "Q4_K".into(),
+            row_len: 128,
+            block_size: 256,
+        });
+        assert_eq!(rows.kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            RuntimeError::LoadCancelled { before: "w".into() }.kind(),
+            ErrorKind::Cancelled
+        );
+    }
 }
