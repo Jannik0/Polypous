@@ -1,5 +1,6 @@
 //! The in-place KV cache (runtime.md §7.2): a session's decode steps write into the same cache
-//! buffer, and the memory in use doesn't grow per step. On the CPU the memory is the heap, counted
+//! buffer, and the memory in use doesn't grow per step; `reset` (§7.5) writes zeros into the same
+//! buffers without allocating. On the CPU the memory is the heap, counted
 //! by this binary's global allocator; on a GPU it is the device's tensor pools, read through
 //! `polypous-backend`'s test-only queries (feature `test-memory-queries`), which also give the
 //! buffer identity. CubeCL's auxiliary memory (the uniform buffers of kernel launches) is
@@ -154,6 +155,37 @@ fn decode(device: DeviceId) -> (i64, i64, String) {
     assert!(
         sizes.iter().all(|&s| s == warm),
         "{device}: memory in use changed between decode steps: {sizes:?}"
+    );
+    // runtime.md §7.5: `reset` writes zeros into the same buffers, with no new allocation.
+    let (before_reset, _) = in_use(device);
+    session.reset().unwrap();
+    let (after_reset, _) = in_use(device);
+    assert_eq!(
+        identity(&session),
+        first,
+        "{device}: reset reallocated a cache"
+    );
+    assert_eq!(
+        after_reset, before_reset,
+        "{device}: memory in use changed across reset"
+    );
+    assert_eq!(session.min_filled(), Some(0));
+    for name in ["k_cache", "v_cache"] {
+        assert!(
+            read_f32(session.state_entry(name).unwrap())
+                .iter()
+                .all(|&v| v == 0.0),
+            "{device}: {name} is not zero after reset"
+        );
+    }
+    step(&mut session, 5, 0, 1);
+    assert_eq!(
+        identity(&session),
+        first,
+        "{device}: the prefill after reset copied a cache"
+    );
+    eprintln!(
+        "RESET {device}: memory in use {before_reset} bytes before reset, {after_reset} after; same cache buffers"
     );
     if let (Some(a), Some(b)) = (auxiliary.first(), auxiliary.last()) {
         eprintln!(

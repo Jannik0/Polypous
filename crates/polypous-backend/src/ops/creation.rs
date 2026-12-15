@@ -1,7 +1,8 @@
 //! Creation ops: graph-ir.md §3.2 "Creation" (`core.constant arange zeros ones full
-//! full_like`), and the fill values they share with `core.pad` (§3.1.7, `scalar`).
+//! full_like`), the fill values they share with `core.pad` (§3.1.7, `scalar`), and
+//! [`DynTensor::fill_in_place`] (no IR op: a session's `reset`, runtime.md §7.5).
 
-use burn::tensor::{Bool, Device, Int, Tensor, bf16, f16};
+use burn::tensor::{Bool, Device, Int, Slice, Tensor, bf16, f16};
 
 use super::{DTypeClass, Scalar, check_shape};
 use crate::device::DeviceId;
@@ -215,6 +216,40 @@ impl DynTensor {
             Ranked::<N>::full(dims, fill, dtype, &burn_device)?
         });
         Ok(DynTensor::from_parts(inner, dtype, device))
+    }
+}
+
+impl DynTensor {
+    /// Writes `value` into every element, whatever the old contents (NaN and infinities
+    /// included), and returns the tensor. The value follows the fill rules of `core.full`
+    /// (§3.1.7; `InvalidArgument` if it doesn't fit the dtype).
+    ///
+    /// **In place** when `self` holds the only reference to a contiguous buffer: Burn's
+    /// `slice_fill` over the whole tensor, a `slice_assign` of a one-element value expanded (a
+    /// stride-0 view, never materialized) to the shape — the in-place path of the attention cache
+    /// write (`flex`: a uniquely owned contiguous buffer; CubeCL: `can_mut()` and non-overlapping).
+    /// Otherwise Burn copies the buffer first, so another reference to it never changes. No new
+    /// buffer the size of the tensor is allocated in the in-place case; a session's `reset`
+    /// (runtime.md §7.5) relies on it. Any dtype, any rank; a tensor tracked by autodiff keeps
+    /// its tracking (the fill is recorded like any op).
+    pub fn fill_in_place(self, value: Scalar) -> Result<Self> {
+        let fill = fill_value("fill_in_place", value, self.dtype())?;
+        let (inner, dtype, device) = self.into_parts();
+        let inner = crate::tensor::map_rank!(inner, t => t.fill_all(fill)?);
+        Ok(DynTensor::from_parts(inner, dtype, device))
+    }
+}
+
+impl<const D: usize> Ranked<D> {
+    /// `slice_fill` over every dim. The caller converted `fill` to the tensor's kind.
+    fn fill_all(self, fill: Fill) -> Result<Self> {
+        let all = [Slice::new(0, None, 1); D];
+        Ok(match (self, fill) {
+            (Ranked::Float(t), Fill::Float(v)) => Ranked::Float(t.slice_fill(all, v)),
+            (Ranked::Int(t), Fill::Int(v)) => Ranked::Int(t.slice_fill(all, v)),
+            (Ranked::Bool(t), Fill::Bool(b)) => Ranked::Bool(t.slice_fill(all, b)),
+            (t, _) => return Err(t.kind_error("fill_in_place")),
+        })
     }
 }
 

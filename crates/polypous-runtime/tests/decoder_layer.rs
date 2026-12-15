@@ -68,6 +68,19 @@ fn run_case(case: &str, device: DeviceId) -> Option<f64> {
         .collect();
     let dims: Vec<(&str, u64)> = dims.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     let mut session = Session::new(model, &dims).unwrap();
+    // The case's KV cache dtype is the session's: the f16 path really runs in `kv_f16`.
+    let cache_dtype = match sidecar["kv_cache"].as_str().unwrap() {
+        "f32" => DType::F32,
+        "f16" => DType::F16,
+        other => panic!("{case}: unexpected kv_cache {other}"),
+    };
+    for name in ["k_cache", "v_cache"] {
+        assert_eq!(
+            session.state_entry(name).unwrap().dtype(),
+            cache_dtype,
+            "{case} on {device}: {name}"
+        );
+    }
     let file = SafetensorsFile::open(dir.join(format!("{case}.safetensors"))).unwrap();
     let (atol, rtol) = (
         sidecar["tolerance"]["atol"].as_f64().unwrap(),
@@ -106,6 +119,9 @@ fn run_case(case: &str, device: DeviceId) -> Option<f64> {
         let end = step["past"].as_u64().unwrap() + step["seq"].as_u64().unwrap();
         assert_eq!(session.min_filled(), Some(end as usize), "{case}/{name}");
         assert_eq!(session.filled().len(), 2);
+        for name in ["k_cache", "v_cache"] {
+            assert_eq!(session.state_entry(name).unwrap().dtype(), cache_dtype);
+        }
     }
     Some(worst)
 }

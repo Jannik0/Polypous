@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use polypous_backend::{DynTensor, kernel_access};
+use polypous_backend::{DType, DynTensor, Scalar, kernel_access};
 
 use crate::error::{ErrorKind, Result, RuntimeError, SessionProblem};
 use crate::exec::{CallState, Model, Params, RunMode, RunOptions, SessionState, execute};
@@ -329,10 +329,35 @@ impl Session {
     }
 
     /// Fills every state entry with zeros again, sets every `filled` to 0 and clears the
-    /// needs-a-reset mark (runtime.md §7.5). Each entry's buffer is released before its zeros
-    /// are allocated, so the session never holds more than its state.
+    /// needs-a-reset mark (runtime.md §7.5). The zeros are written into each entry's own buffer
+    /// (`DynTensor::fill_in_place`): no reallocation. Only an entry that a device error lost
+    /// inside a failed node (§7.4) is allocated again.
     pub fn reset(&mut self) -> Result<()> {
-        self.allocate()?;
+        let plan = self.model.plan();
+        for (k, entry) in plan.analysis().state.iter().enumerate() {
+            let dtype = to_backend_dtype(entry.info.dtype);
+            let zero = match dtype {
+                DType::Bool => Scalar::Bool(false),
+                d if d.is_float() => Scalar::Float(0.0),
+                _ => Scalar::Int(0),
+            };
+            let value = match self.state[k].take() {
+                Some(t) => t.fill_in_place(zero),
+                None => DynTensor::zeros(&self.shapes[k], dtype, plan.device()),
+            };
+            match value {
+                Ok(t) => self.state[k] = Some(t),
+                Err(source) => {
+                    self.needs_reset = Some(ErrorKind::OutOfMemory);
+                    return Err(RuntimeError::Session {
+                        problem: SessionProblem::StateAllocation {
+                            entry: entry.name.clone(),
+                            reason: source.to_string(),
+                        },
+                    });
+                }
+            }
+        }
         self.filled.iter_mut().for_each(|f| *f = 0);
         self.needs_reset = None;
         Ok(())
