@@ -365,8 +365,10 @@ out of it:
     M2-12, M0-7), and findings in other projects (Mesa, the Vulkan loader, GPU drivers: M0-6, M0-9,
     M2-9, M2-13, …), are handled in Polypous and documented in the register and status.md §4, but not
     handed off. Classify each finding when it enters the register; when unsure, ask the owner.
-  - M2's handed-off findings (M2-3, M2-6, M2-8, M2-11) went into one unified hand-off prompt at the
-    end of M2.
+  - **One batch per milestone** (owner rule, 2026-12-16): the owner passes a milestone's findings to
+    the upstream agent in one batch once the milestone is done (M2's, M2-3, M2-6, M2-8 and M2-11, on
+    2026-12-16; M3's at the end of M3). The lead keeps the milestone's hand-off prompt current until
+    then.
 - **The lead keeps the [register](upstream-findings.md) current:**
   - every finding gets the next ID of its milestone when it is reported, in the same PR or the next
     docs PR;
