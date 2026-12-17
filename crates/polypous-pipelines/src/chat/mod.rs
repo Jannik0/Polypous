@@ -8,7 +8,8 @@
 //! - [`ChatTemplate::render`] renders with fuel [`FUEL`], recursion limit [`RECURSION_LIMIT`] and
 //!   the output capped at [`MAX_OUTPUT_BYTES`]; the variables `messages`, `add_generation_prompt`,
 //!   `bos_token`, `eos_token` and the request's kwargs; the functions `raise_exception` and
-//!   `strftime_now` ([`strftime`]) and transformers' `tojson` ([`tojson`]).
+//!   `strftime_now` ([`strftime`]) and transformers' `tojson` ([`tojson`]); printed values (the
+//!   formatter and the `string` filter) as Python's `str()`, floats as their `repr`.
 //! - [`load`] picks the template of a `.polyp`'s chat-template component for a model source: the
 //!   model's own (GGUF `tokenizer.chat_template`; HF `chat_template.jinja`, else
 //!   `tokenizer_config.json`'s `chat_template`), the fallback, or the inline text.
@@ -18,6 +19,7 @@
 //! message; `raise_exception` is `InvalidInput` with the template's message. Panics inside
 //! minijinja are caught: `chat_template_error` while compiling, `Internal` while rendering.
 
+mod pystr;
 pub mod strftime;
 mod tojson;
 
@@ -147,6 +149,13 @@ fn environment() -> Result<Environment<'static>, minijinja::Error> {
     env.set_fuel(Some(FUEL));
     env.set_recursion_limit(RECURSION_LIMIT);
     env.add_filter("tojson", tojson::tojson);
+    // Printed values as Python's `str()` (§2.4): floats as their `repr`, also in printed lists
+    // and dicts; everything else as minijinja prints it.
+    env.set_formatter(|out, state, value| match pystr::python_str(value) {
+        Some(s) => out.write_str(&s).map_err(minijinja::Error::from),
+        None => minijinja::escape_formatter(out, state, value),
+    });
+    env.add_filter("string", pystr::string_filter);
     env.add_function(
         "raise_exception",
         |message: Value| -> Result<Value, minijinja::Error> {

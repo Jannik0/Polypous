@@ -700,7 +700,14 @@ false`, lenient undefined values):
   transformers' (`json.dumps(x, ensure_ascii=False, indent=indent)`, no HTML escaping).
 - **Printed values** are Python's `str()` of them, as in Jinja2: `True`, `False` and `None` (also in
   a `~` concatenation, a printed list or `| string`), undefined values print as `""` (minijinja
-  3.1.0 does this itself; the unit tests pin it).
+  3.1.0 does this itself; the unit tests pin it). Floats print as Python's `repr` (owner decision
+  on PR 225): the shortest round-trip digits, exponent form when the decimal exponent is below −4
+  or at least 16 (`1e-05`, `1e+20`, `1.5e+16`), otherwise positional with at least one digit after
+  the point (`1.0`, `0.0001`, `-0.0`), and `inf`, `-inf`, `nan`, in `{{ x }}`, `| string` and
+  printed lists and dicts (an environment formatter and the `string` filter; integers print as
+  they are, `tojson` keeps JSON's forms), but not in a `~` concatenation, whose operands minijinja
+  3.1.0 formats itself without the formatter (`'x' ~ 1e-5` gives `x0.00001`; for the owner, #149
+  part B).
 - `tools`, `documents` and other variables are undefined in M3.
 
 Errors: a model's template that doesn't compile is `chat_template_error` at load (then the
@@ -784,7 +791,9 @@ With `P` the prompt tokens (§2.2) and `N = max_context`:
   min(max_tokens, N // 2)` (`N // 4` if `max_tokens` is null), drop the oldest message that isn't
   the first message with role `system`, then also every following message until the first
   remaining one after the system message has role `user`; render and tokenize again. The last
-  message is never dropped. Afterwards `|P| > N` is still `InvalidInput`. The result reports how
+  message is never dropped: a drop that would have to remove it (for example `[system, user,
+  assistant]`, whose user message can't go without the assistant reply) is not made, and
+  truncation stops there (#149 part B, for the owner). Afterwards `|P| > N` is still `InvalidInput`. The result reports how
   many messages were dropped. With `prompt` this policy acts like `error`.
 
 #### 2.6.3 Prefix reuse
@@ -817,8 +826,11 @@ For `step = 0, 1, …`:
    emitted, not counted and not processed.
 4. Append `t` to the generated tokens and its piece to the reply bytes (§2.3.5), and compute the
    newly **releasable** text: the reply text, minus what was already emitted, minus the **held-back
-   tail**, which is the longest of (a) an incomplete UTF-8 sequence at the end and (b) the longest
-   suffix of the reply text that is a proper prefix of a stop string.
+   tail**, which is (a) an incomplete UTF-8 sequence at the end of the reply bytes (not yet part of
+   the reply text) and, before it, (b) the longest suffix of the reply text that is a proper prefix
+   of a stop string. Both are held (#149 part B, for the owner: "the longest of (a) and (b)" would
+   release (b) while (a) is held, and a stop string completed later would then start in emitted
+   text).
    - If a stop string now occurs in the reply text (searching only where it can include the new
      bytes), the reply text ends just before its first occurrence: send the `token` event with the
      text up to there that wasn't emitted yet, and finish with `stop` (`{"kind": "string",
@@ -876,7 +888,11 @@ call is cancelled or fails before), then one `token` per emitted token, then `fi
 ```
 
 `prompt_tokens` is `|P|`, `cached_tokens` the reused prefix `c`, `completion_tokens` the number of
-generated tokens. Readers must accept new fields and new `finish_reason` values.
+generated tokens. `timings.prompt_ms` (and the event's `elapsed_ms`) runs from the start of the
+call to the end of the prompt processing, `generation_ms` from there to the end of the call, both
+null if the prompt wasn't processed (cancelled before); `prompt_tokens_per_second` is
+`(|P| − c) / prompt_ms` and `tokens_per_second` is `completion_tokens / generation_ms`, null when
+their time is 0 or null, or (the latter) no token was generated. Readers must accept new fields and new `finish_reason` values.
 
 ### 2.8 Errors
 

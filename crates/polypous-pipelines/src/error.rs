@@ -6,9 +6,16 @@
 //! template's message, minijinja's message, the counts). [`PipelineError::code`] names the
 //! diagnostic code of `polyp-format.md` §3.4 where one applies (`chat_template_error`,
 //! `unsupported_tokenizer`), so a load-time failure can be reported as a diagnostic too.
+//!
+//! A failed session call keeps the runtime's kind (runtime.md §5) and carries `node` and `device`
+//! ([`PipelineError::from_runtime`]); a non-finite logit is `Internal` with the id and the step
+//! ([`PipelineError::from_sample`]).
 
 use std::fmt;
 
+use polypous_runtime::{ErrorKind as RuntimeKind, RuntimeError};
+
+use crate::sampler::SampleError;
 use crate::tokenizer::TokenizerError;
 
 /// The kind of a [`PipelineError`]: the `polypous::ErrorKind` the facade maps it to (pipelines.md
@@ -27,8 +34,20 @@ pub enum PipelineErrorKind {
     UnsupportedModel,
     /// A file of the model source can't be read.
     Io,
-    /// A broken invariant or a panic inside a component: a bug.
+    /// A broken invariant or a panic inside a component (a bug), a non-finite logit (§2.5), or a
+    /// failed session call of that kind.
     Internal,
+    /// A failed session call (runtime.md §5): the graph failed validation.
+    InvalidGraph,
+    /// A failed session call: a buffer doesn't fit the device, or memory ran out.
+    OutOfMemory,
+    /// A failed session call: the device can't be used.
+    BackendUnavailable,
+    /// A failed session call: the backend failed while running.
+    Backend,
+    /// A session call was cancelled. The generation loop turns it into the finish reason
+    /// `cancelled` (§2.6.4, §2.6.5); it is returned only where no partial result exists.
+    Cancelled,
 }
 
 impl PipelineErrorKind {
@@ -40,6 +59,36 @@ impl PipelineErrorKind {
             Self::UnsupportedModel => "unsupported_model",
             Self::Io => "io",
             Self::Internal => "internal",
+            Self::InvalidGraph => "invalid_graph",
+            Self::OutOfMemory => "out_of_memory",
+            Self::BackendUnavailable => "backend_unavailable",
+            Self::Backend => "backend",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Whether a session call that failed with this kind leaves the device buffers untrusted, so
+    /// the pipeline resets the session (§2.6.6, runtime.md §7.4): `Backend`, `OutOfMemory`,
+    /// `Internal`.
+    pub fn is_device_error(self) -> bool {
+        matches!(self, Self::Backend | Self::OutOfMemory | Self::Internal)
+    }
+}
+
+impl From<RuntimeKind> for PipelineErrorKind {
+    fn from(k: RuntimeKind) -> Self {
+        match k {
+            RuntimeKind::InvalidInput => Self::InvalidInput,
+            RuntimeKind::InvalidGraph => Self::InvalidGraph,
+            RuntimeKind::UnsupportedModel => Self::UnsupportedModel,
+            RuntimeKind::UnsupportedOperation => Self::UnsupportedOperation,
+            RuntimeKind::Io => Self::Io,
+            RuntimeKind::OutOfMemory => Self::OutOfMemory,
+            RuntimeKind::BackendUnavailable => Self::BackendUnavailable,
+            RuntimeKind::Backend => Self::Backend,
+            RuntimeKind::Cancelled => Self::Cancelled,
+            // `Internal` and kinds added later: a bug, or unknown to this version.
+            _ => Self::Internal,
         }
     }
 }
@@ -51,6 +100,8 @@ struct Inner {
     code: Option<&'static str>,
     pointer: Option<String>,
     details: Option<String>,
+    node: Option<String>,
+    device: Option<String>,
 }
 
 /// An error of a text-generation request or of the chat template (pipelines.md §2.8). Boxed, so
@@ -72,6 +123,8 @@ impl PipelineError {
             code: None,
             pointer: None,
             details: None,
+            node: None,
+            device: None,
         }))
     }
 
@@ -94,6 +147,26 @@ impl PipelineError {
             "Polypous ran into an internal error. Please report this as a bug.",
         )
         .with_details(details)
+    }
+
+    /// A failed session call (§2.8): the runtime's kind, its message, and `node` (the node path,
+    /// where the runtime names one) and `device` (the model's device, `cuda:0`).
+    pub fn from_runtime(e: &RuntimeError, device: impl Into<String>) -> Self {
+        let mut err = Self::new(e.kind().into(), format!("the model's graph failed: {e}"))
+            .with_details(e.to_string());
+        err.0.node = e.node().map(str::to_string);
+        err.0.device = Some(device.into());
+        err
+    }
+
+    /// A draw that failed (§2.5 step 1): `Internal` with the id and the step in `details`
+    /// (§2.8).
+    pub fn from_sample(e: SampleError, step: u64) -> Self {
+        Self::new(
+            PipelineErrorKind::Internal,
+            "The model produced invalid logits (NaN or infinite).",
+        )
+        .with_details(format!("{e}, at step {step}"))
     }
 
     /// The kind.
@@ -122,6 +195,16 @@ impl PipelineError {
     /// tokenizer's message.
     pub fn details(&self) -> Option<&str> {
         self.0.details.as_deref()
+    }
+
+    /// `context.node`: the node path of a failed session call (`layers[3]/attn`).
+    pub fn node(&self) -> Option<&str> {
+        self.0.node.as_deref()
+    }
+
+    /// `context.device`: the device of a failed session call (`cuda:0`).
+    pub fn device(&self) -> Option<&str> {
+        self.0.device.as_deref()
     }
 
     /// Sets `context.pointer`.

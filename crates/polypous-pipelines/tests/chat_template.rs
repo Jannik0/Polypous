@@ -194,6 +194,80 @@ fn strftime_now_in_a_template() {
     template_error(render("{{ strftime_now('%Z') }}"), "%Z");
 }
 
+/// Printed floats are Python's `str()` of a float, its `repr` (owner decision on PR 225): the
+/// shortest round-trip digits, exponent form for a decimal exponent below −4 or from 16 on,
+/// otherwise positional with a digit after the point; `inf`, `-inf`, `nan`. Integers unchanged.
+/// In `{{ x }}`, `| string`, printed lists and dicts; `tojson` keeps JSON's forms.
+#[test]
+fn printed_floats_as_python() {
+    for (expr, want) in [
+        ("1.0", "1.0"),
+        ("0.0", "0.0"),
+        ("-0.0", "-0.0"),
+        ("0.5", "0.5"),
+        ("0.1", "0.1"),
+        ("1e-4", "0.0001"),
+        ("1e-5", "1e-05"),
+        ("0.00015", "0.00015"),
+        ("1.5e-5", "1.5e-05"),
+        ("1e15", "1000000000000000.0"),
+        ("1e16", "1e+16"),
+        ("1.5e16", "1.5e+16"),
+        ("1e20", "1e+20"),
+        ("123.456", "123.456"),
+        ("1/3", "0.3333333333333333"),
+        ("2/2", "1.0"),
+        ("1e308 * 10", "inf"),
+        ("-1e308 * 10", "-inf"),
+        ("1e308 * 10 - 1e308 * 10", "nan"),
+        ("3", "3"),
+        ("-7", "-7"),
+        ("10000000000000000", "10000000000000000"),
+    ] {
+        assert_eq!(
+            render(&format!("{{{{ {expr} }}}}")).unwrap(),
+            want,
+            "{{{{ {expr} }}}}"
+        );
+        assert_eq!(
+            render(&format!("{{{{ ({expr}) | string }}}}")).unwrap(),
+            want,
+            "{expr} | string"
+        );
+    }
+    assert_eq!(
+        render("{{ [1e-5, 2.0, 3, 'a', none, true, [1e16]] }}").unwrap(),
+        "[1e-05, 2.0, 3, 'a', None, True, [1e+16]]"
+    );
+    assert_eq!(
+        render("{{ {'t': 0.8, 'n': {'p': 1e-5}} }}").unwrap(),
+        "{'t': 0.8, 'n': {'p': 1e-05}}"
+    );
+    assert_eq!(render("{{ [] }}|{{ {} }}").unwrap(), "[]|{}");
+    assert_eq!(render("{{ [1e-5] | string }}").unwrap(), "[1e-05]");
+    assert_eq!(
+        render("{{ 'a' | string }}|{{ 3 | string }}").unwrap(),
+        "a|3"
+    );
+    // Floats from the kwargs.
+    let kw = vec![("t".to_string(), JsonValue::Number(JsonNumber::Float(1e-5)))];
+    assert_eq!(
+        render_with("{{ t }}|{{ [t] }}", &[Message::user("x")], &kw).unwrap(),
+        "1e-05|[1e-05]"
+    );
+    // `tojson` is unchanged: JSON's NaN and Infinity, Python's float repr otherwise.
+    assert_eq!(
+        render("{{ [1e-5, 1e16, 1.0, 1e308 * 10] | tojson }}").unwrap(),
+        "[1e-05, 1e+16, 1.0, Infinity]"
+    );
+    // Not Python's: minijinja 3.1.0's `~` formats its operands itself (f64's `Display`, and
+    // Rust's `Debug` for list items), without the environment's formatter. Pinned so a change
+    // is noticed (pipelines.md §2.4, "Printed values").
+    assert_eq!(render("{{ 'x' ~ 1e-5 }}").unwrap(), "x0.00001");
+    assert_eq!(render("{{ 'x' ~ 2.0 }}").unwrap(), "x2.0");
+    assert_eq!(render("{{ 'x' ~ [1e-5] }}").unwrap(), "x[1e-5]");
+}
+
 #[test]
 fn tojson_as_transformers() {
     let msgs = [Message::user("é<b>&'\"\n")];
