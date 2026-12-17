@@ -1192,7 +1192,8 @@ fn check_pipeline(def: &Definition, scope: &Scope<'_>, out: &mut Diagnostics) {
         }
     }
     // Chat templates (`inline` and a `from_model` fallback) are Jinja text, taken verbatim (§11.1);
-    // compiling them is the template engine's (pipelines.md §2.4, #149).
+    // compiling them is the template engine's, through `ComponentHook::check_definition`
+    // (pipelines.md §2.4).
     if let Some(d) = &pl.defaults {
         check_defaults(d, scope, out);
     }

@@ -18,8 +18,17 @@ polypous-formats.workspace = true
 tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
 # tokenizer.json, tokenizer_config.json, generation_config.json, config.json and the fixtures.
 # MIT OR Apache-2.0; already in the lock file. `unbounded_depth`: the JSON walk enforces §6.2's
-# nesting limit of 128 itself (serde_json's built-in limit is 127).
-serde_json = { version = "1.0.157", features = ["unbounded_depth"] }
+# nesting limit of 128 itself (serde_json's built-in limit is 127). `float_roundtrip`: a request's
+# numbers are read as the nearest f64 (the bounds of pipelines.md §2.1 are exact); a feature of the
+# same crate, already on through polypous-polyp.
+serde_json = { version = "1.0.157", features = ["unbounded_depth", "float_roundtrip"] }
+# Chat templates (docs/specs/pipelines.md §2.4, owner decision D10 for M3; the exact version by owner
+# decision on #149). Apache-2.0, allowed by deny.toml. Pure Rust. Default features off (they include
+# `multi_template`, the template loader the sandbox must not have, and `debug`); on: `builtins` (the
+# built-in filters and tests), `macros`, `loop_controls`, `fuel` (§2.4's limits), and
+# `preserve_order` (maps keep insertion order, as Jinja2's and Python's dicts do, so `tojson` and
+# `items` match transformers; it adds `indexmap`, MIT OR Apache-2.0, already in the lock file).
+minijinja = { version = "=3.1.0", default-features = false, features = ["builtins", "macros", "loop_controls", "fuel", "preserve_order"] }
 # The streaming walk of tokenizer.json (src/tokenizer/json.rs). MIT OR Apache-2.0; already in the lock file.
 serde = "1.0.230"
 # Warnings at load (an empty EOG set, ignored ids). MIT; already in the lock file.

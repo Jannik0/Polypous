@@ -65,6 +65,16 @@ of range, a duplicate key, a reserved kwargs key: `messages`, `add_generation_pr
 with `parse_special_in_content: false` a character U+FDD0–U+FDEF in a message or the kwargs,
 §2.2.1) is `InvalidInput` with a JSON pointer into the request, before the session is touched.
 
+Details of the JSON form (#149): the request's JSON text is at most 32 MiB (checked before
+parsing; room for 4 MiB of text written as `\u` escapes); `chat_template_kwargs` nests at most 127
+levels of arrays and objects (serde_json's limit for a parsed request, also applied to a request
+built in Rust) and its numbers are finite; integer fields take JSON integers only (`40.0` is
+`InvalidInput`); `max_tokens: null` is no limit and overrides a `.polyp` default, while an absent
+field takes the default; `seed: null` is the same as an absent seed. Pointers: `""` for a request
+that isn't a JSON object or has neither or both of `messages` and `prompt`, the message for a
+message without `role` or `content`, the second occurrence of a duplicate key, the item that takes
+the request's text over 4 MiB.
+
 Rust: `TextRequest::chat(messages)`, `TextRequest::prompt(text)`, `Message::system(text)`,
 `Message::user(text)`, `Message::assistant(text)`, public fields for the rest, `from_json`,
 `to_json` (public-api.md §1.5).
@@ -671,7 +681,9 @@ Mistral:
 ```
 
 **Rendering** uses the `minijinja` crate (D10) with default features off (only the features that
-the following needs: built-in filters and tests, macros, loop controls, fuel), configured as
+the following needs: built-in filters and tests, macros, loop controls, fuel, and `preserve_order`,
+so that maps keep insertion order as Jinja2's and Python's dicts do, for `tojson` and iteration),
+configured as
 transformers' environment (`trim_blocks = true`, `lstrip_blocks = true`, `keep_trailing_newline =
 false`, lenient undefined values):
 - **Sandbox:** no template loader (so `include`, `import` and `extends` fail), no filesystem, no
@@ -686,6 +698,9 @@ false`, lenient undefined values):
   `strftime_now(format)` formats the current UTC time with the directives `%d %m %Y %y %b %B %a %A
   %H %M %S %j %%` (C locale; any other directive is an error); the filter `tojson` is replaced by
   transformers' (`json.dumps(x, ensure_ascii=False, indent=indent)`, no HTML escaping).
+- **Printed values** are Python's `str()` of them, as in Jinja2: `True`, `False` and `None` (also in
+  a `~` concatenation, a printed list or `| string`), undefined values print as `""` (minijinja
+  3.1.0 does this itself; the unit tests pin it).
 - `tools`, `documents` and other variables are undefined in M3.
 
 Errors: a model's template that doesn't compile is `chat_template_error` at load (then the

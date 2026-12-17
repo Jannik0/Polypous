@@ -248,6 +248,17 @@ impl Polyp {
                 ),
             ));
         }
+        // The definition's own checks that need the component hook (its chat templates compile);
+        // `validate` runs them once after parsing, before it checks a model.
+        if !validate
+            && let (Some(hook), Some(c)) =
+                (options.components, &self.definition.pipeline.components)
+        {
+            hook.check_definition(c, out);
+            if out.has_errors() {
+                return r;
+            }
+        }
         // Step 3.
         let hps = hyper::evaluate(&self.compiled, source, options.load, out);
         r.hyperparameters = hps.ordered.clone();
