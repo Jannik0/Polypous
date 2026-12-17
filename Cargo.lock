@@ -4712,8 +4712,11 @@ name = "polypous-pipelines"
 version = "0.0.0"
 dependencies = [
  "fancy-regex",
+ "getrandom 0.3.4",
  "minijinja",
+ "polypous-backend",
  "polypous-formats",
+ "polypous-ir",
  "polypous-polyp",
  "polypous-runtime",
  "regex-automata",

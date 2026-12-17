@@ -3,7 +3,9 @@
 //! gives a request or `InvalidInput`, never a panic, and an accepted request survives
 //! `to_json`/`from_json`; random templates compile or fail with `chat_template_error`, and render
 //! (both content modes, through the prompt tokens) to a result or an error that is not `Internal`
-//! (a panic inside minijinja would be).
+//! (a panic inside minijinja would be); random logits and sampler parameters give an id below
+//! `n_vocab` or the error of pipelines.md §2.5 step 1; random session options parse or fail with
+//! `InvalidInput`.
 //!
 //! Deterministic (fixed seeds, own PRNG). The short loops run in CI; the long ones are `#[ignore]`:
 //! `cargo test --release -p polypous-pipelines --test fuzz_chat -- --ignored`.
@@ -307,4 +309,160 @@ fn long_fuzz_requests() {
 #[ignore = "long fuzz run"]
 fn long_fuzz_templates() {
     fuzz_templates(30_000, 0x10_0149_0002);
+}
+
+/// Random logits (NaN, `±∞`, `±0`, the `f32` limits, ties), session tokens (ids beyond the
+/// vocabulary included) and parameters (inside and outside the request's ranges, which the
+/// sampler doesn't check itself): a chosen id below `n_vocab`, or an error for exactly the
+/// inputs §2.5 step 1 rejects. Never a panic.
+fn fuzz_sampler(iterations: usize, seed: u64) {
+    use polypous_pipelines::sampler::{SampleError, SamplerKind, SamplerParams, sample};
+    let mut rng = Rng(seed);
+    let specials = [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        0.0,
+        -0.0,
+        f32::MAX,
+        f32::MIN,
+        1.0,
+        1.0,
+        -1e-30,
+    ];
+    let numbers = [
+        0.0,
+        1e-6,
+        1e-7,
+        0.5,
+        1.0,
+        100.0,
+        1e300,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+        f64::MIN_POSITIVE,
+    ];
+    let (mut chosen, mut errors) = (0, 0);
+    for i in 0..iterations {
+        let n = 1 + rng.below(40);
+        let logits: Vec<f32> = (0..n + rng.below(3))
+            .map(|_| match rng.below(4) {
+                0 => *rng.pick(&specials),
+                _ => (rng.below(2000) as f32 - 1000.0) / 7.0,
+            })
+            .collect();
+        let tokens: Vec<u32> = (0..rng.below(20))
+            .map(|_| rng.below(n + 5) as u32)
+            .collect();
+        let params = SamplerParams {
+            temperature: *rng.pick(&numbers),
+            top_k: rng.below(n + 3) as u32,
+            top_p: *rng.pick(&numbers),
+            min_p: *rng.pick(&numbers),
+            repeat_penalty: *rng.pick(&numbers),
+            repeat_last_n: rng.below(30) as u32,
+        };
+        let kind = *rng.pick(&[SamplerKind::Standard, SamplerKind::Greedy]);
+        let considered = &logits[..n];
+        let bad = considered.iter().any(|x| x.is_nan() || *x == f32::INFINITY)
+            || considered.iter().all(|x| *x == f32::NEG_INFINITY);
+        match sample(
+            &logits,
+            n as u32,
+            &tokens,
+            &params,
+            kind,
+            rng.next(),
+            rng.next(),
+        ) {
+            Ok(id) => {
+                assert!((id as usize) < n, "#{i}: {id} ≥ {n}");
+                assert!(!bad, "#{i}: chose {id} from invalid logits {considered:?}");
+                chosen += 1;
+            }
+            Err(e) => {
+                assert!(bad, "#{i}: {e} for valid logits {considered:?}");
+                assert!(!matches!(e, SampleError::TooFewLogits { .. }), "#{i}: {e}");
+                errors += 1;
+            }
+        }
+    }
+    eprintln!("sampler (seed {seed:#x}): {iterations} runs, {chosen} chosen, {errors} errors");
+    assert!(chosen > 0 && errors > 0);
+}
+
+/// Random and mutated `TextSessionOptions` JSON: options or `InvalidInput` at `""`, never a
+/// panic; accepted options survive `to_json`/`from_json`.
+fn fuzz_session_options(iterations: usize, seed: u64) {
+    use polypous_pipelines::TextSessionOptions;
+    let mut rng = Rng(seed);
+    let keys = [
+        "max_context",
+        "context_overflow",
+        "prefill_chunk",
+        "x",
+        "max_context",
+    ];
+    let values = [
+        "null",
+        "0",
+        "1",
+        "512",
+        "-1",
+        "1.5",
+        "512.0",
+        "1e3",
+        "18446744073709551616",
+        "\"error\"",
+        "\"truncate_oldest\"",
+        "\"drop\"",
+        "true",
+        "[]",
+        "{}",
+        "\"512\"",
+    ];
+    let mut ok = 0;
+    for i in 0..iterations {
+        let mut text = String::from("{");
+        for k in 0..rng.below(4) {
+            if k > 0 {
+                text.push(',');
+            }
+            text.push_str(&format!("\"{}\": {}", rng.pick(&keys), rng.pick(&values)));
+        }
+        text.push('}');
+        if rng.below(10) == 0 {
+            let cut = rng.below(text.len());
+            text.truncate(cut);
+        }
+        match TextSessionOptions::from_json(&text) {
+            Ok(o) => {
+                assert_eq!(TextSessionOptions::from_json(&o.to_json()).as_ref(), Ok(&o));
+                ok += 1;
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), PipelineErrorKind::InvalidInput, "#{i} {text}");
+                assert_eq!(e.pointer(), Some(""), "#{i} {text}");
+            }
+        }
+    }
+    eprintln!("session options (seed {seed:#x}): {iterations} runs, {ok} accepted");
+    assert!(ok > 0);
+}
+
+#[test]
+fn sampler_short() {
+    fuzz_sampler(20_000, 0x7E57_0149_0003);
+}
+
+#[test]
+fn session_options_short() {
+    fuzz_session_options(5_000, 0x7E57_0149_0004);
+}
+
+#[test]
+#[ignore = "long fuzz run"]
+fn long_fuzz_sampler() {
+    fuzz_sampler(2_000_000, 0x10_0149_0003);
 }

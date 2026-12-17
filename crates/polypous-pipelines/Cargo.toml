@@ -12,6 +12,18 @@ publish.workspace = true
 polypous-runtime.workspace = true
 polypous-polyp.workspace = true
 polypous-formats.workspace = true
+# The Polypous random generator (graph-ir.md §3.1.12) for the sampler's draw (pipelines.md §2.5) and
+# the graph's declared dtypes (`io.tokens`, `io.past`, the logits). Workspace crate, pure Rust, no
+# GPU dependency.
+polypous-ir.workspace = true
+# The tensors of a session call (`DynTensor`, `TensorData`): the inputs `io.tokens`/`io.past` and the
+# logits read back. The runtime's call API takes them; no Burn type is used here (ADR-0007).
+polypous-backend.workspace = true
+# A request without a seed draws one from the operating system's random source (pipelines.md §1,
+# owner decision D4 of #149). MIT OR Apache-2.0; already in the lock file at this version, the copy
+# that `tokenizers` (above) and `ahash` already compile, so it adds no crate (0.4.3, also in the lock
+# file, comes only through Burn's `rand`). Default features only.
+getrandom = "0.3.4"
 # Tokenizers (docs/specs/pipelines.md §2.3, owner decision D10 for M3). Apache-2.0. Default features
 # off (they pull in the C library `onig` and C++ `esaxx`); `fancy-regex` is its pure-Rust regex
 # engine, one of the two engines must be on. Exact pin: the spec was checked against 0.23.2.

@@ -8,6 +8,11 @@
 //! - [`chat`]: the chat template component (`pipelines.md` §2.4), rendered with minijinja.
 //! - [`prompt`]: from a request to prompt tokens (`pipelines.md` §2.2, §2.2.1),
 //!   [`PromptRenderer::render_prompt`].
+//! - [`sampler`]: the sampler (`pipelines.md` §2.5): the chain in `f64` and the draw from the
+//!   Polypous generator.
+//! - [`generate`]: [`TextPipeline`] (a loaded model with its tokenizer, template and definition
+//!   values), [`TextSession`] and the generation loop (`pipelines.md` §2.6–§2.7), with the plain
+//!   data [`TextSessionOptions`], [`TextEvent`], [`TextResult`] and [`TextSessionInfo`].
 //! - [`error`]: [`PipelineError`], whose kinds and context map 1:1 to `polypous::Error`
 //!   (`pipelines.md` §2.8).
 //! - [`hook::TokenizerHook`]: compiles a definition's chat templates when it is validated, and
@@ -18,16 +23,25 @@
 
 pub mod chat;
 pub mod error;
+pub mod generate;
 pub mod hook;
 pub mod prompt;
 pub mod request;
+pub mod sampler;
 pub mod tokenizer;
 
 pub use chat::{ChatTemplate, ChatTemplateOrigin, LoadedChatTemplate, RenderVars};
 pub use error::{PipelineError, PipelineErrorKind};
+pub use generate::{
+    ContextOverflow, FinishReason, GenerationDefaults, ResolvedDefaults, StopReason, TextEvent,
+    TextGenerationConfig, TextPipeline, TextResult, TextSession, TextSessionInfo,
+    TextSessionOptions, Timings, Usage,
+};
 pub use hook::TokenizerHook;
+pub use polypous_runtime::CancellationToken;
 pub use prompt::PromptRenderer;
 pub use request::{JsonNumber, JsonValue, Message, RenderedPrompt, TextInput, TextRequest};
+pub use sampler::{SamplerKind, SamplerParams};
 pub use tokenizer::{
     Detokenizer, Fragment, SpecialToken, Tokenizer, TokenizerError, TokenizerKind,
 };

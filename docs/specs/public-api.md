@@ -621,7 +621,7 @@ println!("\n{:?} ({} tokens)", result.finish_reason, result.usage.completion_tok
 | `session.reset()` | Empties the session (pipelines.md §2.6: tokens and caches, runtime.md §7.5). `InvalidInput` while `generate` runs |
 | `session.info() -> TextSessionInfo` | `{"max_context", "tokens" (count), "kv_cache_dtype", "kv_cache_bytes"}` |
 | `session.tokens() -> Vec<u32>` | The session tokens (pipelines.md §2.6) |
-| `session.close()` | Frees the KV caches now (§2 rule 2). A running `generate` finishes first; later calls on any clone are `InvalidInput`; `info` still works. Idempotent |
+| `session.close()` | Frees the KV caches now (§2 rule 2). A running `generate` finishes first: `close` doesn't wait for it (so its callback may call `close`), and the caches are freed when it returns; later calls on any clone are `InvalidInput`; `info` still works (`tokens` and `kv_cache_bytes` 0 once the caches are freed). Idempotent |
 | `TextSessionOptions` | JSON below |
 | `TextRequest`, `Message`, `TextEvent`, `TextResult`, `RenderedPrompt`, `TextGenerationInfo`, `TextSessionInfo` | Plain data; JSON in pipelines.md §2.1, §2.7 and here. `TextRequest`'s `parse_special_in_content` (default `false`: special-token texts in message contents are plain text, the protection against special-token injection by end users; `true` parses them as llama.cpp and transformers do, pipelines.md §2.2.1). `from_json`/`to_json` where they are inputs, `to_json` everywhere |
 | `Engine::register_polyp(path) -> Result<PolypRegistration, Error>` | Registers a `.polyp` file or the `*.polyp` files of a directory (polyp-format.md §7.3): all or nothing |

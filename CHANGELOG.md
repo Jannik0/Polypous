@@ -7,6 +7,18 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The sampler and the generation loop in `polypous-pipelines` (#149 part B, pipelines.md §2.5–§2.8):
+  `sampler::sample` (`standard` and `greedy`, in `f64`, ties to the lower id, the draw from the
+  Polypous generator); `TextPipeline` and `TextSession`, which runs requests on a runtime session
+  with its KV caches: prompt fitting (`context_overflow: "error"` or `"truncate_oldest"`), prefix
+  reuse, chunked prefill (`prefill_chunk`), streaming with stop strings and the UTF-8 hold-back,
+  `max_tokens` and `context_full`, cancellation, a reset after device errors and non-finite
+  logits, and `InvalidInput` for a busy or closed session; the plain data `TextSessionOptions`,
+  `TextEvent`, `TextResult` and `TextSessionInfo` with their JSON forms. A request without a
+  `seed` draws one from the operating system (`getrandom`, already in the lock file, MIT OR
+  Apache-2.0) and reports it. `PipelineError` gains the runtime's kinds and `node`/`device`.
+- Chat templates print floats as Python's `repr` (`1e-05`, `1.0`, `inf`) in `{{ x }}`, `| string`
+  and printed lists and dicts, as transformers does (not yet in a `~` concatenation).
 - Chat templates and prompt tokens in `polypous-pipelines` (#149 part A, pipelines.md §2.1, §2.2,
   §2.2.1, §2.4): the request types `TextRequest`, `Message` and `RenderedPrompt` with
   `from_json`/`to_json` and every check of §2.1 (`InvalidInput` with a JSON pointer, before
