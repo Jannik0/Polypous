@@ -99,6 +99,30 @@ fn transformers_environment() {
     );
 }
 
+/// Printed values are Python's `str()` (owner decision on #149): `True`, `False`, `None`, also inside
+/// a concatenation, a list or `string`; undefined values print as "". `tojson` keeps JSON's.
+#[test]
+fn printed_values_as_python() {
+    assert_eq!(
+        render("{{ true }}|{{ false }}|{{ none }}").unwrap(),
+        "True|False|None"
+    );
+    assert_eq!(
+        render("{{ 'x' ~ true }}|{{ 'x' ~ none }}").unwrap(),
+        "xTrue|xNone"
+    );
+    assert_eq!(render("{{ false | string }}").unwrap(), "False");
+    assert_eq!(
+        render("{{ [true, none, 'a'] }}|{{ {'a': false} }}").unwrap(),
+        "[True, None, 'a']|{'a': False}"
+    );
+    assert_eq!(render("[{{ undefined_name }}]").unwrap(), "[]");
+    assert_eq!(
+        render("{{ [true, false, none] | tojson }}").unwrap(),
+        "[true, false, null]"
+    );
+}
+
 #[test]
 fn sandbox() {
     // No template loader.

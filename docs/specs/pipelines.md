@@ -698,6 +698,9 @@ false`, lenient undefined values):
   `strftime_now(format)` formats the current UTC time with the directives `%d %m %Y %y %b %B %a %A
   %H %M %S %j %%` (C locale; any other directive is an error); the filter `tojson` is replaced by
   transformers' (`json.dumps(x, ensure_ascii=False, indent=indent)`, no HTML escaping).
+- **Printed values** are Python's `str()` of them, as in Jinja2: `True`, `False` and `None` (also in
+  a `~` concatenation, a printed list or `| string`), undefined values print as `""` (minijinja
+  3.1.0 does this itself; the unit tests pin it).
 - `tools`, `documents` and other variables are undefined in M3.
 
 Errors: a model's template that doesn't compile is `chat_template_error` at load (then the
