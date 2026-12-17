@@ -706,8 +706,8 @@ false`, lenient undefined values):
   the point (`1.0`, `0.0001`, `-0.0`), and `inf`, `-inf`, `nan`, in `{{ x }}`, `| string` and
   printed lists and dicts (an environment formatter and the `string` filter; integers print as
   they are, `tojson` keeps JSON's forms), but not in a `~` concatenation, whose operands minijinja
-  3.1.0 formats itself without the formatter (`'x' ~ 1e-5` gives `x0.00001`; for the owner, #149
-  part B).
+  3.1.0 formats itself without the formatter (`'x' ~ 1e-5` gives `x0.00001`; accepted as
+  documented, owner decision on PR 226; [upstream-findings.md](../upstream-findings.md) M3-11).
 - `tools`, `documents` and other variables are undefined in M3.
 
 Errors: a model's template that doesn't compile is `chat_template_error` at load (then the
@@ -793,7 +793,7 @@ With `P` the prompt tokens (§2.2) and `N = max_context`:
   remaining one after the system message has role `user`; render and tokenize again. The last
   message is never dropped: a drop that would have to remove it (for example `[system, user,
   assistant]`, whose user message can't go without the assistant reply) is not made, and
-  truncation stops there (#149 part B, for the owner). Afterwards `|P| > N` is still `InvalidInput`. The result reports how
+  truncation stops there (owner decision on PR 226). Afterwards `|P| > N` is still `InvalidInput`. The result reports how
   many messages were dropped. With `prompt` this policy acts like `error`.
 
 #### 2.6.3 Prefix reuse
@@ -828,7 +828,7 @@ For `step = 0, 1, …`:
    newly **releasable** text: the reply text, minus what was already emitted, minus the **held-back
    tail**, which is (a) an incomplete UTF-8 sequence at the end of the reply bytes (not yet part of
    the reply text) and, before it, (b) the longest suffix of the reply text that is a proper prefix
-   of a stop string. Both are held (#149 part B, for the owner: "the longest of (a) and (b)" would
+   of a stop string. Both are held (owner decision on PR 226: "the longest of (a) and (b)" would
    release (b) while (a) is held, and a stop string completed later would then start in emitted
    text).
    - If a stop string now occurs in the reply text (searching only where it can include the new
