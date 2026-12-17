@@ -7,6 +7,17 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Chat templates and prompt tokens in `polypous-pipelines` (#149 part A, pipelines.md §2.1, §2.2,
+  §2.2.1, §2.4): the request types `TextRequest`, `Message` and `RenderedPrompt` with
+  `from_json`/`to_json` and every check of §2.1 (`InvalidInput` with a JSON pointer, before
+  anything else is touched); `ChatTemplate`, rendered with minijinja 3.1.0 (new dependency,
+  Apache-2.0) in a sandbox with fuel, recursion and output limits, `raise_exception`,
+  `strftime_now` and transformers' `tojson`; the model's template from GGUF or HF, else the
+  `.polyp` fallback; `PromptRenderer::render_prompt`, which tokenizes the rendered text by the
+  rules of the tokenizer's source with message contents as plain text by default and parsed with
+  `parse_special_in_content: true`; `PipelineError`, whose kinds map to `polypous::Error`. The
+  component hook compiles a definition's `inline` and fallback templates when it is validated
+  (`invalid_component`) and the model's own when a model is checked (`chat_template_error`).
 - Sessions and the `transformer` ops in `polypous-runtime` (#146, runtime.md §3, §7):
   `transformer.rope` and `transformer.attention` run in the interpreter, and `Session::new(model,
   state_dims)` keeps a graph's state between calls on an `Arc<Model>` (sessions of one model run

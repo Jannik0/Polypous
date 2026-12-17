@@ -711,6 +711,42 @@ impl HfTokenizer {
         Ok(out)
     }
 
+    /// The byte ranges of the special added tokens' texts that `tokenizers` matches in `text`
+    /// (pipelines.md §2.2.1 step 1): each match's token text inside the range the match consumed
+    /// (which includes the whitespace `lstrip`/`rstrip` take), or the whole range if the text
+    /// isn't found there (a normalized token). Sorted by start.
+    pub(crate) fn special_occurrences(
+        &self,
+        text: &str,
+    ) -> Result<Vec<(usize, usize)>, TokenizerError> {
+        let pre = self
+            .tok
+            .get_added_vocabulary()
+            .extract_and_normalize(self.tok.get_normalizer(), text);
+        let mut out = Vec::new();
+        for (_, (start, end), tokens) in
+            pre.get_splits(OffsetReferential::Original, OffsetType::Byte)
+        {
+            let Some(tokens) = tokens else { continue };
+            let [t] = tokens.as_slice() else { continue };
+            if !self.special.contains(&t.id) {
+                continue;
+            }
+            let span = text.get(start..end).ok_or_else(|| {
+                TokenizerError::Internal(
+                    "an added token's offsets are not on a character boundary".into(),
+                )
+            })?;
+            let content = self.tok.id_to_token(t.id).unwrap_or_default();
+            match span.find(content.as_str()).filter(|_| !content.is_empty()) {
+                Some(k) => out.push((start + k, start + k + content.len())),
+                None => out.push((start, end)),
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
     /// The tokenizer for a fragment: `never` the `Metaspace` scheme `never` instead of `first`,
     /// `plain` with `encode_special_tokens` (special added tokens not matched). Built on first use.
     fn variant(&self, never: bool, plain: bool) -> &Tk {

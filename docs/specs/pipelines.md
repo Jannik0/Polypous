@@ -65,6 +65,16 @@ of range, a duplicate key, a reserved kwargs key: `messages`, `add_generation_pr
 with `parse_special_in_content: false` a character U+FDD0–U+FDEF in a message or the kwargs,
 §2.2.1) is `InvalidInput` with a JSON pointer into the request, before the session is touched.
 
+Details of the JSON form (#149): the request's JSON text is at most 32 MiB (checked before
+parsing; room for 4 MiB of text written as `\u` escapes); `chat_template_kwargs` nests at most 127
+levels of arrays and objects (serde_json's limit for a parsed request, also applied to a request
+built in Rust) and its numbers are finite; integer fields take JSON integers only (`40.0` is
+`InvalidInput`); `max_tokens: null` is no limit and overrides a `.polyp` default, while an absent
+field takes the default; `seed: null` is the same as an absent seed. Pointers: `""` for a request
+that isn't a JSON object or has neither or both of `messages` and `prompt`, the message for a
+message without `role` or `content`, the second occurrence of a duplicate key, the item that takes
+the request's text over 4 MiB.
+
 Rust: `TextRequest::chat(messages)`, `TextRequest::prompt(text)`, `Message::system(text)`,
 `Message::user(text)`, `Message::assistant(text)`, public fields for the rest, `from_json`,
 `to_json` (public-api.md §1.5).
@@ -671,7 +681,9 @@ Mistral:
 ```
 
 **Rendering** uses the `minijinja` crate (D10) with default features off (only the features that
-the following needs: built-in filters and tests, macros, loop controls, fuel), configured as
+the following needs: built-in filters and tests, macros, loop controls, fuel, and `preserve_order`,
+so that maps keep insertion order as Jinja2's and Python's dicts do, for `tojson` and iteration),
+configured as
 transformers' environment (`trim_blocks = true`, `lstrip_blocks = true`, `keep_trailing_newline =
 false`, lenient undefined values):
 - **Sandbox:** no template loader (so `include`, `import` and `extends` fail), no filesystem, no

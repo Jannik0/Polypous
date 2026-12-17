@@ -389,6 +389,23 @@ impl Tokenizer {
         )
     }
 
+    /// The byte ranges of the special-token texts in `text` that the content mode of §2.2.1
+    /// replaces by placeholders (step 1): `gguf` the control-like tokens, longest first;
+    /// `hf_json` the added tokens with `special: true` as `tokenizers` matches them. Sorted.
+    ///
+    /// # Errors
+    ///
+    /// [`TokenizerError::Internal`] if the `tokenizers` crate fails or panics.
+    pub fn special_occurrences(&self, text: &str) -> Result<Vec<(usize, usize)>, TokenizerError> {
+        guarded(
+            || match &self.inner.engine {
+                Engine::Gguf(g) => Ok(g.special_occurrences(text)),
+                Engine::Hf(h) => h.special_occurrences(text),
+            },
+            TokenizerError::Internal,
+        )
+    }
+
     /// Tokenizes a sequence of special tokens and text fragments as one input: the BOS and EOS
     /// ids with `add_special`, a special token's id as it is, each text fragment by the model
     /// with the state a whole-text `encode` would carry into it (`gguf` `llama`: the `▁` prefix

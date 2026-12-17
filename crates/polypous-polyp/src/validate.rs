@@ -54,7 +54,8 @@ impl Report {
 }
 
 /// Validates a definition (§13): the file, the header, every expression and template string
-/// statically, and, with a model, §12 steps 1 and 3–7 for every graph.
+/// statically, the component hook's definition checks (the chat templates compile), and, with a
+/// model, §12 steps 1 and 3–7 for every graph.
 ///
 /// # Errors
 ///
@@ -71,6 +72,16 @@ pub fn validate(
         header: outcome.header,
         model: None,
     };
+    // The checks of the definition that need the component hook (pipelines.md §2.4: its chat
+    // templates compile), without a model.
+    if let (Some(polyp), Some(hook)) = (&outcome.polyp, components)
+        && let Some(c) = &polyp.definition().pipeline.components
+    {
+        hook.check_definition(c, &mut report.diagnostics);
+        if report.diagnostics.has_errors() {
+            return Ok(report);
+        }
+    }
     let (Some(polyp), Some((path, format))) = (outcome.polyp, &options.weights) else {
         return Ok(report);
     };

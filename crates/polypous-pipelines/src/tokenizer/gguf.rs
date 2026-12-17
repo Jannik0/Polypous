@@ -727,6 +727,35 @@ impl GgufTokenizer {
         parts
     }
 
+    /// The byte ranges of the control-like tokens' texts in `text` (pipelines.md §2.2.1 step 1):
+    /// longest first, each splitting the remaining raw ranges at every non-overlapping occurrence,
+    /// left to right; no strip. Sorted by start.
+    pub(crate) fn special_occurrences(&self, text: &str) -> Vec<(usize, usize)> {
+        let mut raw = vec![(0, text.len())];
+        let mut found = Vec::new();
+        for st in self.specials.iter().filter(|s| s.control) {
+            if raw.is_empty() {
+                break;
+            }
+            let mut next = Vec::with_capacity(raw.len());
+            for (mut start, end) in raw {
+                while let Some(m) = text[start..end].find(&st.text).map(|m| start + m) {
+                    if m > start {
+                        next.push((start, m));
+                    }
+                    found.push((m, m + st.text.len()));
+                    start = m + st.text.len();
+                }
+                if start < end {
+                    next.push((start, end));
+                }
+            }
+            raw = next;
+        }
+        found.sort_unstable();
+        found
+    }
+
     pub(crate) fn split_special<'a>(&self, text: &'a str) -> Vec<Fragment<'a>> {
         self.partition(text, true)
             .into_iter()

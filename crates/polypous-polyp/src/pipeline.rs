@@ -40,12 +40,22 @@ pub struct PipelineValues {
 }
 
 /// Builds and checks the components that need code from `polypous-pipelines`: the tokenizer
-/// (pipelines.md §2.3) and the chat template (§2.4). #148 and #149 implement it; `polypous-polyp`
-/// calls it after its own checks (§12 step 6).
+/// (pipelines.md §2.3) and the chat template (§2.4). `polypous-pipelines`' `TokenizerHook`
+/// implements it (#148, #149).
 pub trait ComponentHook {
-    /// Builds the tokenizer and compiles the chat template(s) of `components` for `source`,
-    /// reporting `unsupported_tokenizer`, `chat_template_error` or `invalid_component` (an
-    /// `inline` template that doesn't compile) diagnostics.
+    /// The checks of a definition without a model (§11.2, pipelines.md §2.4): compiles the
+    /// `inline` template and the `from_model` fallback, reporting `invalid_component` for one that
+    /// doesn't compile. [`validate`](crate::validate::validate) calls it after parsing, and
+    /// [`Polyp::check_model`](crate::polyp::Polyp::check_model) in [`Mode::Load`](crate::polyp::Mode)
+    /// before the model checks. The default does nothing.
+    fn check_definition(&self, components: &Components, out: &mut Diagnostics) {
+        let _ = (components, out);
+    }
+
+    /// Builds the tokenizer and compiles the model's chat template for `source` (§12 step 6),
+    /// after `polypous-polyp`'s own component checks, reporting `unsupported_tokenizer` (an error)
+    /// and `chat_template_error` (a warning: the model's template doesn't compile, so the
+    /// fallback, if any, is used, pipelines.md §2.4) diagnostics.
     fn check_components(
         &self,
         source: &ModelSource,
