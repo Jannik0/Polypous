@@ -3,8 +3,9 @@
 **Polypous** is a Rust layer on top of [Burn](https://github.com/tracel-ai/burn) that makes it easy to
 **build, train and run neural networks**, and to **run large pretrained models on ordinary consumer hardware**.
 
-> Status: **pre-development.** This repository currently contains the project brief, architecture,
-> specifications and decision records. No code has been written yet. See the [roadmap](docs/roadmap.md).
+> Status: **in development.** Milestones M0–M2 (foundations, graph IR and interpreter, training) are
+> done; M3 (pretrained LLMs) is in progress. See the [status](docs/status.md) and the
+> [roadmap](docs/roadmap.md).
 
 ## What it is for
 
@@ -16,6 +17,9 @@
 - **Models are data.** Networks are described as a serializable graph. Pretrained architecture
   families (Llama, Whisper, Stable Diffusion, …) come as data-only `.polyp` definition files, so new
   architectures can be added without changing Polypous itself.
+- **Model-agnostic by design.** Polypous has no model-specific code: everything that differs between
+  models (architecture, weight names, special tokens, chat templates, tokenizer rules, defaults)
+  comes from the model files or the model's `.polyp` ([ADR-0016](docs/adr/0016-model-agnostic-inference.md)).
 - **Pretrained weights** load from `safetensors` and `GGUF`, with native kernels for common GGUF
   quantization formats.
 - **Easy to wrap.** The public API follows rules that make bindings for other languages (for example

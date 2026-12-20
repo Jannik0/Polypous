@@ -13,6 +13,12 @@ library. Burn provides tensors, autodiff and backends. Polypous adds:
 3. A **data-only extension system** (`.polyp` files) that teaches Polypous new pretrained
    architecture families (chat LLMs, speech recognition, image generation) without code changes.
 
+**Polypous is model-agnostic by design** ([ADR-0016](adr/0016-model-agnostic-inference.md)). Its code
+holds only generic algorithms and formats. Everything that is specific to a model or a family
+(architecture, weight names, special tokens, chat templates, tokenizer rules, defaults) comes from
+the model files or the model's `.polyp`. Code never asks which model it is running. A new family
+needs a `.polyp` (and, if it needs new computation, a generic op), never a model-specific branch.
+
 ## 2. Users
 
 **Primary:** application developers who build ML tools for **non-technical end users**. Typical

@@ -2,7 +2,9 @@
 
 - **Status:** Accepted (2026-12-12)
 - **Date:** 2026-12-12
-- **Updated:** 2026-12-12, the known gaps are closed (PR 206, PR 208, PR 209, PR 210). The decision is unchanged.
+- **Updated:** 2026-12-12, the known gaps are closed (PR 206, PR 208, PR 209, PR 210). 2026-12-20, the
+  fallback templates compile and render since #149 (PR 225), and "Telling generic from model-specific"
+  was added. The decision is unchanged.
 - **Deciders:** project owner (+ authoring agent)
 - **Supersedes / Superseded by:** —
 
@@ -38,6 +40,23 @@ comes from the model files themselves or from the model's `.polyp`.**
 - **References keep their role:** where llama.cpp or transformers apply per-model heuristics, a
   family's `.polyp` carries the values that reproduce them, and the reference tests prove it.
 
+## Telling generic from model-specific (informative)
+
+Some generic code carries a model's name because the algorithm is known by it. That is allowed, as
+long as the `.polyp` or the model file selects it and code never picks it by detecting the model:
+
+- The RoPE scaling variant `llama3` of `transformer.rope` (graph-ir.md) is a formula, selected and
+  parameterized by a `.polyp`; any family may use it.
+- The GGUF tokenizer type `llama` (`tokenizer.ggml.model`) names the SentencePiece-style BPE
+  algorithm the file asks for, like `gpt2` names byte-level BPE.
+- `general.architecture` and `model_type` may appear in messages (the `no_matching_definition`
+  error names them) and in a `.polyp`'s `match` rules, never in a branch that changes behavior.
+
+What is never allowed: a table in code keyed by a model or family name (special tokens, templates,
+regexes, defaults), a fallback that guesses a model's values when its files and `.polyp` lack them,
+or a test that passes only because code knows the model. A reviewer checks a change against this
+list; the audit of 2026-12-20 (after #149) found no violation.
+
 ## Consequences
 
 - Specs and code that hold model-specific data are bugs against this ADR; they move to the `.polyp`
@@ -50,7 +69,7 @@ comes from the model files themselves or from the model's `.polyp`.**
 
 ## Known gaps at acceptance
 
-The audit of 2026-12-12 found three places that held model-specific data. All three moved to the `.polyp` (specs PR 206 and PR 208, fixtures PR 209, code PR 210); compiling fallback templates comes with #149:
+The audit of 2026-12-12 found three places that held model-specific data. All three moved to the `.polyp` (specs PR 206 and PR 208, fixtures PR 209, code PR 210); compiling and rendering fallback templates came with #149 (PR 225):
 
 - **The GGUF pre-tokenizer table** (pipelines.md §2.3.1): `tokenizer.ggml.pre` names (`llama-bpe`,
   `llama3`, `llama-v3`, `qwen2`) map to built-in split regexes, `ignore_merges` and BOS defaults in

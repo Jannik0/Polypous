@@ -11,6 +11,7 @@
 | **Graph / Graph IR** | Polypous' serializable, runtime-defined network description. See [spec](specs/graph-ir.md). |
 | **Hyperparameter binding** | In a `.polyp`, a rule mapping a model-file metadata key (for example GGUF `llama.block_count`) to a named hyperparameter. |
 | **KV cache** | Keys/values of previous tokens kept between transformer forward passes. Modeled as explicit graph *state*. |
+| **Model-agnostic** | Polypous' rule for inference: code holds no model-specific data and never branches on a model's name, architecture or family; that information comes from the model files or the `.polyp`. See [ADR-0016](adr/0016-model-agnostic-inference.md). |
 | **Opset** | The versioned catalog of operations the IR may use (`core`, `nn`, `transformer`, …). |
 | **Param store** | The trainer's params: every declared param of a graph as an `f32` `DynTensor` on the training device, keyed by param name. Gradients and optimizer state are kept per param next to it; there is no Burn `Module` ([ADR-0014](adr/0014-training-on-dyntensor-with-own-optimizers.md), [training.md §1](specs/training.md#1-how-it-works)). |
 | **Pipeline** | Task-level orchestration around graphs (text generation, ASR, image generation). See [spec](specs/pipelines.md). |

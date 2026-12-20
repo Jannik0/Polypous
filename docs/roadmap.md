@@ -84,7 +84,8 @@ Scope: [Quantization spec](specs/quantization.md), [`.polyp` spec](specs/polyp-f
   fallback for every other GGUF type.
 - Transformer opset additions: RoPE variants, grouped-query attention with KV cache, SwiGLU,
   sliding window. RMSNorm exists since M1 (`nn.rms_norm`); M3 checks it covers the M3 models.
-- `polyps/llama.polyp` (covers Llama 2/3, Mistral), then Qwen2/2.5, Gemma 2, Phi-3.
+- `polyps/llama.polyp` (Llama 2/3) and `polyps/mistral.polyp`, then Qwen2/2.5, Gemma 2, Phi-3. Each
+  family is data only: the code stays model-agnostic ([ADR-0016](adr/0016-model-agnostic-inference.md)).
 - Text-generation pipeline: tokenizer from GGUF/`tokenizer.json`, chat template (minijinja),
   samplers, streaming, stop conditions.
 - Model runs on a **single device** in this milestone.

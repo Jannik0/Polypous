@@ -1,6 +1,8 @@
 # Spec: Pipelines and Pipeline Components
 
 **Status:** Binding for M3: §1, §2 and §6. Draft: §3 (M5), §4 (M6) and §5. **Crate:** `polypous-pipelines`
+**Decisions:** [ADR-0006](../adr/0006-polyp-files-are-data-only.md) (`.polyp` files are data
+only), [ADR-0016](../adr/0016-model-agnostic-inference.md) (model-agnostic inference)
 
 A **pipeline** turns a loaded model into a task: messages in → streamed text out; audio in →
 transcript out; prompt in → image out. Pipelines run the loops (token generation, denoising,
@@ -23,7 +25,8 @@ The public API of text generation is [public-api.md §1.5](public-api.md#15-pret
   [graph-ir.md §3.1.12](graph-ir.md#3112-random-values), so a seed gives the same draws on every
   device and platform.
 - Components get their data from the model source and the `.polyp`, never from the network or
-  from files outside the model source.
+  from files outside the model source. They are **model-agnostic** (ADR-0016): no component holds
+  model-specific values or branches on a model's name, architecture or family.
 
 ## 2. Task: `text-generation`
 

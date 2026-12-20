@@ -2,7 +2,8 @@
 
 **Status:** Binding for M3: §1–§14. §15 lists what v1 leaves out. **Crate:** `polypous-polyp`
 **Decisions:** [ADR-0006](../adr/0006-polyp-files-are-data-only.md) (`.polyp` files are data
-only), [ADR-0008](../adr/0008-wrapper-friendly-api.md) (the API that loads them)
+only), [ADR-0008](../adr/0008-wrapper-friendly-api.md) (the API that loads them),
+[ADR-0016](../adr/0016-model-agnostic-inference.md) (model-agnostic inference)
 
 A `.polyp` file teaches Polypous an **architecture family** (for example "Llama-style decoder-only
 transformers"). Together with a model source (a GGUF file or a Hugging Face directory, §6) it
@@ -10,6 +11,10 @@ becomes a runnable model. `.polyp` files are **data only**: they cannot contain 
 executable code. Anything that needs code (tokenizers, samplers, chat-template rendering, audio
 processing) is a **built-in pipeline component** that the file can only select and configure
 ([pipelines.md](pipelines.md)).
+
+Polypous' code is **model-agnostic** (ADR-0016): whatever a family needs that its model files don't
+provide (special-token roles, pre-tokenizer patterns, BOS/EOS defaults, fallback chat templates,
+request defaults, per-family rules) belongs in its `.polyp`, never in code.
 
 `polypous-polyp` is pure Rust with no Burn and no GPU dependency ([architecture.md §2](../architecture.md#2-crates)).
 It parses and validates definitions, evaluates expressions, matches definitions to model sources,

@@ -71,7 +71,8 @@ Other top-level directories:
   only and serialized as JSON.
 - **`.polyp` definition** ([spec](specs/polyp-format.md)): a data-only package that describes an
   architecture *family*. It contains match rules, hyperparameter bindings, one or more graph templates, a
-  weight-name map and a pipeline description.
+  weight-name map and a pipeline description. With the model files, it is the only place for
+  model-specific information: the code is model-agnostic ([ADR-0016](adr/0016-model-agnostic-inference.md)).
 - **Weights source** ([spec](specs/formats.md)): safetensors or GGUF files. They are memory-mapped and never fully copied into
   RAM unless placement says so.
 - **Model** = graph(s) + weights + placement plan, loaded on an `Engine`.
@@ -138,11 +139,18 @@ training config JSON ─► polypous-train: validate config against graph and da
 | `.polyp` files contain data only | [0006](adr/0006-polyp-files-are-data-only.md) |
 | Rust API designed for wrapping, C ABI later | [0008](adr/0008-wrapper-friendly-api.md) |
 | Testing against reference implementations | [0009](adr/0009-reference-based-testing.md) |
+| Crash-safe device probing in a separate prober process | [0013](adr/0013-crash-safe-device-probing.md) |
+| Quantized blocks on the device as `i32` `DynTensor`s | [0015](adr/0015-quantized-blocks-on-device.md) |
+| **Model-agnostic inference:** model-specific data only from the model files and the `.polyp` | [0016](adr/0016-model-agnostic-inference.md) |
 | Training on `DynTensor`: Polypous param store, Burn's autodiff, own optimizers | [0014](adr/0014-training-on-dyntensor-with-own-optimizers.md) |
 | MIT license; MPL-2.0 only for unmodified dependencies, per crate | [0010](adr/0010-mit-license.md), [0012](adr/0012-mpl-for-unmodified-dependencies.md) |
 
 ## 7. Cross-cutting concerns
 
+- **Model-agnostic code** ([ADR-0016](adr/0016-model-agnostic-inference.md)): no crate holds
+  model-specific data or branches on a model's name, architecture or family. Formats, kernels, ops,
+  tokenizers, the template engine, the sampler and the runtime are generic; the model files and the
+  `.polyp` supply the rest.
 - **Errors:** one error type per crate (`thiserror`), mapped at the facade to a stable `ErrorKind`
   enum + human-readable message + optional context (node id, file, tensor name). Errors are
   returned, never panics. A panic in Polypous is a bug.
