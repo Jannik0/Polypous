@@ -4,8 +4,8 @@
 - **Date:** 2026-12-12
 - **Updated:** 2026-12-12, the known gaps are closed (PR 206, PR 208, PR 209, PR 210). 2026-12-20, the
   fallback templates compile and render since #149 (PR 225), and "Telling generic from model-specific"
-  was added. 2026-12-20, the "Naming" rule was added and the examples follow the generic names of
-  #230. The decision is unchanged.
+  was added. 2026-12-20, the examples follow the generic names of #230. The decision is extended by
+  the owner's "Naming" rule (2026-12-20) and is otherwise unchanged.
 - **Deciders:** project owner (+ authoring agent)
 - **Supersedes / Superseded by:** —
 
