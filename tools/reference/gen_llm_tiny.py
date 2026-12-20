@@ -12,8 +12,8 @@ What it makes, from fixed seeds and pinned versions:
 - a byte-level BPE tokenizer (HF `tokenizers`, 512 tokens) trained on Lewis Carroll's "Alice's
   Adventures in Wonderland" (1865, public domain), read from the `nltk-gutenberg` manifest entry;
 - three random-weight models in transformers' format (`config.json`, `model.safetensors` in F16,
-  the tokenizer): `llama_mha`, `llama_gqa` (grouped queries, tied embeddings, `llama3` RoPE
-  scaling) and `mistral_swa` (sliding window shorter than the prompts plus generation);
+  the tokenizer): `llama_mha`, `llama_gqa` (grouped queries, tied embeddings, NTK-by-parts RoPE
+  scaling, `rope_type: "llama3"`) and `mistral_swa` (sliding window shorter than the prompts plus generation);
 - each model as GGUF through the pinned llama.cpp (`convert_hf_to_gguf.py` to F16, `llama-quantize`
   to Q8_0, Q4_K_M, Q5_K_M and Q6_K);
 - the PyTorch references: transformers' own modeling code in f64 on the weights of each file
@@ -203,7 +203,7 @@ MODELS = (
     ModelSpec(
         "llama_gqa", "LlamaForCausalLM",
         "Llama 3.2-style: grouped-query attention (4 query heads, 2 key/value heads of 64), tied "
-        "embeddings, RoPE theta 500000 with llama3 scaling (factor 8, original_max_position 64, so all "
+        "embeddings, RoPE theta 500000 with ntk_by_parts scaling (factor 8, original_max_position 64, so all "
         "three frequency bands are non-empty and the prompts pass position 64), 3 layers",
         seed=1002, layers=3, heads=4, kv_heads=2, head_dim=64, rms_norm_eps=1e-5,
         rope={
@@ -680,7 +680,7 @@ class TorchModel:
 def unpermute(w: np.ndarray, n_head: int) -> np.ndarray:
     """Inverse of llama.cpp's `LlamaModel.permute` (rows of the q/k projections, convert_hf_to_gguf):
     llama.cpp stores Llama's q and k rows reordered for its interleaved RoPE; transformers' layout
-    is the halves (`neox`) one (graph-ir.md §3.4.1, `style`). A permutation of rows: exact."""
+    is the halves (`rotate_half`) one (graph-ir.md §3.4.1, `style`). A permutation of rows: exact."""
     rows = w.shape[0]
     return w.reshape(n_head, rows // n_head // 2, 2, *w.shape[1:]).swapaxes(1, 2).reshape(w.shape)
 
@@ -726,7 +726,7 @@ def gguf_tensor_types(path: str) -> dict[str, str]:
 def torch_from_gguf(path: str, dtype: Any = None) -> TorchModel:
     """transformers' LlamaForCausalLM built from what the GGUF file says: its metadata (dims, eps,
     RoPE base) and its tensors, dequantized by gguf-py (the bit-exact reference of quantization.md
-    §2), with the q/k rows unpermuted. `rope_freqs.weight` (llama3 scaling as llama.cpp stores it)
+    §2), with the q/k rows unpermuted. `rope_freqs.weight` (`rope_type: "llama3"` scaling as llama.cpp stores it)
     divides the frequencies as graph-ir.md §3.4.1's `freq_factors` does; no `output.weight` means
     tied embeddings. The file has no sliding window (llama.cpp converts Mistral to `llama`)."""
     import gguf

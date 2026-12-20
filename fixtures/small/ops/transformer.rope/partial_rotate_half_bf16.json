@@ -1,10 +1,10 @@
 {
   "schema_version": 3,
   "op": "transformer.rope",
-  "case": "partial_neox_bf16",
-  "description": "bf16 neox, rotary_dim 12 of head_dim 32: features 12..31 pass through unchanged.",
+  "case": "partial_rotate_half_bf16",
+  "description": "bf16 rotate_half, rotary_dim 12 of head_dim 32: features 12..31 pass through unchanged.",
   "attributes": {
-    "style": "neox",
+    "style": "rotate_half",
     "theta": 10000.0,
     "rotary_dim": 12
   },

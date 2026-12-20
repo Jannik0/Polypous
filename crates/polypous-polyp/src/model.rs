@@ -599,15 +599,16 @@ pub struct TokenLists {
     #[serde(default)]
     pub strip_after_special: Option<StripAfterSpecial>,
     /// Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token` (and, for a
-    /// `gpt2` tokenizer, its `pre_tokenizers` entry sets no `add_bos`); null: not given.
+    /// byte-level BPE (`gpt2`) tokenizer, its `pre_tokenizers` entry sets no `add_bos`); null: not
+    /// given.
     #[serde(default)]
     pub add_bos: Option<bool>,
     /// Whether `encode` adds EOS when the file has no `tokenizer.ggml.add_eos_token`; null: not
     /// given.
     #[serde(default)]
     pub add_eos: Option<bool>,
-    /// The pre-tokenizer of a `gpt2` tokenizer, by `tokenizer.ggml.pre` value (keys 1–256 bytes,
-    /// at most 64 entries).
+    /// The pre-tokenizer of a byte-level BPE (`gpt2`) tokenizer, by `tokenizer.ggml.pre` value
+    /// (keys 1–256 bytes, at most 64 entries).
     #[serde(default)]
     pub pre_tokenizers: BTreeMap<String, PreTokenizerEntry>,
 }

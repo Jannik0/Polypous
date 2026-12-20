@@ -625,7 +625,7 @@ def decoder_graph(kv_cache: str) -> dict[str, Any]:
 
     def rope(node_id: str, x: str) -> dict[str, Any]:
         return {"id": node_id, "op": "transformer.rope", "inputs": {"x": x, "positions": "positions"},
-                "attrs": {"style": "neox", "theta": d["theta"]}}
+                "attrs": {"style": "rotate_half", "theta": d["theta"]}}
 
     nodes = [
         rms("attn_norm", "x"),
@@ -689,7 +689,7 @@ def rope_tables(positions: Any) -> tuple[Any, Any]:
 
 
 def apply_rope(x: Any, cos: Any, sin: Any) -> Any:
-    """`neox` on [batch, heads, seq, head_dim], in x's dtype."""
+    """`rotate_half` on [batch, heads, seq, head_dim], in x's dtype."""
     half = x.shape[-1] // 2
     a, b = x[..., :half], x[..., half:]
     c, s = cos.to(x.dtype), sin.to(x.dtype)
@@ -800,7 +800,7 @@ def write_decoder_layer(out_dir: str, versions: dict[str, str], report: list[str
             "case": case.name,
             "description": (
                 f"One Llama-style decoder layer (hidden {d['hidden']}, {d['heads']} query / {d['kv_heads']} KV heads "
-                f"x {d['head_dim']}, SwiGLU {d['intermediate']}, RoPE neox theta {d['theta']:g}) on one session: a "
+                f"x {d['head_dim']}, SwiGLU {d['intermediate']}, RoPE rotate_half theta {d['theta']:g}) on one session: a "
                 f"prefill, a chunked prefill step and three decode steps, batch {d['batch']}, {case.kv_cache} KV cache."
             ),
             "graph": case.graph,

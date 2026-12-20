@@ -931,7 +931,7 @@
           "properties": {
             "_comment": true,
             "add_bos": {
-              "description": "Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token` (and, for a\n`gpt2` tokenizer, its `pre_tokenizers` entry sets no `add_bos`); null: not given.",
+              "description": "Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token` (and, for a\nbyte-level BPE (`gpt2`) tokenizer, its `pre_tokenizers` entry sets no `add_bos`); null: not\ngiven.",
               "type": [
                 "boolean",
                 "null"
@@ -964,7 +964,7 @@
               "const": "auto"
             },
             "pre_tokenizers": {
-              "description": "The pre-tokenizer of a `gpt2` tokenizer, by `tokenizer.ggml.pre` value (keys 1–256 bytes,\nat most 64 entries).",
+              "description": "The pre-tokenizer of a byte-level BPE (`gpt2`) tokenizer, by `tokenizer.ggml.pre` value\n(keys 1–256 bytes, at most 64 entries).",
               "type": "object",
               "additionalProperties": {
                 "$ref": "#/$defs/PreTokenizerEntry"
@@ -998,7 +998,7 @@
           "properties": {
             "_comment": true,
             "add_bos": {
-              "description": "Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token` (and, for a\n`gpt2` tokenizer, its `pre_tokenizers` entry sets no `add_bos`); null: not given.",
+              "description": "Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token` (and, for a\nbyte-level BPE (`gpt2`) tokenizer, its `pre_tokenizers` entry sets no `add_bos`); null: not\ngiven.",
               "type": [
                 "boolean",
                 "null"
@@ -1031,7 +1031,7 @@
               "const": "gguf"
             },
             "pre_tokenizers": {
-              "description": "The pre-tokenizer of a `gpt2` tokenizer, by `tokenizer.ggml.pre` value (keys 1–256 bytes,\nat most 64 entries).",
+              "description": "The pre-tokenizer of a byte-level BPE (`gpt2`) tokenizer, by `tokenizer.ggml.pre` value\n(keys 1–256 bytes, at most 64 entries).",
               "type": "object",
               "additionalProperties": {
                 "$ref": "#/$defs/PreTokenizerEntry"

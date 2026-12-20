@@ -539,7 +539,9 @@ fn check_gguf_tokenizer(source: &ModelSource, lists: &TokenLists, tp: &str, out:
     if model != "gpt2" && model != "llama" {
         return bad(
             out,
-            format!("the tokenizer model `{model}` is not supported (gpt2, llama)"),
+            format!(
+                "the tokenizer model `{model}` is not supported (`gpt2`: byte-level BPE, `llama`: SentencePiece-style BPE)"
+            ),
         );
     }
     match source.gguf_meta("tokenizer.ggml.tokens") {
@@ -557,7 +559,7 @@ fn check_gguf_tokenizer(source: &ModelSource, lists: &TokenLists, tp: &str, out:
             "the GGUF file has no `tokenizer.ggml.tokens`",
         ),
     }
-    // The `pre_tokenizers` entry of a `gpt2` tokenizer (pipelines.md §2.3.8).
+    // The `pre_tokenizers` entry of a byte-level BPE (`gpt2`) tokenizer (pipelines.md §2.3.8).
     let mut entry_add_bos = None;
     if model == "gpt2" {
         match source.gguf_meta("tokenizer.ggml.pre") {
@@ -574,14 +576,14 @@ fn check_gguf_tokenizer(source: &ModelSource, lists: &TokenLists, tp: &str, out:
             Some(_) => bad(out, "`tokenizer.ggml.pre` is not a string".into()),
             None => bad(
                 out,
-                "a `gpt2` tokenizer needs `tokenizer.ggml.pre`; Polypous doesn't guess one".into(),
+                "a byte-level BPE (`gpt2`) tokenizer needs `tokenizer.ggml.pre`; Polypous doesn't guess one".into(),
             ),
         }
         match source.gguf_meta("tokenizer.ggml.merges") {
             Some(MetadataValue::Array(a)) if a.element_type() == ValueType::String => {}
             _ => bad(
                 out,
-                "a `gpt2` tokenizer needs `tokenizer.ggml.merges` (an array of strings)".into(),
+                "a byte-level BPE (`gpt2`) tokenizer needs `tokenizer.ggml.merges` (an array of strings)".into(),
             ),
         }
     } else {
@@ -590,7 +592,7 @@ fn check_gguf_tokenizer(source: &ModelSource, lists: &TokenLists, tp: &str, out:
                 if matches!(a.element_type(), ValueType::Float32 | ValueType::Int32) => {}
             _ => bad(
                 out,
-                "a `llama` tokenizer needs `tokenizer.ggml.scores`".into(),
+                "a SentencePiece-style (`llama`) tokenizer needs `tokenizer.ggml.scores`".into(),
             ),
         }
     }
@@ -602,8 +604,9 @@ fn check_gguf_tokenizer(source: &ModelSource, lists: &TokenLists, tp: &str, out:
             bad(out, format!("`{k}` must be an integer"));
         }
     }
-    // Whether BOS and EOS are added (pipelines.md §2.3.7): the metadata key, then (BOS of `gpt2`)
-    // the `pre_tokenizers` entry, then the component; neither is `unsupported_tokenizer`.
+    // Whether BOS and EOS are added (pipelines.md §2.3.7): the metadata key, then (BOS of
+    // byte-level BPE) the `pre_tokenizers` entry, then the component; neither is
+    // `unsupported_tokenizer`.
     for (key, field, entry, component) in [
         ("add_bos_token", "add_bos", entry_add_bos, lists.add_bos),
         ("add_eos_token", "add_eos", None, lists.add_eos),

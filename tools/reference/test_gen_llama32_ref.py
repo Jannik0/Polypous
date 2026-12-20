@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for gen_llama32_ref.py, on the tiny `llama_gqa` model of gen_llm_tiny.py (same family as
-Llama-3.2-1B: grouped queries, tied embeddings, llama3 RoPE scaling).
+Llama-3.2-1B: grouped queries, tied embeddings, NTK-by-parts RoPE scaling).
 
 Run with: python -m unittest discover -s tools/reference -v
 Skips without the pinned PyTorch environment or without the tiny model's HF files in

@@ -840,7 +840,7 @@ fn uint_opt(n: &Node<'_>, name: &str) -> R<Option<usize>> {
 /// (`rotary_dim` filled in).
 fn rope_options(n: &Node<'_>) -> R<RopeOptions> {
     let style = match enum_attr(n, "style")? {
-        "neox" => RopeStyle::Neox,
+        "rotate_half" => RopeStyle::RotateHalf,
         "interleaved" => RopeStyle::Interleaved,
         _ => return n.missing("attribute", "style"),
     };
@@ -855,7 +855,7 @@ fn rope_options(n: &Node<'_>) -> R<RopeOptions> {
         "linear" => RopeScaling::Linear {
             factor: required("factor")?,
         },
-        "llama3" => RopeScaling::Llama3 {
+        "ntk_by_parts" => RopeScaling::NtkByParts {
             factor: required("factor")?,
             low_freq_factor: required("low_freq_factor")?,
             high_freq_factor: required("high_freq_factor")?,

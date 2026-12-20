@@ -608,6 +608,15 @@ All notable changes to Polypous are documented here. The format follows
   budget and sidecars (`tools/ci/check_fixtures.py`) in the "Dependency boundary" job.
 
 ### Changed
+- **Breaking (Graph IR):** algorithms named after a model get generic names (#230, ADR-0016
+  "Naming"). `transformer.rope`'s `style` `neox` is now `rotate_half` and its `scaling` `llama3` is
+  now `ntk_by_parts` (NTK-by-parts interpolation, transformers' `rope_type: "llama3"`), with the
+  same attributes and the same computation; a graph with an old value fails validation with
+  `invalid_attr`. In `polypous-backend`, `RopeStyle::Neox` is `RopeStyle::RotateHalf` and
+  `RopeScaling::Llama3` is `RopeScaling::NtkByParts`. The GGUF tokenizer kinds are byte-level BPE
+  and SentencePiece-style BPE internally, still read from the file values `gpt2` and `llama`;
+  their `unsupported_tokenizer` messages name both. The RoPE op fixtures are renamed (`neox_*` to
+  `rotate_half_*`, `llama3_*` to `ntk_by_parts_*`) with byte-identical tensors.
 - `polypous-runtime`: a weight whose host buffer can't be allocated is `OutOfMemory` (was
   `InvalidInput`), like a weight too large for the device (runtime.md §5); the messages of
   unsupported and non-float weight dtypes name the quantized formats too (#146).

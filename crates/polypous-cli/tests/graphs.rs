@@ -121,6 +121,65 @@ fn validate_an_invalid_graph() {
     assert_eq!(report["diagnostics"][0]["node"], Value::Null);
 }
 
+/// The RoPE values renamed in #230 (`neox` → `rotate_half`, `llama3` → `ntk_by_parts`): the old
+/// values are no longer accepted and get the usual unknown-enum-value diagnostic.
+#[test]
+fn validate_rejects_the_old_rope_values() {
+    let graph = |attrs: Value| {
+        serde_json::json!({
+            "format": "polypous.graph", "format_version": 1, "opsets": { "transformer": 1 },
+            "dims": { "batch": {}, "seq": {} },
+            "inputs": [
+                { "name": "x", "dtype": "f32", "shape": ["batch", 4, "seq", 16] },
+                { "name": "positions", "dtype": "i64", "shape": ["batch", "seq"] }
+            ],
+            "outputs": [ { "name": "y", "value": "rope" } ],
+            "nodes": [ { "id": "rope", "op": "transformer.rope",
+                         "inputs": { "x": "x", "positions": "positions" }, "attrs": attrs } ]
+        })
+    };
+    let ntk = |style: &str, scaling: &str| {
+        serde_json::json!({ "style": style, "theta": 500000.0, "scaling": scaling, "factor": 8.0,
+                            "low_freq_factor": 1.0, "high_freq_factor": 4.0,
+                            "original_max_position": 8192 })
+    };
+    let dir = dir("validate-old-rope-values");
+    for (name, attrs, bad) in [
+        (
+            "neox",
+            serde_json::json!({ "style": "neox", "theta": 10000.0 }),
+            Some(("style", "neox")),
+        ),
+        (
+            "llama3",
+            ntk("rotate_half", "llama3"),
+            Some(("scaling", "llama3")),
+        ),
+        ("new", ntk("rotate_half", "ntk_by_parts"), None),
+    ] {
+        let file = dir.join(format!("{name}.graph.json"));
+        std::fs::write(&file, graph(attrs).to_string()).unwrap();
+        let output = polyp(&["graph", "validate", "--json", path_str(&file)]);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let Some((attr, value)) = bad else {
+            assert_eq!(output.status.code(), Some(0), "{report}");
+            continue;
+        };
+        assert_eq!(output.status.code(), Some(EXIT_INVALID), "{report}");
+        let diagnostics = report["diagnostics"].as_array().unwrap();
+        assert_eq!(diagnostics.len(), 1, "{report}");
+        let d = &diagnostics[0];
+        assert_eq!(d["code"], "invalid_attr", "{report}");
+        assert_eq!(d["node"], "rope", "{report}");
+        assert_eq!(d["pointer"], format!("/nodes/0/attrs/{attr}"), "{report}");
+        let message = d["message"].as_str().unwrap();
+        assert!(
+            message.contains(&format!("\"{value}\"")) && message.contains("must be one of"),
+            "{message}"
+        );
+    }
+}
+
 #[test]
 fn validate_a_missing_file() {
     let file = dir("validate-missing").join("missing.graph.json");

@@ -1,7 +1,7 @@
-//! GPT-2's byte-to-character table (`docs/specs/pipelines.md` §2.3.5): byte-level BPE vocabularies
-//! write each byte as one printable character.
+//! The byte-level BPE byte-to-character table (`docs/specs/pipelines.md` §2.3.5): byte-level BPE
+//! vocabularies write each byte as one printable character.
 
-/// The character GPT-2's table maps `byte` to.
+/// The character the byte-level BPE table maps `byte` to.
 pub(crate) fn byte_to_char(byte: u8) -> char {
     let b = u32::from(byte);
     let printable = |b: u32| {

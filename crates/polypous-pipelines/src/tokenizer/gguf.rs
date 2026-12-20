@@ -1,7 +1,7 @@
 //! The `gguf` tokenizer (`docs/specs/pipelines.md` §2.3.1): llama.cpp's `llama_vocab` at the
-//! reference commit, rebuilt on the `tokenizers` crate. `gpt2` is byte-level BPE with the merges of
+//! reference commit, rebuilt on the `tokenizers` crate. Byte-level BPE (`gpt2`) uses the merges of
 //! the file and the definition's `pre_tokenizers` entry for `tokenizer.ggml.pre` (§2.3.8), split by
-//! the bounded splitter (§2.3.9); `llama` is SentencePiece-style BPE with byte fallback and merges
+//! the bounded splitter (§2.3.9); SentencePiece-style BPE (`llama`) has byte fallback and merges
 //! derived from the scores. Whether BOS and EOS are added comes from the file, else the
 //! definition (§2.3.7): Polypous has no per-model tables (ADR-0016).
 
@@ -26,13 +26,13 @@ use super::{
     Tokenizer, TokenizerError, build_pieces, byte_token, finish_eog,
 };
 
-/// The most bytes the merge derivation of a `llama` vocabulary may hash (the sum of the squared
-/// byte lengths of its normal tokens): 2^28, about 15 times Gemma 2's 17.6 million. Not in the
-/// spec (decision of #148): it bounds the time a hostile vocabulary can take.
+/// The most bytes the merge derivation of a SentencePiece-style (`llama`) vocabulary may hash
+/// (the sum of the squared byte lengths of its normal tokens): 2^28, about 15 times Gemma 2's 17.6
+/// million. Not in the spec (decision of #148): it bounds the time a hostile vocabulary can take.
 pub const MAX_MERGE_DERIVATION_WORK: u64 = 1 << 28;
-/// The most bytes of merge text a `llama` vocabulary may derive (the sum of the merged tokens'
-/// lengths): 64 MiB, about 15 times Gemma 2's 4.6 MB. Not in the spec (decision of #148): it bounds
-/// the memory a hostile vocabulary can take.
+/// The most bytes of merge text a SentencePiece-style (`llama`) vocabulary may derive (the sum of
+/// the merged tokens' lengths): 64 MiB, about 15 times Gemma 2's 4.6 MB. Not in the spec (decision
+/// of #148): it bounds the memory a hostile vocabulary can take.
 pub const MAX_DERIVED_MERGE_BYTES: u64 = 64 << 20;
 
 /// The FIM groups (pipelines.md §2.3.6): name, metadata key, older key (wins when both are valid,
@@ -88,8 +88,10 @@ impl TokenType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Model {
-    Gpt2,
-    Llama,
+    /// Byte-level BPE, the GGUF value `gpt2`.
+    ByteLevelBpe,
+    /// SentencePiece-style BPE, the GGUF value `llama`.
+    SentencePieceBpe,
 }
 
 /// A special token of the split (§2.3.1 step 1).
@@ -214,11 +216,11 @@ fn get_id(
 pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, TokenizerError> {
     let mut warnings = Vec::new();
     let model = match get_str(file, "tokenizer.ggml.model")? {
-        Some("gpt2") => Model::Gpt2,
-        Some("llama") => Model::Llama,
+        Some("gpt2") => Model::ByteLevelBpe,
+        Some("llama") => Model::SentencePieceBpe,
         Some(other) => {
             return Err(unsupported(format!(
-                "the tokenizer model `{other}` is not supported (gpt2, llama)"
+                "the tokenizer model `{other}` is not supported (`gpt2`: byte-level BPE, `llama`: SentencePiece-style BPE)"
             )));
         }
         None => {
@@ -229,7 +231,7 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
     };
     // The pre-tokenizer (§2.3.8), before anything large is read: the definition's entry for
     // `tokenizer.ggml.pre`, compiled for the bounded splitter (§2.3.9).
-    let pre: Option<(&PreTokenizerEntry, Arc<Splitter>)> = if model == Model::Gpt2 {
+    let pre: Option<(&PreTokenizerEntry, Arc<Splitter>)> = if model == Model::ByteLevelBpe {
         match get_str(file, "tokenizer.ggml.pre")? {
             Some(p) => match lists.pre_tokenizers.get(p) {
                 Some(entry) => {
@@ -258,7 +260,7 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
             },
             None => {
                 return Err(unsupported(
-                    "a `gpt2` tokenizer needs `tokenizer.ggml.pre`; Polypous doesn't guess one",
+                    "a byte-level BPE (`gpt2`) tokenizer needs `tokenizer.ggml.pre`; Polypous doesn't guess one",
                 ));
             }
         }
@@ -283,7 +285,7 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
         n_vocab,
         usize::MAX,
     )?;
-    let scores = if model == Model::Llama {
+    let scores = if model == Model::SentencePieceBpe {
         Some(
             get_array(
                 file,
@@ -292,12 +294,16 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
                 n_vocab,
                 usize::MAX,
             )?
-            .ok_or_else(|| unsupported("a `llama` tokenizer needs `tokenizer.ggml.scores`"))?,
+            .ok_or_else(|| {
+                unsupported(
+                    "a SentencePiece-style (`llama`) tokenizer needs `tokenizer.ggml.scores`",
+                )
+            })?,
         )
     } else {
         None
     };
-    let merges = if model == Model::Gpt2 {
+    let merges = if model == Model::ByteLevelBpe {
         Some(
             get_array(
                 file,
@@ -306,7 +312,9 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
                 0,
                 MAX_MERGES,
             )?
-            .ok_or_else(|| unsupported("a `gpt2` tokenizer needs `tokenizer.ggml.merges`"))?,
+            .ok_or_else(|| {
+                unsupported("a byte-level BPE (`gpt2`) tokenizer needs `tokenizer.ggml.merges`")
+            })?,
         )
     } else {
         None
@@ -360,7 +368,7 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
         n_vocab,
         &mut warnings,
     )?;
-    // §2.3.7: the metadata key, then (BOS of `gpt2`) the entry's `add_bos`, then the
+    // §2.3.7: the metadata key, then (BOS of byte-level BPE) the entry's `add_bos`, then the
     // component's; neither is unsupported (Polypous doesn't guess).
     let add_bos = match get_bool(file, "tokenizer.ggml.add_bos_token")? {
         Some(b) => b,
@@ -392,7 +400,7 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
             "the tokenizer adds an EOS token but has no valid `tokenizer.ggml.eos_token_id`",
         ));
     }
-    let (add_space_prefix, prepend_first) = if model == Model::Llama {
+    let (add_space_prefix, prepend_first) = if model == Model::SentencePieceBpe {
         (
             get_bool(file, "tokenizer.ggml.add_space_prefix")?.unwrap_or(true),
             get_str(file, "tokenizer.ggml.metaspace.prepend_scheme")? == Some("first"),
@@ -492,7 +500,7 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
     // The BPE model for raw fragments.
     let vocab: Vocab = lookup.iter().map(|(t, &i)| ((*t).to_string(), i)).collect();
     let bpe = match model {
-        Model::Gpt2 => {
+        Model::ByteLevelBpe => {
             let merges = merges.ok_or_else(|| unsupported("no merges"))?;
             let mut list = Vec::with_capacity(merges.len());
             let mut seen = std::collections::HashSet::with_capacity(merges.len());
@@ -530,7 +538,7 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
             ])));
             t
         }
-        Model::Llama => {
+        Model::SentencePieceBpe => {
             let scores = scores.ok_or_else(|| unsupported("no scores"))?;
             let score: Vec<f32> = scores
                 .iter()
@@ -564,14 +572,14 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
         }
         let t = &texts[i];
         match (model, ttypes[i]) {
-            (_, TokenType::UserDefined) if model == Model::Gpt2 => {
+            (_, TokenType::UserDefined) if model == Model::ByteLevelBpe => {
                 out.extend_from_slice(t.as_bytes())
             }
-            (Model::Gpt2, _) => inv.decode_into(t, out),
-            (Model::Llama, TokenType::Byte) if byte_token(t).is_some() => {
+            (Model::ByteLevelBpe, _) => inv.decode_into(t, out),
+            (Model::SentencePieceBpe, TokenType::Byte) if byte_token(t).is_some() => {
                 out.push(byte_token(t).unwrap_or_default());
             }
-            (Model::Llama, _) => out.extend_from_slice(t.replace('▁', " ").as_bytes()),
+            (Model::SentencePieceBpe, _) => out.extend_from_slice(t.replace('▁', " ").as_bytes()),
         }
     });
 
@@ -590,7 +598,7 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
         eog,
         control,
         pieces,
-        strip: if model == Model::Llama && (add_space_prefix || prepend_first) {
+        strip: if model == Model::SentencePieceBpe && (add_space_prefix || prepend_first) {
             Strip::Pieces {
                 first_id: add_space_prefix,
                 until_not_control: prepend_first,
@@ -612,10 +620,10 @@ pub(crate) fn build(file: &GgufFile, lists: &TokenLists) -> Result<Tokenizer, To
     Ok(Tokenizer::new(common, Engine::Gguf(Box::new(engine))))
 }
 
-/// The merges of a `llama` vocabulary (§2.3.1): for every normal token `t` and every split of `t`
-/// at a character boundary into two normal tokens `a`, `b`, the merge `(a, b)`; ordered by the
-/// score of `t` (highest first), then its id, then the length of `a` in characters. A pair that
-/// occurs again (a duplicate text) keeps its first rank.
+/// The merges of a SentencePiece-style (`llama`) vocabulary (§2.3.1): for every normal token `t`
+/// and every split of `t` at a character boundary into two normal tokens `a`, `b`, the merge
+/// `(a, b)`; ordered by the score of `t` (highest first), then its id, then the length of `a` in
+/// characters. A pair that occurs again (a duplicate text) keeps its first rank.
 fn derive_merges(
     texts: &[String],
     types: &[TokenType],
@@ -774,8 +782,8 @@ impl GgufTokenizer {
         out: &mut Vec<u32>,
     ) -> Result<(), TokenizerError> {
         let input: Cow<'_, str> = match self.model {
-            Model::Gpt2 => Cow::Borrowed(text),
-            Model::Llama => {
+            Model::ByteLevelBpe => Cow::Borrowed(text),
+            Model::SentencePieceBpe => {
                 let mut s = text.replace(' ', "▁");
                 if *prepend && (!self.prepend_first || !s.starts_with('▁')) {
                     s.insert(0, '▁');

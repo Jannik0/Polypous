@@ -1497,7 +1497,7 @@ fn transformer_ops() {
     let rope = case("transformer.rope")
         .x("f16", json!(["batch", 8, "seq", 64]))
         .input("positions", "i32", json!([1, "seq"]))
-        .attrs(json!({ "style": "neox", "theta": 10000.0 }));
+        .attrs(json!({ "style": "rotate_half", "theta": 10000.0 }));
     assert_eq!(rope.ok(), "f16 [batch, 8, seq, 64]");
     // `rotary_dim` is filled in with `head_dim`.
     assert_eq!(rope.info().attrs.int("rotary_dim"), Some(64));

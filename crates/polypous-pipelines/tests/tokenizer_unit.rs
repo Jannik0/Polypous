@@ -1,7 +1,7 @@
 //! Behavior of the tokenizers on small synthetic vocabularies (`docs/specs/pipelines.md` §2.3):
-//! the prepend logic, byte fallback and unknown tokens, the Phi-3 rule, special-token splitting
-//! with parsing on and off, the EOG set, pieces, the leading-space strip and the incremental
-//! detokenizer, and the `unsupported_tokenizer` cases.
+//! the prepend logic, byte fallback and unknown tokens, the strip after special tokens,
+//! special-token splitting with parsing on and off, the EOG set, pieces, the leading-space strip
+//! and the incremental detokenizer, and the `unsupported_tokenizer` cases.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
 
@@ -20,10 +20,10 @@ fn unsupported(r: Result<Tokenizer, TokenizerError>) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// gguf `llama`
+// gguf SentencePiece-style BPE (`llama`)
 
 #[test]
-fn llama_prepend_and_merges() {
+fn sentencepiece_prepend_and_merges() {
     let t = spm().build().unwrap();
     assert_eq!(t.kind(), TokenizerKind::Gguf);
     let (sp, ab, sp_ab, user) = (spm_id("▁"), spm_id("ab"), spm_id("▁ab"), spm_id("<|user|>"));
@@ -63,7 +63,7 @@ fn llama_prepend_and_merges() {
 }
 
 #[test]
-fn llama_byte_fallback_and_unknown() {
+fn sentencepiece_byte_fallback_and_unknown() {
     let t = spm().build().unwrap();
     let sp = spm_id("▁");
     assert_eq!(t.encode("\n", false).unwrap(), [sp, spm_id("<0x0A>")]);
@@ -183,25 +183,28 @@ fn strip_after_special_with_except() {
     let mut lists = common::llama_lists();
     lists.strip_after_special = common::phi3_strip();
     // `general.name` plays no part any more: the definition's list turns the strip on.
-    let phi = spm().build_with(&lists).unwrap();
+    let strip = spm().build_with(&lists).unwrap();
     assert_eq!(
-        phi.encode("<|user|> \t\n\r ab", false).unwrap(),
+        strip.encode("<|user|> \t\n\r ab", false).unwrap(),
         [user, spm_id("▁ab")]
     );
     // <s> is in `except`.
     assert_eq!(
-        phi.encode("<s> ab", false).unwrap(),
+        strip.encode("<s> ab", false).unwrap(),
         [1, spm_id("▁"), spm_id("▁ab")]
     );
     // Only ASCII whitespace; a no-break space stays (and is an unknown character here).
     assert_eq!(
-        phi.encode("<|user|>\u{a0}", false).unwrap(),
+        strip.encode("<|user|>\u{a0}", false).unwrap(),
         [user, spm_id("▁"), 0]
     );
     // A user-defined token strips too; an empty `except` strips after every special token; a
     // text in `except` that isn't a token is ignored.
     let tag = spm_id("<tag>");
-    assert_eq!(phi.encode("<tag> ab", false).unwrap(), [tag, spm_id("▁ab")]);
+    assert_eq!(
+        strip.encode("<tag> ab", false).unwrap(),
+        [tag, spm_id("▁ab")]
+    );
     lists.strip_after_special = Some(StripAfterSpecial {
         except: vec!["<nope>".into()],
     });
@@ -219,7 +222,7 @@ fn strip_after_special_with_except() {
 }
 
 #[test]
-fn llama_eog_pieces_and_decoding() {
+fn sentencepiece_eog_pieces_and_decoding() {
     let t = spm().build().unwrap();
     // eos (2), and by name `</s>` (2) and `<|end|>` (user-defined, so it becomes control-like).
     let end = spm_id("<|end|>");
@@ -314,10 +317,10 @@ fn detokenizer_holds_back_incomplete_utf8() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// gguf `gpt2`
+// gguf byte-level BPE (`gpt2`)
 
 #[test]
-fn gpt2_pre_tokenizer_merges_and_specials() {
+fn byte_level_bpe_pre_tokenizer_merges_and_specials() {
     let t = bpe().build().unwrap();
     assert_eq!(t.n_vocab(), 263);
     assert_eq!(t.encode(" ab", false).unwrap(), [258]);
@@ -927,7 +930,8 @@ fn bos_and_eos_come_from_the_file_then_the_definition() {
             .unwrap();
         assert_eq!((t.adds_bos(), t.adds_eos()), (bos, eos));
     }
-    // gpt2: the `pre_tokenizers` entry's `add_bos` before the component's; `llama` ignores it.
+    // Byte-level BPE: the `pre_tokenizers` entry's `add_bos` before the component's;
+    // SentencePiece-style BPE ignores it.
     let t = bpe()
         .build_with(&defaults(Some(true), Some(false), Some(false)))
         .unwrap();
@@ -975,7 +979,7 @@ fn bos_and_eos_come_from_the_file_then_the_definition() {
 }
 
 #[test]
-fn gpt2_pattern_and_ignore_merges_come_from_the_entry() {
+fn byte_level_bpe_pattern_and_ignore_merges_come_from_the_entry() {
     // Without an entry for the file's `pre` (or without any): unsupported, naming it.
     let m = unsupported(bpe().build_with(&TokenLists {
         add_bos: Some(true),
@@ -1180,7 +1184,7 @@ fn long_white_space_gives_three_pieces() {
     let (x, y, z) = (u32::from(b'x'), u32::from(b'y'), u32::from(b'z'));
     let mut want = vec![0u32; 499_999];
     want.extend([space, space, x, space, y, z]);
-    // gguf `gpt2` with llama.polyp's pattern: `ĠĠ` is id 263.
+    // gguf byte-level BPE (`gpt2`) with llama.polyp's pattern: `ĠĠ` is id 263.
     let common::V::Strs(mut toks) = bpe()
         .0
         .iter()

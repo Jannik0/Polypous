@@ -175,7 +175,7 @@ class NumpyTest(unittest.TestCase):
 
 @unittest.skipUnless(g.IMPORT_ERROR is None, "needs the pinned PyTorch environment")
 class TorchTest(unittest.TestCase):
-    def test_llama3_frequencies(self) -> None:
+    def test_ntk_by_parts_frequencies(self) -> None:
         torch = g.torch
         spec = next(m for m in g.MODELS if m.name == "llama_gqa")
         rope = spec.rope

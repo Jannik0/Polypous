@@ -354,12 +354,13 @@ as a sequence of calls on one session (runtime.md §7). Only what differs from s
   uses graph-ir.md §3.4.1's table (f64 angles, cos and sin rounded once to f32). The generator
   checks that PyTorch's own f32 result meets the tolerance, and its test compares the f64 layer
   with transformers' own `LlamaDecoderLayer` on the whole sequence.
-- **`decoder_layer`:** one Llama-style decoder layer (RMS norm, RoPE `neox`, grouped-query attention
-  4 / 2 heads × 8 with a KV cache, SwiGLU MLP 32 → 64; graph-ir.md §3.4.3), batch 2, `max_ctx` 16,
-  cases `kv_f32` and `kv_f16`: a prefill of 5 tokens, a chunked prefill step of 3 and three decode
-  steps. [`crates/polypous-runtime/tests/decoder_layer.rs`](../crates/polypous-runtime/tests/decoder_layer.rs)
-  runs every case on every available device and checks `filled` after each step; the in-place
-  test (`tests/in_place.rs`) and the stack test use the same model.
+- **`decoder_layer`:** one Llama-style decoder layer (RMS norm, RoPE `rotate_half`, grouped-query
+  attention 4 / 2 heads × 8 with a KV cache, SwiGLU MLP 32 → 64; graph-ir.md §3.4.3), batch 2,
+  `max_ctx` 16, cases `kv_f32` and `kv_f16`: a prefill of 5 tokens, a chunked prefill step of 3 and
+  three decode steps.
+  [`crates/polypous-runtime/tests/decoder_layer.rs`](../crates/polypous-runtime/tests/decoder_layer.rs)
+  runs every case on every available device and checks `filled` after each step; the in-place test
+  (`tests/in_place.rs`) and the stack test use the same model.
 - **Checks:** `tools/ci/check_fixtures.py` recognises a session model by the `state` of its
   `model.graph.json` and checks the graphs (differing only in state dtypes), the weights, every
   case's keys, graph, KV cache dtype against that graph, `state_dims` against the state symbols,
@@ -652,7 +653,7 @@ do, and §3.2 requires tensor names to be unique across inputs, params and outpu
 unique.
 
 **`transformer.rope` cases** (f32 unless named; f16 and bf16 versions of the basic cases):
-- `neox` and `interleaved`, `head_dim` 2, 8 and 64, `theta` 10000 and 500000;
+- `rotate_half` and `interleaved`, `head_dim` 2, 8 and 64, `theta` 10000 and 500000;
 - `rotary_dim < head_dim` (Phi-3's partial rotary), both styles. The features that pass through
   (graph-ir.md §3.4.1: bit-exact) are compared exactly: the harness reads the case's `rotary_dim`
   attribute, compares `out[..., j]` for every `j ≥ rotary_dim` of the last dim with §3.2's exact
@@ -664,11 +665,11 @@ unique.
 - **large positions**: 4,095, 8,191, 131,071 and `2^31 − 1`. The generator also computes the
   transformers-style f32 angle and records in `notes` how far it misses the tolerance (it must miss at
   ≥ 4,095 for `theta` 10000, so the cases catch an f32-angle implementation);
-- `linear` scaling (`factor` 4) and `llama3` scaling with Llama 3.1's parameters (`factor` 8,
+- `linear` scaling (`factor` 4) and `ntk_by_parts` scaling with Llama 3.1's parameters (`factor` 8,
   `low_freq_factor` 1, `high_freq_factor` 4, `original_max_position` 8192, `theta` 500000,
   `head_dim` 128): the generator asserts that the high, medium and low frequency bands are all
   non-empty (29, 6 and 29 frequencies), and positions go beyond `original_max_position` (8,191 to
-  131,071). A second `llama3` case with `original_max_position` 64 and `head_dim` 16 hits the
+  131,071). A second `ntk_by_parts` case with `original_max_position` 64 and `head_dim` 16 hits the
   medium band with small tensors.
 - **`freq_factors`** (with `scaling: "none"`): the factors of llama.cpp's converter for Llama 3.1's
   parameters (`head_dim` 128, `theta` 500000; computed as the converter does, in `f32`, by the
@@ -701,8 +702,8 @@ unique.
 - Error cases are unit tests, not fixtures: `past + seq > max_ctx`, negative `past`, positions out
   of range, `freq_factors` with a zero, negative, NaN or infinite value (at load and as a given
   param), and the validation codes (`invalid_kv_cache`, `missing_input` for a partial cache,
-  `invalid_attr` for `freq_factors` with `linear` or `llama3` scaling, `shape_mismatch` for a wrong
-  `freq_factors` shape).
+  `invalid_attr` for `freq_factors` with `linear` or `ntk_by_parts` scaling, `shape_mismatch` for a
+  wrong `freq_factors` shape).
 
 **Model-scale matmul cases.** A few `core.matmul` and `nn.linear` f32 cases with `k` 1024–4096 (within
 the size budget, for example `[1, 4096] × [4096, 16]`), with `scale` tensors, judged by the sum-relative class. Existing cases are not changed.
@@ -918,7 +919,7 @@ for a `tokenizer.model`.
 | Model | transformers class | Layers | Query / KV heads × dim | RoPE | Other |
 |---|---|---|---|---|---|
 | `llama_mha` | `LlamaForCausalLM` | 2 | 4 / 4 × 64 | theta 10000 | separate `lm_head`, RMSNorm eps 1e-6 |
-| `llama_gqa` | `LlamaForCausalLM` | 3 | 4 / 2 × 64 | theta 500000, `llama3` (factor 8, low 1, high 4, `original_max_position` 64) | tied embeddings (Llama 3.2-style); all three frequency bands non-empty (3, 3, 26) and positions beyond 64 |
+| `llama_gqa` | `LlamaForCausalLM` | 3 | 4 / 2 × 64 | theta 500000, `ntk_by_parts` (`rope_type: "llama3"`; factor 8, low 1, high 4, `original_max_position` 64) | tied embeddings (Llama 3.2-style); all three frequency bands non-empty (3, 3, 26) and positions beyond 64 |
 | `mistral_swa` | `MistralForCausalLM` | 2 | 8 / 2 × 32 | theta 10000 | sliding window 16: shorter than the `medium` and `long` prompts and than every prompt plus its generation |
 
 Weights: one PCG64 stream per tensor, seeded with the first 8 bytes (little-endian) of
@@ -1020,9 +1021,9 @@ f32 whatever the model's dtype). With an f16 cache, the keys (after RoPE) and va
 f16 before attention, as graph-ir.md §3.4.2 stores them (the new tokens' own keys and values too).
 Logits are stored rounded once to f32. Greedy: argmax, ties to the lowest id; `<|end_of_text|>` is
 not special. Cross-checks: `llama_mha`'s `hf` and `f16` references are bit-identical, `llama_gqa`'s
-differ by at most 6.7e-6 (the `llama3` frequencies in f64 against the file's f32 `rope_freqs`, the
-difference graph-ir.md §3.4.1 attributes to the file), and `mistral_swa`'s differ from position 16
-on (the window).
+differ by at most 6.7e-6 (the `ntk_by_parts` frequencies in f64 against the file's f32 `rope_freqs`,
+the difference graph-ir.md §3.4.1 attributes to the file), and `mistral_swa`'s differ from position
+16 on (the window).
 
 **llama.cpp references.** [`tools/reference/llamacpp_logits.cpp`](../tools/reference/llamacpp_logits.cpp),
 a small program against `llama.h` at the reference commit: one context per prompt (f16 KV cache, no

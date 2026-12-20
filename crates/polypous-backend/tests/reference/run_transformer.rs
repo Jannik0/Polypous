@@ -27,7 +27,7 @@ fn text<'a>(case: &'a Case, name: &str) -> Option<&'a str> {
 /// The `transformer.rope` attributes of a case, for an `x` with `head_dim`.
 pub fn rope_options(case: &Case, head_dim: usize) -> RopeOptions {
     let style = match text(case, "style") {
-        Some("neox") => RopeStyle::Neox,
+        Some("rotate_half") => RopeStyle::RotateHalf,
         Some("interleaved") => RopeStyle::Interleaved,
         other => panic!("{}: style {other:?}", case.name),
     };
@@ -36,7 +36,7 @@ pub fn rope_options(case: &Case, head_dim: usize) -> RopeOptions {
         "linear" => RopeScaling::Linear {
             factor: float(case, "factor").expect("factor"),
         },
-        "llama3" => RopeScaling::Llama3 {
+        "ntk_by_parts" => RopeScaling::NtkByParts {
             factor: float(case, "factor").expect("factor"),
             low_freq_factor: float(case, "low_freq_factor").expect("low_freq_factor"),
             high_freq_factor: float(case, "high_freq_factor").expect("high_freq_factor"),

@@ -1202,7 +1202,7 @@ heads · head_dim]`; a graph gets there with existing ops and back the same way 
 
 | Op | Inputs | Params | Attributes | Outputs | Shape | Diff. | PyTorch |
 |---|---|---|---|---|---|---|---|
-| `transformer.rope` | `x`: `F`, `[batch, heads, seq, head_dim]`; `positions`: `I`, `[pb, seq]` | `freq_factors?`: `float`, `[rotary_dim / 2]` (only with `scaling: "none"`) | `style: enum` (`neox`, `interleaved`), `theta: float` (> 0), `rotary_dim: int?` (even, 2…`head_dim`; default `head_dim`), `scaling: enum = "none"` (`none`, `linear`, `llama3`), `factor: float?`, `low_freq_factor: float?`, `high_freq_factor: float?`, `original_max_position: int?` | `out`: `T` | `x.shape` | no (inference only) | `rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, high_freq_factor, original_max_position, freq_factors)`, §3.4.1 |
+| `transformer.rope` | `x`: `F`, `[batch, heads, seq, head_dim]`; `positions`: `I`, `[pb, seq]` | `freq_factors?`: `float`, `[rotary_dim / 2]` (only with `scaling: "none"`) | `style: enum` (`rotate_half`, `interleaved`), `theta: float` (> 0), `rotary_dim: int?` (even, 2…`head_dim`; default `head_dim`), `scaling: enum = "none"` (`none`, `linear`, `ntk_by_parts`), `factor: float?`, `low_freq_factor: float?`, `high_freq_factor: float?`, `original_max_position: int?` | `out`: `T` | `x.shape` | no (inference only) | `rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, high_freq_factor, original_max_position, freq_factors)`, §3.4.1 |
 | `transformer.attention` | `q`: `F`, `[batch, n_heads, seq, head_dim]`; `k`: `T`, `[batch, n_kv_heads, kv_seq, head_dim]`; `v`: `T`, `[batch, n_kv_heads, kv_seq, v_dim]`; `k_cache?`: `F`, `[batch, n_kv_heads, max_ctx, head_dim]`; `v_cache?`: `F`, `[batch, n_kv_heads, max_ctx, v_dim]`; `past?`: `I`, `[1]` | — | `mask: enum` (`none`, `causal`, `sliding`), `window: int?` (≥ 1; with `sliding` only), `scale: float?` (> 0; default `1/sqrt(head_dim)`), `softcap: float?` (> 0) | `out`: `T`; with the cache: `k_cache`, `v_cache`, each the dtype of its input | `out`: `[batch, n_heads, seq, v_dim]`; `k_cache`, `v_cache`: their inputs' shapes | no (inference only) | `attention_reference(q, k, v, mask, window, scale, softcap, past, k_cache, v_cache)`, §3.4.2 |
 
 #### 3.4.1 `transformer.rope`
@@ -1223,35 +1223,35 @@ rest pass through.
   input.
 - **Position values** must satisfy `0 ≤ p ≤ 2^31 − 1`. They are checked before the op runs, like
   indices (§3.1.8): a value outside is `InvalidInput` naming the node, never a panic.
-- `style`: `neox` rotates **halves**: feature `j` with feature `j + rotary_dim/2`, for
+- `style`: `rotate_half` rotates **halves**: feature `j` with feature `j + rotary_dim/2`, for
   `j < rotary_dim/2` (transformers' `rotate_half`; llama.cpp's `GGML_ROPE_TYPE_NEOX`).
-  `interleaved` rotates **adjacent pairs**: feature `2i` with `2i + 1` (GPT-J; llama.cpp's
+  `interleaved` rotates **adjacent pairs**: feature `2i` with `2i + 1` (llama.cpp's
   `GGML_ROPE_TYPE_NORMAL`, mode 0). Both rotate the pair of frequency index `i` by the same angle;
-  `interleaved` is `neox` applied to the features reordered as `0, 2, 4, …, 1, 3, 5, …`, and back.
-  The style follows the weights, not the architecture: Llama checkpoints in transformers' layout
-  use `neox`, while llama.cpp's converter permutes Llama's `q`/`k` projection rows for GGUF, so the
-  same model from a GGUF file uses `interleaved` (llama.cpp runs `LLM_ARCH_LLAMA` in mode
-  `NORMAL`). Qwen2, Gemma 2 and Phi-3 use `neox` from both sources.
+  `interleaved` is `rotate_half` applied to the features reordered as `0, 2, 4, …, 1, 3, 5, …`, and
+  back. The style follows the weights, not the architecture: Llama checkpoints in transformers'
+  layout use `rotate_half`, while llama.cpp's converter permutes Llama's `q`/`k` projection rows for
+  GGUF, so the same model from a GGUF file uses `interleaved` (llama.cpp runs `LLM_ARCH_LLAMA` in
+  mode `NORMAL`). Qwen2, Gemma 2 and Phi-3 use `rotate_half` from both sources.
 - `theta` is the base (`rope_theta`: `10000` for Llama 2, `500000` for Llama 3). It must be finite.
-- `scaling` and its attributes (D7 for M3: `none`, `linear`, `llama3`; `ntk`, `yarn` and Phi-3's
+- `scaling` and its attributes (D7 for M3: `none`, `linear`, `ntk_by_parts`; `ntk`, `yarn` and
   `longrope` are later, §3.5):
 
   | `scaling` | Required attributes | Others |
   |---|---|---|
   | `none` | — | `factor`, `low_freq_factor`, `high_freq_factor`, `original_max_position` not allowed |
-  | `linear` | `factor` (> 0) | the three `llama3` attributes not allowed |
-  | `llama3` | `factor` (> 0), `low_freq_factor` (> 0), `high_freq_factor` (> `low_freq_factor`), `original_max_position` (≥ 1) | — |
+  | `linear` | `factor` (> 0) | the three `ntk_by_parts` attributes not allowed |
+  | `ntk_by_parts` | `factor` (> 0), `low_freq_factor` (> 0), `high_freq_factor` (> `low_freq_factor`), `original_max_position` (≥ 1) | — |
 
   A required attribute that is missing is `missing_attr`; one that isn't allowed, or out of range,
   is `invalid_attr`. Every `float` attribute must be finite.
 - **`freq_factors`** (optional param, M3): per-frequency divisors, one per pair, `[rotary_dim / 2]`
   (a literal, since `rotary_dim` is). This is how llama.cpp's GGUF files carry Llama 3.1/3.2's
-  `llama3` scaling: its converter writes `rope_freqs.weight` (`F32`, the divisors computed from the
-  `llama3` parameters) and no scaling metadata, and ggml divides each pair's angle by its factor
-  (`theta / ff` in `ggml_rope_cache_init`, the freq factors of `ggml_rope_ext`). Rules:
-  - Allowed only with `scaling: "none"`: with `linear` or `llama3` the node is `invalid_attr` on
-    `scaling` (the factors already are a scaling). A param of another shape is `shape_mismatch`. It
-    has no fans (§2.4.1) and, like the op, no gradient.
+  `ntk_by_parts` scaling: its converter writes `rope_freqs.weight` (`F32`, the divisors computed
+  from the `ntk_by_parts` parameters) and no scaling metadata, and ggml divides each pair's angle by
+  its factor (`theta / ff` in `ggml_rope_cache_init`, the freq factors of `ggml_rope_ext`). Rules:
+  - Allowed only with `scaling: "none"`: with `linear` or `ntk_by_parts` the node is `invalid_attr`
+    on `scaling` (the factors already are a scaling). A param of another shape is `shape_mismatch`.
+    It has no fans (§2.4.1) and, like the op, no gradient.
   - **Values** must be finite and `> 0`. They are read **once, as `f32` values**: for a model's
     loaded weights when the weights are loaded ([runtime.md §2](runtime.md#2-weights): the stored
     values widened exactly to `f32`, or dequantized, before the cast to the compute dtype, so an
@@ -1261,10 +1261,11 @@ rest pass through.
     to `f16` or `bf16` either). A non-finite or non-positive value is `InvalidInput` naming the
     param, the node and the first bad index, and nothing is uploaded or run.
   - Informative: the factors are `f32` values computed by the converter from an `f32` frequency, so
-    `inv_i / freq_factors[i]` matches the `f64` `llama3` frequencies of step 2 to about `1.9e-7`
-    relative for Llama 3.1-8B's parameters (measured by the op fixture generator, which runs the
-    converter's computation in torch `f32`, with its `f32` `pow` modelled as the `f64` `pow` rounded
-    once; testing-strategy.md §3.11). That difference belongs to the GGUF file, not to the op.
+    `inv_i / freq_factors[i]` matches the `f64` `ntk_by_parts` frequencies of step 2 to about
+    `1.9e-7` relative for Llama 3.1-8B's parameters (measured by the op fixture generator, which
+    runs the converter's computation in torch `f32`, with its `f32` `pow` modelled as the `f64`
+    `pow` rounded once; testing-strategy.md §3.11). That difference belongs to the GGUF file, not to
+    the op.
 
 **Frequencies and angles: computed in `f64`, rounded once to `f32`.** With `R = rotary_dim` and
 `i = 0 … R/2 − 1`, in IEEE `f64`, in this order:
@@ -1273,8 +1274,8 @@ rest pass through.
    - `none`: `ω_i = inv_i`, or `ω_i = inv_i / f_i` with the param `freq_factors`, `f_i` its `f32`
      value widened to `f64`.
    - `linear`: `ω_i = inv_i / factor`.
-   - `llama3` (transformers' `_compute_llama3_parameters`): with `λ_i = 2π / inv_i` (`π` the `f64`
-     nearest), `λ_high = original_max_position / high_freq_factor`,
+   - `ntk_by_parts`: with `λ_i = 2π / inv_i` (`π` the `f64` nearest),
+     `λ_high = original_max_position / high_freq_factor`,
      `λ_low = original_max_position / low_freq_factor` and
      `s_i = (original_max_position / λ_i − low_freq_factor) / (high_freq_factor − low_freq_factor)`:
      `ω_i = inv_i` if `λ_i < λ_high`; `ω_i = inv_i / factor` if `λ_i > λ_low`; otherwise
@@ -1282,7 +1283,9 @@ rest pass through.
      `λ_high` (`s = 1`) and `λ_low` (`s = 0`), so the boundary conventions of transformers (strict
      `<` and `>`) and llama.cpp (whose converter writes `1 / ((1 − s)/factor + s)` as per-frequency
      divisors into GGUF's `rope_freqs`) agree. Positions beyond `original_max_position` need no other
-     rule: `llama3` scaling depends only on the frequency.
+     rule: `ntk_by_parts` scaling depends only on the frequency. This is NTK-by-parts interpolation
+     (the wavelength ramp of the YaRN paper, without YaRN's attention temperature), which
+     transformers calls `rope_type: "llama3"` (`_compute_llama3_parameters`).
 3. `φ_{p,i} = p · ω_i`, and `c_{p,i} = cos φ_{p,i}`, `s_{p,i} = sin φ_{p,i}`, each **rounded once to
    `f32`** (round to nearest, ties to even). The result is a table of `f32` values.
 
@@ -1301,22 +1304,22 @@ than the `f32` tolerance. Measured (transformers 5.24.1, PyTorch 2.15.0, NumPy m
 | 8,191 | 4.0e-4 | 9.3e-4 | 3.0e-8 |
 | 131,071 | 4.2e-3 | 1.2e-2 | 3.0e-8 |
 
-(`theta` 10000; with Llama 3's `theta` 500000 and `llama3` scaling the `f32` errors are of the same
-order: 2.0e-4 and 2.9e-4 at 4,095.) An `f32` angle grows its error with the position, from about
-position 500 on beyond the `f32` elementwise tolerance; the `f64` table stays at the `f32` rounding
-of `cos` and `sin` at every position. On top of that, Vulkan's `cos`/`sin` precision is only
-defined for arguments in `[−π, π]` (SPIR-V's `GLSL.std.450` precision rules), and angles reach
+(`theta` 10000; with Llama 3's `theta` 500000 and `ntk_by_parts` scaling the `f32` errors are of the
+same order: 2.0e-4 and 2.9e-4 at 4,095.) An `f32` angle grows its error with the position, from
+about position 500 on beyond the `f32` elementwise tolerance; the `f64` table stays at the `f32`
+rounding of `cos` and `sin` at every position. On top of that, Vulkan's `cos`/`sin` precision is
+only defined for arguments in `[−π, π]` (SPIR-V's `GLSL.std.450` precision rules), and angles reach
 `2^31`. The table depends only on the positions and the attributes, so the runtime may compute it
-once per call for every node with the same `positions` value and attributes (a read of the
-positions to the host, which the range check needs anyway). How the values reach the device is
-the implementation's choice; the values are not.
+once per call for every node with the same `positions` value and attributes (a read of the positions
+to the host, which the range check needs anyway). How the values reach the device is the
+implementation's choice; the values are not.
 
 **Rotation, in `f32`.** `x` is converted to `f32` (exact). For each batch row `b`, head and
 sequence index `t`, with `p = positions[b or 0, t]`, `c_i = c_{p,i}`, `s_i = s_{p,i}`:
 
 | `style` | Pair of frequency `i` | Result |
 |---|---|---|
-| `neox` | `a = x[i]`, `b = x[i + R/2]` | `out[i] = a·c_i − b·s_i`, `out[i + R/2] = b·c_i + a·s_i` |
+| `rotate_half` | `a = x[i]`, `b = x[i + R/2]` | `out[i] = a·c_i − b·s_i`, `out[i + R/2] = b·c_i + a·s_i` |
 | `interleaved` | `a = x[2i]`, `b = x[2i + 1]` | `out[2i] = a·c_i − b·s_i`, `out[2i + 1] = b·c_i + a·s_i` |
 
 `out[j] = x[j]` for `j ≥ R`, bit-exact: those features are copied, never rounded or recomputed
@@ -1325,8 +1328,8 @@ products and the sum are separate `f32` operations, but a device may contract th
 (ADR-0015, M3-1, M3-2); the tolerance covers it. NaN and infinities in `x` follow IEEE 754 through
 the formulas (an infinity times `s_i = 0` is NaN, as in transformers).
 
-**The PyTorch column** is this function, transformers' rotary code evaluated in `f64` with the
-`f32` table (`neox` with `rotary_dim < head_dim` is exactly transformers' partial rotary of Phi-3
+**The PyTorch column** is this function, transformers' rotary code evaluated in `f64` with the `f32`
+table (`rotate_half` with `rotary_dim < head_dim` is exactly transformers' partial rotary of Phi-3
 and `apply_rotary_pos_emb`; checked bit-exact in `f64`):
 
 ```python
@@ -1339,7 +1342,7 @@ def rope_reference(x, positions, style, theta, rotary_dim=None, scaling="none", 
         inv = inv / freq_factors.to(torch.float32).to(torch.float64)
     if scaling == "linear":
         inv = inv / factor
-    elif scaling == "llama3":
+    elif scaling == "ntk_by_parts":
         wl = 2 * math.pi / inv
         s = (original_max_position / wl - low_freq_factor) / (high_freq_factor - low_freq_factor)
         inv = torch.where(wl < original_max_position / high_freq_factor, inv,
@@ -1349,9 +1352,9 @@ def rope_reference(x, positions, style, theta, rotary_dim=None, scaling="none", 
     cos = torch.cos(ang).to(torch.float32).to(torch.float64)             # the f32 table
     sin = torch.sin(ang).to(torch.float32).to(torch.float64)
     xr, xp = x.to(torch.float64)[..., :R], x.to(torch.float64)[..., R:]
-    a, b = (xr[..., :R // 2], xr[..., R // 2:]) if style == "neox" else (xr[..., 0::2], xr[..., 1::2])
+    a, b = (xr[..., :R // 2], xr[..., R // 2:]) if style == "rotate_half" else (xr[..., 0::2], xr[..., 1::2])
     ra, rb = a * cos - b * sin, b * cos + a * sin
-    r = torch.cat([ra, rb], -1) if style == "neox" else torch.stack([ra, rb], -1).flatten(-2)
+    r = torch.cat([ra, rb], -1) if style == "rotate_half" else torch.stack([ra, rb], -1).flatten(-2)
     return torch.cat([r, xp], -1).to(x.dtype)
 ```
 
