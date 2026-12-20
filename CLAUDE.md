@@ -116,6 +116,6 @@ Planned, not there yet: `polyp validate polyps/llama.polyp` (M3).
 |---|---|---|
 | A new IR op | `polypous-ir` catalog + `polypous-backend` impl | `docs/specs/graph-ir.md` opset list, reference test |
 | A new quant format | `polypous-quant` | `docs/specs/quantization.md`, bit-exact fixture |
-| A new architecture family | `polyps/<name>.polyp` | Model test against reference; ops/components it needs first |
+| A new architecture family | `polyps/<name>.polyp` (never model-specific code, ADR-0016) | Model test against reference; generic ops/components it needs first |
 | A pipeline component | `polypous-pipelines` | `docs/specs/pipelines.md`, reference test |
 | A design decision | `docs/adr/NNNN-*.md` (Proposed) | ADR index |

@@ -60,7 +60,9 @@ words. The footer is the only exception.
 `VK_ICD_FILENAMES`, `POLYPOUS_TEST_SOFTWARE_VULKAN`, `CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER`
 unless the task sets them.
 
-**Hard rules to watch:** no panics on untrusted input, check sizes before allocating; no new
+**Hard rules to watch:** inference stays model-agnostic (ADR-0016): never branch on a model's name,
+architecture or family, and put model-specific data in the `.polyp`, not in code; no panics on
+untrusted input, check sizes before allocating; no new
 dependency without an MIT-compatible license (`deny.toml` allow list) and a stated reason;
 `unwrap`/`expect` only with a local proof in a comment; never loosen a tolerance without explaining
 why; never claim a test ran if it didn't. If the spec is ambiguous or contradicts an ADR, stop and

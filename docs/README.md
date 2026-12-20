@@ -11,6 +11,9 @@
 | [upstream-findings.md](upstream-findings.md) | look up every problem found in Burn, CubeCL, cubek and GPU drivers: its workaround, upstream state and what to re-check after a Burn upgrade |
 | [glossary.md](glossary.md) | look up terms (block, tier, `.polyp`, session, …) |
 
+**Core principle:** Polypous is model-agnostic. All model-specific information comes from the model
+files or the model's `.polyp`, never from code ([ADR-0016](adr/0016-model-agnostic-inference.md)).
+
 ## Specifications ([`specs/`](specs/))
 
 | Spec | Covers | Milestone |

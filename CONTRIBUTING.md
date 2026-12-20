@@ -16,6 +16,7 @@ project owner. Human contributions follow the same process and rules, described 
 
 - [ ] The change does one thing. The PR description says what and why.
 - [ ] Spec(s) updated, or "no spec change needed" stated.
+- [ ] No model-specific code: model-specific data comes from the model files or the `.polyp` ([ADR-0016](docs/adr/0016-model-agnostic-inference.md)).
 - [ ] Tests added or updated. Numerical code is tested against reference fixtures.
 - [ ] `cargo fmt`, `cargo clippy -D warnings`, `cargo test --workspace` pass.
 - [ ] GPU tests: state which backends were run (CUDA / Vulkan / Metal) and on which machine, or that they were not run.
