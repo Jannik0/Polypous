@@ -554,6 +554,33 @@ fn emit_component_warnings(
     Ok(())
 }
 
+/// The error of a failed upload from a resolved weight map (public-api.md §1.5, "Errors"): the
+/// runtime's kind (a weight stored in a type that can't be loaded is `UnsupportedModel`), and for
+/// an error about one param the model file holding it in `context.file` and the file's tensor
+/// name in `context.tensor` (the param is in the message).
+fn upload_error(
+    error: RuntimeError,
+    map: Option<&polypous_polyp::weights::ResolvedWeightMap>,
+) -> Error {
+    let param = match &error {
+        RuntimeError::LoadCancelled { .. } => return cancelled(),
+        RuntimeError::Weight { tensor, .. }
+        | RuntimeError::WeightUpload { tensor, .. }
+        | RuntimeError::WeightQuant { tensor, .. }
+        | RuntimeError::HostTransform { tensor, .. } => Some(tensor.clone()),
+        RuntimeError::FreqFactors { param, .. } => Some(param.clone()),
+        _ => None,
+    };
+    let entry = param.and_then(|p| map?.entries.iter().find(|e| e.param == p));
+    let mut out = runtime_error(LOAD_PREFIX.trim_end_matches(": "), error, None);
+    if let Some(e) = entry {
+        // The file's tensor name replaces the param's, which the message names.
+        out.context.tensor = Some(e.tensor.clone());
+        out = out.with_file(&e.file);
+    }
+    out
+}
+
 fn internal(details: String) -> Error {
     Error::new(
         ErrorKind::Internal,
@@ -748,10 +775,7 @@ impl Engine {
             }
             None => polypous_runtime::Model::without_weights(plan),
         }
-        .map_err(|e| match e {
-            RuntimeError::LoadCancelled { .. } => cancelled(),
-            e => runtime_error(LOAD_PREFIX.trim_end_matches(": "), e, None),
-        })?;
+        .map_err(|e| upload_error(e, map))?;
         if let Some(e) = progress_error.into_inner() {
             return Err(e);
         }
@@ -934,6 +958,59 @@ fn text_parts(
 mod tests {
     use super::*;
     use crate::EngineConfig;
+
+    /// public-api.md §1.5: a weight stored in a type that can't be loaded (runtime.md §2 step 2)
+    /// is `UnsupportedModel` with the tensor and the model file in `context`. Built from the
+    /// runtime error directly, so no file of such a type is needed.
+    #[test]
+    fn an_unloadable_weight_type_is_unsupported_model_with_tensor_and_file() {
+        use polypous_formats::gguf::GgmlType;
+        use polypous_polyp::source::StorageDtype;
+        use polypous_polyp::weights::{ResolvedEntry, ResolvedWeightMap};
+        use polypous_runtime::WeightProblem;
+
+        let file = PathBuf::from("models/m.gguf");
+        let map = ResolvedWeightMap {
+            graph: "decoder".into(),
+            entries: vec![ResolvedEntry {
+                param: "layers.0.attn_q.weight".into(),
+                file: file.clone(),
+                tensor: "blk.0.attn_q.weight".into(),
+                storage_dtype: StorageDtype::Ggml(GgmlType::Q8_1),
+                shape: vec![256, 256],
+                byte_range: 0..10,
+                host_transform: vec![],
+            }],
+        };
+        for stored in ["Q8_1", "Q8_K", "Q1_0", "Q2_0", "F8_E4M3", "F64"] {
+            let error = RuntimeError::Weight {
+                tensor: "layers.0.attn_q.weight".into(),
+                problem: WeightProblem::UnsupportedStorage {
+                    stored: stored.into(),
+                },
+            };
+            let e = upload_error(error, Some(&map));
+            assert_eq!(e.kind, ErrorKind::UnsupportedModel, "{stored}");
+            assert!(
+                e.message.starts_with("Could not load the model: ") && e.message.contains(stored),
+                "{}",
+                e.message
+            );
+            assert!(
+                e.message.contains("layers.0.attn_q.weight"),
+                "{}",
+                e.message
+            );
+            assert_eq!(e.context.tensor.as_deref(), Some("blk.0.attn_q.weight"));
+            assert_eq!(e.context.file.as_deref(), Some(file.to_str().unwrap()));
+        }
+        // A cancelled upload is `Cancelled`; an error about no param keeps the runtime's context.
+        let e = upload_error(
+            RuntimeError::LoadCancelled { before: "w".into() },
+            Some(&map),
+        );
+        assert_eq!(e.kind, ErrorKind::Cancelled);
+    }
 
     fn cpu_engine() -> Engine {
         let cpu = serde_json::json!({

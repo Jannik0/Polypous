@@ -148,7 +148,8 @@ jobs:
   vulkan-lavapipe:
     name: Vulkan tests (Linux, lavapipe)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 60 since #150 part A: the tiny LLM tests of D3 brought the job to about 33 minutes on a cold cache.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

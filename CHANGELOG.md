@@ -17,7 +17,7 @@ All notable changes to Polypous are documented here. The format follows
   `ModelSource`, `LoadOptions` (device, compute dtype, `KvCacheDtype`, `DefinitionRef`) and
   `LoadEvent`s (`stage_started` per `LoadStage`, `definition_selected`, `warning`,
   `weights_progress`, `loaded`), cancellation before each stage and after each uploaded param,
-  and the load errors of §1.5. The engine's registry: `Engine::register_polyp` (a file or a
+  and the load errors of §1.5 (a weight type that can't be loaded names the model file and its tensor). The engine's registry: `Engine::register_polyp` (a file or a
   directory), `Engine::register_polyp_json` and `Engine::polyps`, with `PolypRegistration` and
   `PolypInfo`; a chat template that doesn't compile is refused at registration
   (`invalid_component`). `ModelInfo` gains `definition` (`DefinitionInfo`) and `task` (`Task`),

@@ -1035,7 +1035,7 @@ same name ([pipelines.md §2.1](pipelines.md#21-requests)): `max_tokens`, `tempe
 `invalid_value`, for example a `temperature` above `0` and below `1e-6` (it must be exactly `0` or
 in `[1e-6, 100]`).
 
-**Values of the built-in definitions** (#150; owner to confirm): `llama.polyp` and
+**Values of the built-in definitions** (#150; owner decision on PR 232): `llama.polyp` and
 `mistral.polyp` set no `defaults`, so requests take the built-in defaults of pipelines.md §2.1,
 which are llama.cpp's (llama.cpp has no per-model sampling defaults; the `defaults` of §2 equal
 two of them and are only an example). Their `context` is `limit` `${max_ctx}` and `default`

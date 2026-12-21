@@ -662,7 +662,7 @@ four bytes are `GGUF`; anything else is `UnsupportedModel` ("unknown model forma
    runtime reports each uploaded param to the facade). A cancelled load returns `Cancelled` and
    frees everything it loaded.
 
-Details settled with #150 part A (owner to confirm):
+Details settled with #150 part A (owner decision on PR 232):
 - The stages map to polyp-format.md §12 as: `open_source` step 1, `select_definition` step 2,
   `hyperparameters` step 3, `instantiate` steps 4 and 5 (instantiation, then the pipeline contract
   and its values), `components` step 6, `resolve_weights` step 7, `plan` step 8, `upload_weights`
@@ -765,9 +765,11 @@ pointer in `context.pointer`, the `.polyp` file in `context.file` and every diag
 |---|---|---|
 | Device unknown, unavailable or not compiled in | `BackendUnavailable` | `device` |
 | A model file or the `.polyp` can't be read | `Io` | `file` |
-| Unknown model format; a malformed GGUF header or HF JSON file | `UnsupportedModel` (format), `InvalidInput` (malformed) | `file` |
+| Unknown model format | `UnsupportedModel` | `file` |
+| A malformed GGUF header or safetensors header | `InvalidInput` | `file` |
+| A malformed, oversized or missing JSON file of an HF directory (`config.json`, the index; polyp-format.md §6.2: `metadata_type`, `metadata_missing`) | `UnsupportedModel` (owner decision on PR 232) | `file` (the directory), `pointer`, `details` |
 | A GGUF file Polypous doesn't support rather than a broken one: a version other than 2 and 3, a big-endian file, an unknown ggml type id, a split file (formats.md §2.4: `UnsupportedVersion`, `BigEndian`, `UnknownGgmlType`, `SplitFile`) | `UnsupportedModel` | `file`, `tensor` (unknown type id) |
-| A weight stored in a type that can't be loaded: `Q8_1`, `Q8_K`, `Q1_0`, `Q2_0`, `F8_E4M3`, `F64` (runtime.md §2 step 2, quantization.md §1) | `UnsupportedModel` | `tensor`, `file` |
+| A weight stored in a type that can't be loaded: `Q8_1`, `Q8_K`, `Q1_0`, `Q2_0`, `F8_E4M3`, `F64` (runtime.md §2 step 2, quantization.md §1) | `UnsupportedModel` | `tensor` (the file's tensor name), `file`: found when the weight map is resolved (`unsupported_weight_dtype`, polyp-format.md §10.6), `file` follows the rule for definition diagnostics of "Details settled with #150 part A" above; found by the runtime while uploading, `file` is the model file holding the tensor |
 | The definition is invalid; ambiguous or unknown definition; registration failures | `InvalidInput` (polyp-format.md §3.4) | `file`, `pointer`, `details` |
 | No definition matches; the model doesn't fit the definition (metadata, checks, instantiated graph, tensors, dtypes, shapes, tokenizer, chat template); the definition needs a newer Polypous | `UnsupportedModel` (polyp-format.md §3.4) | `file`, `pointer`, `tensor`, `details` |
 | Compute, KV cache or value dtype unsupported by the device | `UnsupportedOperation` | `device`, `node` |

@@ -652,9 +652,8 @@ fn load_errors() {
     std::fs::write(&v9, bytes).unwrap();
     let e = err(ModelSource::path(&v9), opts());
     assert_eq!(e.kind, ErrorKind::UnsupportedModel, "{}", e.message);
-    // An HF directory with malformed JSON: `UnsupportedModel` (`metadata_type`) as
-    // polyp-format.md §6.2 and `polyp validate` have it. public-api.md §1.5's table says
-    // `InvalidInput` for a malformed HF JSON file; an open question of #150 part A.
+    // An HF directory with malformed JSON: `UnsupportedModel` (`metadata_type`), naming the
+    // directory, as polyp-format.md §6.2 and `polyp validate` have it (owner decision on PR 232).
     let hf = dir.join("hf");
     std::fs::create_dir_all(&hf).unwrap();
     std::fs::write(hf.join("config.json"), "{").unwrap();
@@ -662,6 +661,26 @@ fn load_errors() {
     assert_eq!(e.kind, ErrorKind::UnsupportedModel, "{}", e.message);
     assert!(e.context.details.unwrap().contains("metadata_type"));
     assert_eq!(e.context.file.as_deref(), Some(hf.to_str().unwrap()));
+    // An HF directory with a malformed safetensors header: `InvalidInput`, as a GGUF header.
+    let st = dir.join("hf-bad-weights");
+    std::fs::create_dir_all(&st).unwrap();
+    std::fs::write(st.join("config.json"), r#"{"model_type": "llama"}"#).unwrap();
+    std::fs::write(
+        st.join("model.safetensors"),
+        b"\x08\x00\x00\x00\x00\x00\x00\x00{\"a\":",
+    )
+    .unwrap();
+    let e = err(ModelSource::path(&st), opts());
+    assert_eq!(e.kind, ErrorKind::InvalidInput, "{}", e.message);
+    assert!(
+        e.context
+            .file
+            .as_deref()
+            .unwrap()
+            .ends_with("model.safetensors"),
+        "{:?}",
+        e.context.file
+    );
     // A definition file that can't be read, or is invalid.
     let Some(gguf) = tiny("llama_mha/llama_mha-q8_0.gguf") else {
         return;
