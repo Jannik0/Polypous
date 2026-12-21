@@ -777,7 +777,7 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   through `llama.polyp`, whose values stay Mistral-compatible (pipelines.md §2.3.6, §2.3.7).
   Selecting `mistral.polyp` for a GGUF is explicit only (`LoadOptions.definition:
   "polypous.mistral"`, §7.2), so the file has GGUF rules and values too. Its window is the
-  hyperparameter `{ "type": "int", "from": { "hf": "sliding_window" }, "default": "0" }`:
+  hyperparameter `{ "type": "int", "from": { "hf": "sliding_window" }, "default": 0 }`:
   `config.json`'s `sliding_window` is an integer or null, and null or absent is full attention
   (§8.2); GGUF files have no window key, so a GGUF loads as full attention, which is what llama.cpp
   does with them (testing-strategy.md §3.13). The two attention variants are those of the previous
@@ -1034,6 +1034,12 @@ same name ([pipelines.md §2.1](pipelines.md#21-requests)): `max_tokens`, `tempe
 `.polyp` default, then the built-in default of pipelines.md §2.1. A value out of range is
 `invalid_value`, for example a `temperature` above `0` and below `1e-6` (it must be exactly `0` or
 in `[1e-6, 100]`).
+
+**Values of the built-in definitions** (#150; owner to confirm): `llama.polyp` and
+`mistral.polyp` set no `defaults`, so requests take the built-in defaults of pipelines.md §2.1,
+which are llama.cpp's (llama.cpp has no per-model sampling defaults; the `defaults` of §2 equal
+two of them and are only an example). Their `context` is `limit` `${max_ctx}` and `default`
+`${min(max_ctx, 4096)}`.
 
 **The context of the M3 exit check** (owner decision D3) is not a `.polyp` default: the exit check
 creates its session with `max_context: 512` (`polyp generate --max-context 512`). `llama.polyp`

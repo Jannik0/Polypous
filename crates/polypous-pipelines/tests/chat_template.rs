@@ -491,8 +491,7 @@ fn hook_reports_the_models_template() {
 /// `polyp validate` (polypous-polyp) runs the hook's definition checks without a model.
 #[test]
 fn validate_reports_invalid_component() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../polypous-polyp/tests/data/llama.polyp");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../polyps/llama.polyp");
     let mut def: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     let opts = polypous_polyp::validate::ValidateOptions::default();

@@ -1,5 +1,5 @@
 {
-  "_comment": "Test data, not a generated fixture (docs/testing-strategy.md 3.14): each definition's components.tokenizer, hand-written from pipelines.md 2.3.6 (token lists), 2.3.7 (add_bos, add_eos) and 2.3.8 (pre_tokenizers, the LLAMA3 and QWEN2 patterns), and the definition that loads each fixture family, per source where the sources load through different definitions (mistral_v03). A test checks every definition that exists (polyps/, or the test copy crates/polypous-polyp/tests/data/llama.polyp) against its entry here.",
+  "_comment": "Test data, not a generated fixture (docs/testing-strategy.md 3.14): each definition's components.tokenizer, hand-written from pipelines.md 2.3.6 (token lists), 2.3.7 (add_bos, add_eos) and 2.3.8 (pre_tokenizers, the LLAMA3 and QWEN2 patterns), and the definition that loads each fixture family, per source where the sources load through different definitions (mistral_v03). A test checks every definition of polyps/ against its entry here.",
   "definitions": {
     "llama.polyp": {
       "kind": "auto",

@@ -42,7 +42,7 @@ impl ModelFormat {
         }
     }
 
-    fn to_polyp(self) -> SourceFormat {
+    pub(crate) fn to_polyp(self) -> SourceFormat {
         match self {
             ModelFormat::Auto => SourceFormat::Auto,
             ModelFormat::Gguf => SourceFormat::Gguf,
@@ -526,8 +526,6 @@ fn source_error(e: OpenError) -> Error {
 }
 
 /// The `polypous::ErrorKind` of a definition diagnostic's class (polyp-format.md §3.4).
-// Used by `Engine::load` and `Engine::register_polyp*` (#150); tested here.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn kind_of_class(class: Option<ErrorClass>) -> ErrorKind {
     match class {
         Some(ErrorClass::UnsupportedModel) => ErrorKind::UnsupportedModel,
@@ -538,7 +536,6 @@ pub(crate) fn kind_of_class(class: Option<ErrorClass>) -> ErrorKind {
 /// The error for a definition with errors (public-api.md §1.5, "Errors"): the kind of the first
 /// error's class, its pointer in `context.pointer`, the file in `context.file` and every
 /// diagnostic in `context.details`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn definition_error(
     prefix: &str,
     diagnostics: &[Diagnostic],

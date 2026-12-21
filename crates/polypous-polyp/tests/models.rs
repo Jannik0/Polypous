@@ -1,7 +1,9 @@
-//! The Llama-style test definition (`tests/data/llama.polyp`) against the tiny LLM fixtures of
-//! testing-strategy.md §3.13: every GGUF type and the HF checkpoint of `llama_mha`, `llama_gqa`
-//! and `mistral_swa`, end to end (§12 steps 1, 3–7) with the full resolved weight map, whose byte
-//! ranges are checked against the readers' views of the files.
+//! The built-in definitions (`polyps/llama.polyp`, `polyps/mistral.polyp`) against the tiny LLM
+//! fixtures of testing-strategy.md §3.13: every GGUF type and the HF checkpoint of `llama_mha`,
+//! `llama_gqa` and `mistral_swa`, end to end (§12 steps 1, 3–7) with the full resolved weight map,
+//! whose byte ranges are checked against the readers' views of the files. `mistral_swa`'s HF
+//! checkpoint matches `mistral.polyp`; every GGUF file matches `llama.polyp`, and `mistral_swa`'s
+//! GGUF files also load through `mistral.polyp` when it is chosen, as full attention (§9.6).
 //!
 //! The models are fetched with `python tools/reference/fetch_fixtures.py 'llm-tiny-*'`; without
 //! them these tests print SKIPPED and pass.
@@ -24,15 +26,24 @@ use polypous_polyp::source::{ModelSource, SourceFormat};
 const MODELS: &[&str] = &["llama_mha", "llama_gqa", "mistral_swa"];
 const GGUF_TYPES: &[&str] = &["f16", "q8_0", "q4_k_m", "q5_k_m", "q6_k"];
 
-fn definition() -> std::sync::Arc<Polyp> {
-    let bytes = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/llama.polyp"
-    ))
-    .unwrap();
-    let o = Polyp::parse(&bytes);
+fn polyps_file(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../polyps/{name}"))
+}
+
+fn parse(name: &str) -> std::sync::Arc<Polyp> {
+    let o = Polyp::parse(&std::fs::read(polyps_file(name)).unwrap());
     assert!(!o.diagnostics.has_errors(), "{}", o.diagnostics);
     o.polyp.unwrap()
+}
+
+/// `polyps/llama.polyp`.
+fn definition() -> std::sync::Arc<Polyp> {
+    parse("llama.polyp")
+}
+
+/// `polyps/mistral.polyp`.
+fn mistral() -> std::sync::Arc<Polyp> {
+    parse("mistral.polyp")
 }
 
 fn cache() -> PathBuf {
@@ -63,9 +74,20 @@ fn sources() -> Option<Vec<(&'static str, String, PathBuf)>> {
     }
 }
 
-/// Mistral's HF checkpoint (`llama.polyp`'s HF match is `llama` alone, polyp-format.md §9.6).
+/// Mistral's HF checkpoint (`llama.polyp`'s HF match is `llama` alone; `mistral.polyp` matches
+/// it, polyp-format.md §9.6).
 fn mistral_hf(model: &str, label: &str) -> bool {
     model == "mistral_swa" && label == "hf"
+}
+
+/// The definition that `match` selects for a source: `mistral.polyp` for Mistral's HF checkpoint,
+/// `llama.polyp` for everything else.
+fn matching(model: &str, label: &str) -> std::sync::Arc<Polyp> {
+    if mistral_hf(model, label) {
+        mistral()
+    } else {
+        definition()
+    }
 }
 
 fn check(p: &Polyp, source: &ModelSource, mode: Mode, load: &LoadValues) -> ModelCheck {
@@ -75,6 +97,7 @@ fn check(p: &Polyp, source: &ModelSource, mode: Mode, load: &LoadValues) -> Mode
             load,
             mode,
             components: None,
+            on_stage: None,
         },
     )
 }
@@ -98,9 +121,9 @@ fn assert_bytes_match(file: &Path, tensor: &str, range: &std::ops::Range<u64>, k
 #[test]
 fn every_tiny_model_validates_with_the_full_weight_map() {
     let Some(sources) = sources() else { return };
-    let p = definition();
     let load = LoadValues::default();
     for (model, label, path) in sources {
+        let p = matching(model, &label);
         let source = ModelSource::open(&path, SourceFormat::Auto).unwrap();
         let r = check(&p, &source, Mode::Validate, &load);
         assert!(
@@ -108,21 +131,23 @@ fn every_tiny_model_validates_with_the_full_weight_map() {
             "{model} {label}:\n{}",
             r.diagnostics
         );
-        // Mistral's HF checkpoint matches `mistral.polyp`, not `llama.polyp` (polyp-format.md
-        // §9.6, owner decision on PR 206; `mistral.polyp` is #150's): it is checked anyway.
-        let matched = !mistral_hf(model, &label);
         assert!(
-            r.diagnostics.items.iter().all(
-                |d| d.severity == Severity::Warning && (d.code != Code::NotMatched || !matched)
-            ),
+            r.diagnostics
+                .items
+                .iter()
+                .all(|d| d.severity == Severity::Warning),
             "{model} {label}:\n{}",
             r.diagnostics
         );
-        assert_eq!(
-            r.score,
-            if matched { Some(1) } else { None },
-            "{model} {label}"
+        assert!(
+            r.diagnostics
+                .items
+                .iter()
+                .all(|d| d.code != Code::NotMatched),
+            "{model} {label}:\n{}",
+            r.diagnostics
         );
+        assert_eq!(r.score, Some(1), "{model} {label}");
         let g = &r.graphs[0];
         let map = &r.weight_maps[0];
         // One entry per declared param, in declaration order.
@@ -177,6 +202,56 @@ fn every_tiny_model_validates_with_the_full_weight_map() {
     }
 }
 
+/// `mistral_swa`'s GGUF files through `mistral.polyp` chosen explicitly: no `match` (a
+/// `not_matched` warning in validation), and full attention, as the files have no window key
+/// (polyp-format.md §9.6); the same graph as through `llama.polyp`.
+#[test]
+fn mistral_gguf_files_load_through_mistral_polyp_as_full_attention() {
+    let Some(_) = sources() else { return };
+    let m = mistral();
+    let l = definition();
+    let load = LoadValues::default();
+    for t in GGUF_TYPES {
+        let path = cache().join(format!("mistral_swa/mistral_swa-{t}.gguf"));
+        let source = ModelSource::open(&path, SourceFormat::Auto).unwrap();
+        assert_eq!(m.match_score(&source), None, "{t}");
+        let r = check(&m, &source, Mode::Validate, &load);
+        assert!(!r.diagnostics.has_errors(), "{t}:\n{}", r.diagnostics);
+        assert!(
+            r.diagnostics
+                .items
+                .iter()
+                .any(|d| d.code == Code::NotMatched),
+            "{t}:\n{}",
+            r.diagnostics
+        );
+        let json = r.graphs[0].graph.to_json();
+        assert!(!json.contains("\"sliding\""), "{t}");
+        assert!(json.contains("\"interleaved\""), "{t}");
+        let window = r
+            .hyperparameters
+            .iter()
+            .find(|(k, _)| k == "sliding_window");
+        assert_eq!(
+            window.map(|(_, v)| v.clone()),
+            Some(polypous_polyp::expr::Val::Int(0)),
+            "{t}"
+        );
+        let through_llama = check(&l, &source, Mode::Load, &load);
+        let through_mistral = check(&m, &source, Mode::Load, &load);
+        assert!(!through_mistral.diagnostics.has_errors());
+        assert_eq!(
+            through_llama.weight_maps, through_mistral.weight_maps,
+            "{t}"
+        );
+        assert_eq!(
+            through_llama.graphs[0].graph.to_json(),
+            through_mistral.graphs[0].graph.to_json(),
+            "{t}"
+        );
+    }
+}
+
 #[test]
 fn load_options_reach_the_graph() {
     let Some(sources) = sources() else { return };
@@ -200,29 +275,16 @@ fn load_options_reach_the_graph() {
 #[test]
 fn the_registry_selects_the_definition_for_every_tiny_model() {
     let Some(sources) = sources() else { return };
-    let mut registry = Registry::new();
-    registry
-        .register_path(Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/data/llama.polyp"
-        )))
-        .unwrap();
+    let registry = Registry::builtin(None).unwrap();
     for (model, label, path) in sources {
         let source = ModelSource::open(&path, SourceFormat::Auto).unwrap();
-        if mistral_hf(model, &label) {
-            // Only `mistral.polyp` (#150) matches it.
-            assert_eq!(
-                registry.resolve(&source).unwrap_err().code,
-                Code::NoMatchingDefinition
-            );
-            continue;
-        }
         let s = registry.resolve(&source).unwrap();
-        assert_eq!(
-            (s.polyp.id(), s.score),
-            ("test.llama", Some(1)),
-            "{model} {label}"
-        );
+        let id = if mistral_hf(model, &label) {
+            "polypous.mistral"
+        } else {
+            "polypous.llama"
+        };
+        assert_eq!((s.polyp.id(), s.score), (id, Some(1)), "{model} {label}");
     }
 }
 
@@ -231,12 +293,9 @@ fn a_mismatched_checkpoint_is_reported_precisely() {
     // llama_mha's definition values with llama_gqa's tensors: swap a tensor name so the shape
     // differs and check the diagnostics name the param, the tensor and both shapes.
     let Some(_) = sources() else { return };
-    let text = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/llama.polyp"
-    ))
-    .unwrap()
-    .replace("\"blk.{i}.attn_k.weight\"", "\"blk.{i}.attn_q.weight\"");
+    let text = std::fs::read_to_string(polyps_file("llama.polyp"))
+        .unwrap()
+        .replace("\"blk.{i}.attn_k.weight\"", "\"blk.{i}.attn_q.weight\"");
     let o = Polyp::parse(text.as_bytes());
     let p = o.polyp.unwrap();
     let source = ModelSource::open(
@@ -259,4 +318,40 @@ fn a_mismatched_checkpoint_is_reported_precisely() {
         shapes[0]
     );
     assert_eq!(shapes[0].tensor.as_deref(), Some("blk.0.attn_q.weight"));
+}
+
+/// A Mistral `config.json` whose `sliding_window` is null (or absent) is full attention
+/// (polyp-format.md §8.2, §9.6): `mistral_swa`'s HF checkpoint with the window removed.
+#[test]
+fn mistral_without_a_window_is_full_attention() {
+    let Some(_) = sources() else { return };
+    let src = cache().join("mistral_swa");
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(src.join("config.json")).unwrap()).unwrap();
+    for (name, window) in [("null", Some(serde_json::Value::Null)), ("absent", None)] {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("mistral-window-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in [
+            "model.safetensors",
+            "tokenizer.json",
+            "tokenizer_config.json",
+        ] {
+            std::fs::copy(src.join(f), dir.join(f)).unwrap();
+        }
+        let mut c = config.clone();
+        match &window {
+            Some(v) => c["sliding_window"] = v.clone(),
+            None => {
+                c.as_object_mut().unwrap().remove("sliding_window");
+            }
+        }
+        std::fs::write(dir.join("config.json"), c.to_string()).unwrap();
+        let source = ModelSource::open(&dir, SourceFormat::Auto).unwrap();
+        let r = check(&mistral(), &source, Mode::Load, &LoadValues::default());
+        assert!(!r.diagnostics.has_errors(), "{name}:\n{}", r.diagnostics);
+        let json = r.graphs[0].graph.to_json();
+        assert!(!json.contains("\"sliding\""), "{name}");
+        assert!(json.contains("\"causal\""), "{name}");
+    }
 }

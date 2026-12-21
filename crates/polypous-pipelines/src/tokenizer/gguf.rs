@@ -23,7 +23,7 @@ use super::split::{PreTok, Splitter, Tk, encode_error};
 use super::bytelevel::CharToByte;
 use super::{
     Common, Engine, Fragment, MAX_MERGES, MAX_TOKEN_BYTES, MAX_VOCAB, SpecialToken, Strip,
-    Tokenizer, TokenizerError, build_pieces, byte_token, finish_eog,
+    Tokenizer, TokenizerError, TokenizerWarning, build_pieces, byte_token, finish_eog,
 };
 
 /// The most bytes the merge derivation of a SentencePiece-style (`llama`) vocabulary may hash
@@ -191,7 +191,7 @@ fn get_id(
     file: &GgufFile,
     key: &str,
     n_vocab: usize,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<TokenizerWarning>,
 ) -> Result<Option<u32>, TokenizerError> {
     let Some(v) = get(file, key) else {
         return Ok(None);
@@ -205,9 +205,9 @@ fn get_id(
     match u32::try_from(id) {
         Ok(id) if (id as usize) < n_vocab => Ok(Some(id)),
         _ => {
-            warnings.push(format!(
+            warnings.push(TokenizerWarning::special_token_ignored(format!(
                 "`{key}` {id} is not a token id below n_vocab {n_vocab}; ignored"
-            ));
+            )));
             Ok(None)
         }
     }

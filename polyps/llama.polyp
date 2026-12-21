@@ -1,17 +1,17 @@
 {
-  "_comment": "Test definition of a Llama-style family for polypous-polyp's tests (not shipped: polyps/llama.polyp is #150). Covers GGUF and HF sources, MHA and GQA, tied and separate output projections, the RoPE style per source, NTK-by-parts RoPE scaling (rope_type llama3) from config.json attributes or GGUF's rope_freqs tensor, and Mistral's sliding window (polyp-format.md §9.6).",
+  "_comment": "Polypous' built-in definition of Llama-style decoder-only transformers (polyp-format.md §9.6): Llama 2, 3, 3.1 and 3.2 from GGUF files and transformers checkpoints, and Mistral GGUF files, which the converter writes as architecture llama (full attention, as llama.cpp loads them). MHA and GQA, tied and separate output projections, the RoPE style per source, NTK-by-parts RoPE scaling (transformers' rope_type llama3) from config.json or from GGUF's rope_freqs tensor (freq_factors). The tokenizer lists, BOS/EOS defaults, pre-tokenizer patterns and the fallback chat template are pipelines.md §2.3.6–§2.3.8 and §2.4's values for llama.polyp.",
   "format": "polypous.polyp",
   "format_version": 1,
-  "id": "test.llama",
+  "id": "polypous.llama",
   "version": "1.0.0",
-  "name": "Llama-style decoder-only transformer (test)",
-  "description": "Llama 2 and 3 and Mistral layouts, for tests.",
+  "name": "Llama-style decoder-only transformer",
+  "description": "Llama 2, 3, 3.1 and 3.2 and compatible models (also Mistral GGUF files, written as `llama`).",
   "license": "MIT",
   "authors": ["Polypous contributors"],
   "requires": { "polypous": ">=0.0.0", "opsets": { "core": 1, "nn": 1, "transformer": 1 } },
 
   "match": [
-    { "source": "gguf", "metadata": { "general.architecture": "llama" } },
+    { "source": "gguf", "metadata": { "general.architecture": ["llama"] } },
     { "source": "hf", "config": { "model_type": ["llama"] } }
   ],
 
@@ -33,7 +33,6 @@
     "rope_orig":      { "type": "int",    "from": { "hf": ["rope_parameters.original_max_position_embeddings", "rope_scaling.original_max_position_embeddings"] }, "default": 8192 },
     "has_ff":         { "type": "bool",   "expr": "has_tensor('rope_freqs.weight')" },
     "ntk_by_parts":   { "type": "bool",   "expr": "rope_type == 'llama3' && !has_ff" },
-    "sliding_window": { "type": "int",    "from": { "gguf": "${arch}.attention.sliding_window", "hf": "sliding_window" }, "default": 0 },
     "vocab":          { "type": "int",    "expr": "tensor_dim(source() == 'gguf' ? 'token_embd.weight' : 'model.embed_tokens.weight', 0)" },
     "max_ctx":        { "type": "int",    "from": { "gguf": "${arch}.context_length", "hf": "max_position_embeddings" } },
     "tied":           { "type": "bool",   "expr": "!has_tensor('output.weight') && !has_tensor('lm_head.weight')" }
@@ -49,7 +48,6 @@
     "decoder": {
       "format": "polypous.graph", "format_version": 1,
       "opsets": { "core": 1, "nn": 1, "transformer": 1 },
-      "meta": { "_comment": "kept verbatim", "source": "${not a template}" },
       "dims": { "batch": { "max": 1 }, "seq": {}, "ctx": {} },
       "inputs": [
         { "name": "tokens", "dtype": "${@load.index_dtype}", "shape": ["batch", "seq"] },
@@ -113,14 +111,9 @@
               { "id": "k_rope_ff", "op": "transformer.rope", "when": "has_ff", "else": "k_rope",
                 "inputs": { "x": "k_t", "positions": "positions" }, "params": { "freq_factors": "rope_freqs" },
                 "attrs": { "style": "${rope_style}", "theta": "${rope_theta}" } },
-              { "id": "attn", "op": "transformer.attention", "when": "sliding_window == 0",
-                "else": { "out": "attn_swa", "k_cache": "attn_swa:k_cache", "v_cache": "attn_swa:v_cache" },
+              { "id": "attn", "op": "transformer.attention",
                 "inputs": { "q": "q_rope", "k": "k_rope", "v": "v_t", "k_cache": "k", "v_cache": "v", "past": "past" },
                 "attrs": { "mask": "causal" } },
-              { "id": "attn_swa", "op": "transformer.attention", "when": "sliding_window > 0",
-                "else": { "out": "attn", "k_cache": "attn:k_cache", "v_cache": "attn:v_cache" },
-                "inputs": { "q": "q_rope", "k": "k_rope", "v": "v_t", "k_cache": "k", "v_cache": "v", "past": "past" },
-                "attrs": { "mask": "sliding", "window": "${sliding_window}" } },
               { "id": "attn_t", "op": "core.transpose", "inputs": { "x": "attn" }, "attrs": { "dim0": 1, "dim1": 2 } },
               { "id": "attn_merged", "op": "core.reshape", "inputs": { "x": "attn_t" }, "attrs": { "shape": ["batch", "seq", "${n_heads * head_dim}"] } },
               { "id": "attn_out", "op": "nn.linear", "inputs": { "x": "attn_merged" }, "params": { "weight": "attn_output.weight" } },
@@ -131,7 +124,7 @@
               { "id": "gate_act", "op": "nn.silu", "inputs": { "x": "gate" } },
               { "id": "gated", "op": "core.mul", "inputs": { "a": "gate_act", "b": "up" } },
               { "id": "down", "op": "nn.linear", "inputs": { "x": "gated" }, "params": { "weight": "ffn_down.weight" } },
-              { "id": "resid_ffn", "op": "core.add", "inputs": { "a": "resid_attn", "b": "down" }, "meta": { "note": "${kept}" } }
+              { "id": "resid_ffn", "op": "core.add", "inputs": { "a": "resid_attn", "b": "down" } }
             ],
             "state_updates": { "k": "attn:k_cache", "v": "attn:v_cache" },
             "carry_out": { "h": "resid_ffn" }
@@ -180,9 +173,6 @@
                      } },
       "chat_template": { "kind": "from_model", "fallback": { "template": "{{ bos_token }}{% for m in messages %}{{ '<|start_header_id|>' + m['role'] + '<|end_header_id|>\\n\\n' + m['content'] | trim + '<|eot_id|>' }}{% endfor %}{% if add_generation_prompt %}{{ '<|start_header_id|>assistant<|end_header_id|>\\n\\n' }}{% endif %}" } },
       "sampler": { "kind": "standard" }
-    },
-    "defaults": { "temperature": 0.8, "top_p": 0.95 }
-  },
-
-  "meta": { "_comment": "opaque", "x": [1, 2, 3] }
+    }
+  }
 }

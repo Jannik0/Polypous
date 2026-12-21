@@ -80,7 +80,11 @@ fn sentencepiece_byte_fallback_and_unknown() {
         .build()
         .unwrap();
     assert_eq!(t.encode("x", false).unwrap(), [sp, 0]);
-    assert!(t.warnings().iter().any(|w| w.contains("unknown_token_id")));
+    assert!(
+        t.warnings()
+            .iter()
+            .any(|w| w.message.contains("unknown_token_id"))
+    );
 }
 
 #[test]
@@ -479,7 +483,7 @@ fn empty_eog_set_is_a_warning() {
     assert!(
         t.warnings()
             .iter()
-            .any(|w| w.contains("no end-of-generation"))
+            .any(|w| w.message.contains("no end-of-generation"))
     );
     let t = spm()
         .set("tokenizer.ggml.eot_token_id", V::U32(5000))
@@ -487,7 +491,11 @@ fn empty_eog_set_is_a_warning() {
         .build()
         .unwrap();
     assert_eq!(t.eog(), [2, 16, spm_id("<|end|>")]);
-    assert!(t.warnings().iter().any(|w| w.contains("eot_token_id")));
+    assert!(
+        t.warnings()
+            .iter()
+            .any(|w| w.message.contains("eot_token_id"))
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -560,7 +568,7 @@ fn hf_json_eog_from_generation_and_model_config() {
     assert!(
         t.warnings()
             .iter()
-            .any(|w| w.contains("no end-of-generation"))
+            .any(|w| w.message.contains("no end-of-generation"))
     );
     // Out-of-range and negative ids are dropped with a warning.
     let dir = hf_dir(
@@ -778,7 +786,11 @@ fn fim_pad_repo_and_file_separator_join_the_eog_set() {
         .build()
         .unwrap();
     assert_eq!(t.eog(), [260, 261, 263, 265, 266]);
-    assert!(t.warnings().iter().any(|w| w.contains("fim_sep_token_id")));
+    assert!(
+        t.warnings()
+            .iter()
+            .any(|w| w.message.contains("fim_sep_token_id"))
+    );
 }
 
 #[test]

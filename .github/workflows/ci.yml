@@ -76,18 +76,18 @@ jobs:
       # Tokenizer vocabularies for the reference tests of polypous-pipelines (docs/testing-strategy.md
       # §3.14; owner decision on PR 186): the small entries that need no token. These are llama.cpp's
       # four test vocabularies, the HF files and the hosted vocabulary-only GGUF files of
-      # Mistral v0.3, Phi-3 and Qwen2.5, and the tiny model's tokenizer files with its Q4_K_M GGUF
-      # (the tiny `gguf` fixture's vocabulary), about 35 MB. Not fetched: the gated Llama 3 and
-      # Gemma 2 HF files (no token in CI) and their model GGUF files (4.9 GB, 1.7 GB). Their tests
-      # skip and run locally.
-      - name: Fetch tokenizer vocabularies
+      # Mistral v0.3, Phi-3 and Qwen2.5. Not fetched: the gated Llama 3 and Gemma 2 HF
+      # files (no token in CI) and their model GGUF files (4.9 GB, 1.7 GB). Their tests skip and
+      # run locally. Also every file of the tiny LLM test models (testing-strategy.md §3.13, owner
+      # decision D3 on #150, about 34 MB): the tokenizer fixtures of the tiny model, and the
+      # end-to-end tests of the built-in definitions and `Engine::load`.
+      - name: Fetch tokenizer vocabularies and the tiny LLM models
         run: |
           py=$(command -v python3 || command -v python)
           "$py" tools/reference/fetch_fixtures.py \
             ggml-vocab-llama-bpe ggml-vocab-llama-spm ggml-vocab-qwen2 ggml-vocab-phi-3 \
             'tokenizer-mistral_v03-*' 'tokenizer-phi3-*' 'tokenizer-qwen25-*' \
-            llm-tiny-llama_mha-tokenizer.json llm-tiny-llama_mha-tokenizer_config.json \
-            llm-tiny-llama_mha-q4_k_m.gguf
+            'llm-tiny-*'
 
       - name: Select CPU feature set
         id: features
@@ -156,6 +156,13 @@ jobs:
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-directories: fixtures/cache
+
+      # The tiny LLM test models (testing-strategy.md §3.13, owner decision D3 on #150): their
+      # comparisons with PyTorch run on lavapipe too.
+      - name: Fetch the tiny LLM models
+        run: python3 tools/reference/fetch_fixtures.py 'llm-tiny-*'
 
       - name: Install Mesa lavapipe
         run: |

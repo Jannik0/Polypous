@@ -99,6 +99,7 @@ pub fn validate(
             load: &options.load,
             mode: Mode::Validate,
             components,
+            on_stage: None,
         },
     );
     report.diagnostics.extend(check.diagnostics.clone());

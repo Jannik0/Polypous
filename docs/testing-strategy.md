@@ -1393,7 +1393,7 @@ file's `templates`, so the spec, the copy and the expected values can't drift ap
   `{"definitions": {file name: its components.tokenizer object}, "families": {fixture family: file
   name, or {"gguf": file name, "hf": file name} where the family's sources load through different
   definitions (`mistral_v03`)}}`), each component parsed as the `.polyp`'s tokenizer component is. For every definition
-  that exists in `polyps/` (or as the test copy of `polypous-polyp`), a test checks that its
+  that exists in `polyps/` (`llama.polyp` and `mistral.polyp` since #150), a test checks that its
   tokenizer component equals the copy, so the two can't drift; a family's fixture then tests its
   definition's lists against llama.cpp. A vocabulary built without lists (no definition) has only
   its metadata's EOG ids and token types.

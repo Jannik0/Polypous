@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::diag::{Code, Diagnostic, Diagnostics};
 use crate::limits::{MAX_FILE_BYTES, MAX_REGISTER_FILES};
+use crate::pipeline::ComponentHook;
 use crate::polyp::Polyp;
 use crate::source::ModelSource;
 
@@ -119,6 +120,9 @@ pub struct Selection {
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
     entries: BTreeMap<String, Entry>,
+    /// The ids of the built-ins, also after a registered file replaced one (§4.1: a `polypous.`
+    /// id is reserved unless a built-in with that id exists).
+    builtin_ids: std::collections::BTreeSet<String>,
 }
 
 impl Registry {
@@ -134,15 +138,27 @@ impl Registry {
     ///
     /// [`RegisterError::Invalid`] naming the first invalid built-in.
     pub fn with_builtins(builtins: &[(&str, &[u8])]) -> Result<Registry, RegisterError> {
+        Registry::with_builtins_checked(builtins, None)
+    }
+
+    /// [`Registry::with_builtins`] with the component hook's definition checks (the chat
+    /// templates compile, polyp-format.md §11.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::with_builtins`].
+    pub fn with_builtins_checked(
+        builtins: &[(&str, &[u8])],
+        hook: Option<&dyn ComponentHook>,
+    ) -> Result<Registry, RegisterError> {
         let mut registry = Registry::new();
         for (name, bytes) in builtins {
-            let outcome = Polyp::parse(bytes);
-            let Some(polyp) = outcome.polyp else {
-                return Err(RegisterError::Invalid {
+            let polyp =
+                parse_checked(bytes, hook).map_err(|diagnostics| RegisterError::Invalid {
                     file: Some(PathBuf::from(name)),
-                    diagnostics: outcome.diagnostics,
-                });
-            };
+                    diagnostics,
+                })?;
+            registry.builtin_ids.insert(polyp.id().to_string());
             registry.entries.insert(
                 polyp.id().to_string(),
                 Entry {
@@ -172,6 +188,20 @@ impl Registry {
     /// [`RegisterError::Io`] if a file can't be read; [`RegisterError::Invalid`] if a definition
     /// has an error or the files conflict.
     pub fn register_path(&mut self, path: &Path) -> Result<Registration, RegisterError> {
+        self.register_path_checked(path, None)
+    }
+
+    /// [`Registry::register_path`] with the component hook's definition checks: a chat template
+    /// that doesn't compile is `invalid_component`, and nothing is registered (§7.3, §11.2).
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::register_path`].
+    pub fn register_path_checked(
+        &mut self,
+        path: &Path,
+        hook: Option<&dyn ComponentHook>,
+    ) -> Result<Registration, RegisterError> {
         let io = |p: &Path, e: std::io::Error| RegisterError::Io {
             path: p.to_path_buf(),
             message: e.to_string(),
@@ -213,7 +243,7 @@ impl Registry {
         for f in files {
             items.push((Some(f.clone()), read_capped(&f).map_err(|e| io(&f, e))?));
         }
-        self.register(items)
+        self.register(items, hook)
     }
 
     /// Registers one definition from a string (`register_polyp_json`).
@@ -222,29 +252,36 @@ impl Registry {
     ///
     /// As [`Registry::register_path`].
     pub fn register_json(&mut self, text: &str) -> Result<Registration, RegisterError> {
-        self.register(vec![(None, text.as_bytes().to_vec())])
+        self.register_json_checked(text, None)
+    }
+
+    /// [`Registry::register_json`] with the component hook's definition checks.
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::register_path`].
+    pub fn register_json_checked(
+        &mut self,
+        text: &str,
+        hook: Option<&dyn ComponentHook>,
+    ) -> Result<Registration, RegisterError> {
+        self.register(vec![(None, text.as_bytes().to_vec())], hook)
     }
 
     /// Validates every item first; registers nothing if any fails (§7.3).
     fn register(
         &mut self,
         items: Vec<(Option<PathBuf>, Vec<u8>)>,
+        hook: Option<&dyn ComponentHook>,
     ) -> Result<Registration, RegisterError> {
         let mut parsed: Vec<(Option<PathBuf>, Arc<Polyp>)> = Vec::new();
         for (file, bytes) in &items {
-            let outcome = Polyp::parse(bytes);
-            let Some(polyp) = outcome.polyp else {
-                return Err(RegisterError::Invalid {
+            let polyp =
+                parse_checked(bytes, hook).map_err(|diagnostics| RegisterError::Invalid {
                     file: file.clone(),
-                    diagnostics: outcome.diagnostics,
-                });
-            };
-            if polyp.id().starts_with("polypous.")
-                && !self
-                    .entries
-                    .get(polyp.id())
-                    .is_some_and(|e| e.origin == Origin::Builtin)
-            {
+                    diagnostics,
+                })?;
+            if polyp.id().starts_with("polypous.") && !self.builtin_ids.contains(polyp.id()) {
                 let mut d = Diagnostics::default();
                 d.error(
                     Code::ReservedId,
@@ -484,6 +521,25 @@ impl Registry {
                 )
             })
     }
+}
+
+/// Parses a definition and runs the hook's definition checks; the diagnostics if it has an error.
+fn parse_checked(
+    bytes: &[u8],
+    hook: Option<&dyn ComponentHook>,
+) -> Result<Arc<Polyp>, Diagnostics> {
+    let outcome = Polyp::parse(bytes);
+    let mut diagnostics = outcome.diagnostics;
+    let Some(polyp) = outcome.polyp else {
+        return Err(diagnostics);
+    };
+    if let (Some(hook), Some(c)) = (hook, &polyp.definition().pipeline.components) {
+        hook.check_definition(c, &mut diagnostics);
+        if diagnostics.has_errors() {
+            return Err(diagnostics);
+        }
+    }
+    Ok(polyp)
 }
 
 /// Reads a file, at most one byte more than the file limit (so a huge file is never read whole;

@@ -357,7 +357,9 @@ The engine and the model are independent: a model keeps its device when the engi
   "inputs":  [ {"name": "image", "dtype": "f32", "shape": ["batch", 784]} ],    // declaration order
   "outputs": [ {"name": "logits", "dtype": "f32", "shape": ["batch", 10]} ],    // declaration order
   "state":   [ ],                                 // root-level state entries, expanded names, binding order
-  "params":  [ {"name": "fc1.weight", "dtype": "f32", "shape": [128, 784]} ]   // declaration order
+  "params":  [ {"name": "fc1.weight", "dtype": "f32", "shape": [128, 784],
+                "storage": "f32", "quantized": false} ],  // declaration order; storage and quantized: §1.5
+  "definition": null, "task": null                // §1.5; null for load_graph
 }
 ```
 
@@ -660,6 +662,22 @@ four bytes are `GGUF`; anything else is `UnsupportedModel` ("unknown model forma
    runtime reports each uploaded param to the facade). A cancelled load returns `Cancelled` and
    frees everything it loaded.
 
+Details settled with #150 part A (owner to confirm):
+- The stages map to polyp-format.md §12 as: `open_source` step 1, `select_definition` step 2,
+  `hyperparameters` step 3, `instantiate` steps 4 and 5 (instantiation, then the pipeline contract
+  and its values), `components` step 6, `resolve_weights` step 7, `plan` step 8, `upload_weights`
+  step 9. The device check comes before `open_source` and has no stage.
+- A stage's `warning`s are sent before the next stage starts: the definition's (`unmapped_tensor`,
+  `dequantized_weight`) and, after `components`, the tokenizer's (`eog_empty`,
+  `special_token_ignored`) and the chat template's (`chat_template_error` for a model template that
+  doesn't compile, `chat_template_fallback`, `no_chat_template`).
+- `@load.index_dtype` is `i64` for a load (the graph's token inputs; not a load option).
+- Definition diagnostics put in `context.file` the `.polyp` file when the definition has one (a
+  registered file, or `DefinitionRef` `path`), else the model's path.
+- `ModelInfo.params[].dtype` is the compute dtype, except a `transformer.rope` `freq_factors` param,
+  which is `f32` (graph-ir.md §3.4.1). A model from `load_graph` reports its params' storage from
+  its safetensors file and `quantized: false`.
+
 **`LoadEvent` JSON**, in this order:
 
 ```jsonc
@@ -680,7 +698,9 @@ four bytes are `GGUF`; anything else is `UnsupportedModel` ("unknown model forma
 "file"}`, or null for `load_graph`), `task` (`"text-generation"`, `"graph"`, or null for
 `load_graph`), and on each param `storage` (its storage dtype in the file: `"f32"`, `"f16"`,
 `"bf16"`, `"q8_0"`, `"q4_k"`, `"q5_k"`, `"q6_k"` or a GGUF fallback type's lower-case name) and
-`quantized` (bool: kept quantized on the device, graph-ir.md §2.2).
+`quantized` (bool: kept quantized on the device, graph-ir.md §2.2). In Rust the params are
+`ParamSpec`s (`TensorSpec` plus `storage` and `quantized`); `definition` is `DefinitionInfo` and
+`task` the enum `Task`.
 
 **`TextSessionOptions` JSON.** An object, every field optional, unknown fields rejected:
 
