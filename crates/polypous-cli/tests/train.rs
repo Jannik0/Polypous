@@ -390,7 +390,10 @@ fn help_lists_train() {
     let text = stdout(&output);
     assert!(text.contains("polyp train GRAPH --config FILE"), "{text}");
     assert!(text.contains("polyp train --resume DIR"), "{text}");
-    assert!(text.contains("4 `train` was cancelled"), "{text}");
+    assert!(
+        text.contains("4 `train` or `generate` was cancelled"),
+        "{text}"
+    );
 }
 
 #[test]

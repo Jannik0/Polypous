@@ -7,6 +7,24 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Text generation in the facade (#150 part B, public-api.md §1.5): `Model::text_generation()`,
+  `TextGeneration` (`new_session`, `info`, `tokenize`, `detokenize`, `render_prompt`) and
+  `TextSession` (`generate`, `reset`, `info`, `tokens`, `close`). The facade has its own
+  `TextRequest`, `TextSessionOptions` and `RenderedPrompt` (the JSON of `polypous-pipelines`' types,
+  with `from_json`/`validate` returning `polypous::Error`); the other plain-data types (messages,
+  events, results, infos) are `polypous-pipelines`' own, re-exported (`polypous::text`, the common
+  ones at the crate root). `Model::close` now also closes every session of the model and
+  ends its `TextGeneration` handles (their calls are `InvalidInput` afterwards).
+- `polyp generate <model> (--prompt TEXT | --user TEXT [--system TEXT] | --messages FILE)`
+  (#150 part B): sampling, session and load options, `--parse-special-in-content`, streamed text
+  on stdout, JSON Lines with `--json`, Ctrl-C to cancel (exit code 4), a second Ctrl-C to stop at
+  once (130).
+- `polypous-pipelines`: `TextGenerationInfo` and `ContextInfo` (public-api.md §1.5's
+  `TextGenerationInfo` JSON); `TokenizerKind`, `SpecialToken` and `ChatTemplateOrigin` serialize
+  to their JSON names.
+- `polypous::Task::as_str`.
+- The tiny models' llama.cpp comparisons (testing-strategy.md §3.13,
+  `crates/polypous/tests/llm_tiny_llamacpp.rs`).
 - The built-in definitions `polyps/llama.polyp` (`polypous.llama`: Llama 2, 3, 3.1 and 3.2 from
   GGUF and HF, and Mistral GGUF files) and `polyps/mistral.polyp` (`polypous.mistral`: Mistral from
   HF with its sliding window, and Mistral GGUF files when chosen) (#150 part A, polyp-format.md

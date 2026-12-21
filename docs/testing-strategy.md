@@ -1048,6 +1048,14 @@ calls), argmax in the program for the greedy token. It also tokenizes the prompt
   equal `tokens` (the leading steps whose llama.cpp gap is at least `gap_threshold`; a test that
   stops at the first differing token is enough); the first step's logits have cosine similarity
   ≥ `cosine_min` with `logits`; and, where `compare_top_k` is true, the same top-5 ids.
+  Implemented in `crates/polypous/tests/llm_tiny_llamacpp.rs` (#150 part B): the decoding runs
+  through `TextSession::generate` (`temperature: 0`, `max_tokens: 32`), the logits through
+  `Model::run`. llama.cpp's program decodes 32 tokens without stopping at an end-of-generation id,
+  and `</s>` (id 1, in the EOG set) is among the greedy tokens of `llama_mha`'s F16 `short` prompt
+  (steps 5, 10 and 12): where `generate` stops at an EOG id, that id is compared with the
+  reference's token, and the greedy decoding continues from there through `Model::run` (f16
+  caches as values) for the remaining tokens. The top-5 ids are compared in order (ties to the
+  lowest id).
 
 | Comparison | Rule |
 |---|---|

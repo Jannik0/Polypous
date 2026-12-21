@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use polypous_backend::{DynTensor, TensorError};
 use polypous_formats::safetensors::{
@@ -145,6 +145,16 @@ pub enum Task {
     /// `graph`: used through [`Model::run`].
     #[serde(rename = "graph")]
     Graph,
+}
+
+impl Task {
+    /// `"text-generation"` or `"graph"`, as in JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Task::TextGeneration => "text-generation",
+            Task::Graph => "graph",
+        }
+    }
 }
 
 /// What a loaded [`Model`] is (public-api.md §1.3, "`ModelInfo` JSON", and §1.5).
@@ -509,6 +519,17 @@ struct ModelInner {
     /// What a load with a definition keeps for the task (public-api.md §1.5); `None` for
     /// [`Engine::load_graph`].
     pretrained: Option<crate::pretrained::Pretrained>,
+    /// The task handles and sessions built on the weights ([`Model::attach`]), released by
+    /// [`Model::close`]. The lock also orders `close` against new handles.
+    tasks: Mutex<Vec<Weak<dyn Release>>>,
+}
+
+/// A handle built on a model's weights that [`Model::close`] releases (public-api.md §1.5: every
+/// session of the model fails with `InvalidInput` afterwards): it drops its own reference to the
+/// runtime model and frees what it allocated.
+pub(crate) trait Release: Send + Sync {
+    /// Drops the handle's hold on the weights; later calls on it are `InvalidInput`.
+    fn release(&self);
 }
 
 /// Which list a call value belongs to.
@@ -542,13 +563,12 @@ impl Model {
                 weights,
                 model: RwLock::new(Some(Arc::new(model))),
                 pretrained,
+                tasks: Mutex::new(Vec::new()),
             }),
         }
     }
 
     /// What a load with a definition kept for the task; `None` for a graph model.
-    // Part B of #150 (`text_generation`) reads it; tested here.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn pretrained(&self) -> Option<&crate::pretrained::Pretrained> {
         self.inner.pretrained.as_ref()
     }
@@ -568,6 +588,25 @@ impl Model {
             })
     }
 
+    /// Builds a handle on the runtime model with `make` and registers it, so [`Model::close`]
+    /// releases it. Under the tasks lock, so a `close` either comes before (then this is
+    /// `InvalidInput`) or releases the new handle too.
+    pub(crate) fn attach<T: Release + 'static>(
+        &self,
+        make: impl FnOnce(Arc<polypous_runtime::Model>) -> Result<Arc<T>, Error>,
+    ) -> Result<Arc<T>, Error> {
+        let mut tasks = self
+            .inner
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let made = make(self.runtime()?)?;
+        tasks.retain(|w| w.strong_count() > 0);
+        let weak: Weak<T> = Arc::downgrade(&made);
+        tasks.push(weak);
+        Ok(made)
+    }
+
     /// The device, compute dtype, inputs, outputs, state entries and params.
     pub fn info(&self) -> ModelInfo {
         self.inner.info.clone()
@@ -578,11 +617,24 @@ impl Model {
         self.inner.graph.clone()
     }
 
-    /// Frees the weights now (public-api.md §2 rule 2). Later [`Model::run`] and [`Model::save`]
-    /// calls on any clone fail with [`ErrorKind::InvalidInput`]; calls that are running finish
-    /// first. Idempotent.
+    /// Frees the weights now (public-api.md §2 rule 2), and with them every session's KV caches
+    /// (public-api.md §1.5). Later [`Model::run`] and [`Model::save`] calls on any clone fail with
+    /// [`ErrorKind::InvalidInput`], and so do the calls on the model's
+    /// [`TextGeneration`](crate::TextGeneration) handles and [`TextSession`](crate::TextSession)s
+    /// (their `info` still works); calls that are running finish first, and what they hold is
+    /// freed when they return. Idempotent.
     pub fn close(&self) {
         let _ = guard("model_close", || {
+            let mut tasks = self
+                .inner
+                .tasks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for task in tasks.drain(..) {
+                if let Some(task) = task.upgrade() {
+                    task.release();
+                }
+            }
             let model = self
                 .inner
                 .model

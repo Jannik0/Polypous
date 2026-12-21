@@ -453,11 +453,9 @@ impl LoadEvent {
 /// What a text-generation model keeps from its load for its task (pipelines.md §2): the
 /// tokenizer and chat template in a [`PromptRenderer`], the definition's pipeline values
 /// ([`TextGenerationConfig`]: graph input and output names, context limit and default, request
-/// defaults, sampler kind) and where the template came from. `Model::text_generation` (#150
-/// part B) builds `TextPipeline::new(model.runtime()?, renderer, config)` from it; the load has
+/// defaults, sampler kind) and where the template came from. `Model::text_generation` builds
+/// `TextPipeline::new(model.runtime()?, renderer, config)` from it; the load has
 /// already built that pipeline once, so its graph contract holds.
-// Read by `Model::text_generation` (#150 part B) and by the unit tests.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) struct TextParts {
     /// The tokenizer and chat template.
@@ -469,8 +467,6 @@ pub(crate) struct TextParts {
 }
 
 /// What a model loaded with a definition keeps beyond its weights.
-// Read by `Model::text_generation` (#150 part B) and by the unit tests.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub(crate) struct Pretrained {
     /// The definition's task.

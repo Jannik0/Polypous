@@ -74,7 +74,12 @@ Reference fixtures (Python environment: [docs/dev-environment.md](docs/dev-envir
 `python tools/ci/check_fixtures.py` (size budget, sidecars, no subnormals) and
 `python tools/reference/fetch_fixtures.py` (large fixtures, hash-verified).
 
-Planned, not there yet: `polyp validate polyps/llama.polyp` (M3).
+`.polyp` definitions and text generation (M3):
+
+```bash
+cargo run -p polypous-cli -- validate polyps/llama.polyp                                      # check a definition
+cargo run -p polypous-cli -- generate fixtures/cache/llm-tiny/llama_gqa/llama_gqa-f16.gguf --prompt "Alice was" --temperature 0 --max-tokens 32 --device cpu   # tiny model (fetch_fixtures.py 'llm-tiny-*')
+```
 
 ## Conventions
 

@@ -307,8 +307,9 @@ fn to_value(v: &JsonValue) -> Value {
 // ---- the template of a definition and a model ----
 
 /// Where the template a model uses comes from (public-api.md §1.5 `TextGenerationInfo`
-/// `chat_template`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// `chat_template`). JSON: `"model"`, `"fallback"` or `"inline"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChatTemplateOrigin {
     /// The model's own template.
     Model,

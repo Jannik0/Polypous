@@ -9,13 +9,13 @@
 //! Ctrl-C (SIGINT; Ctrl-C or Ctrl-Break on Windows): the first cancels the run, which finishes its
 //! step, writes a checkpoint if configured and returns its outcome (exit code 4, after the
 //! export); the second ends the process at once with exit code 130, without a checkpoint. The
-//! handler is installed by the CLI only, never by the library (public-api.md §2 rule 9).
+//! handler ([`crate::interrupt`]) is installed by the CLI only, never by the library (public-api.md
+//! §2 rule 9).
 
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use polypous::training::{DatasetConfig, StopReason};
 use polypous::{
@@ -25,10 +25,11 @@ use polypous::{
 
 use crate::graphs::CliError;
 
-/// Exit code of a cancelled run (public-api.md §1.4, "CLI").
-pub(crate) const EXIT_CANCELLED: u8 = 4;
-/// Exit code after a second Ctrl-C: the process ends at once (128 + SIGINT, as shells report it).
-pub(crate) const EXIT_INTERRUPTED: i32 = 130;
+use crate::interrupt::{EXIT_CANCELLED, install_ctrl_c};
+
+/// What the first Ctrl-C prints.
+const CANCELLING: &str =
+    "Cancelling: the current step finishes and a checkpoint is written if configured.";
 
 /// What to train: a new run, or a resume.
 #[derive(Debug, PartialEq, Eq)]
@@ -169,28 +170,6 @@ fn config_dir(path: &Path) -> PathBuf {
     }
 }
 
-/// Installs the Ctrl-C handler: the first cancels `cancel`, the second ends the process.
-fn install_ctrl_c(cancel: &CancellationToken) {
-    let cancel = cancel.clone();
-    let count = AtomicU32::new(0);
-    // `ctrlc` runs this on its own thread, not in the signal handler, so it may print and exit.
-    let result = ctrlc::set_handler(move || {
-        if count.fetch_add(1, Ordering::SeqCst) == 0 {
-            cancel.cancel();
-            eprintln!(
-                "Cancelling: the current step finishes and a checkpoint is written if configured. \
-                 Press Ctrl-C again to stop at once."
-            );
-        } else {
-            eprintln!("Stopped.");
-            std::process::exit(EXIT_INTERRUPTED);
-        }
-    });
-    if let Err(error) = result {
-        tracing::warn!(%error, "could not install the Ctrl-C handler; Ctrl-C ends the process at once");
-    }
-}
-
 /// Runs `polyp train`: prints the events, exports, and returns the exit code.
 pub(crate) fn train(args: &TrainArgs) -> ExitCode {
     let mut out = std::io::stdout().lock();
@@ -273,7 +252,7 @@ fn run(
             options.base_dir = Some(config_dir(config));
             options.weights = weights.clone();
             let engine = Engine::new(engine_config)?;
-            install_ctrl_c(&cancel);
+            install_ctrl_c(&cancel, CANCELLING);
             engine.trainer(&graph_doc, training, options, &cancel)?
         }
         TrainSource::Resume { dir, discard_newer } => {
@@ -281,7 +260,7 @@ fn run(
             options.device = args.device.map(|d| d.to_string());
             options.discard_newer = *discard_newer;
             let engine = Engine::new(engine_config)?;
-            install_ctrl_c(&cancel);
+            install_ctrl_c(&cancel, CANCELLING);
             engine.resume_trainer(dir, options, &cancel)?
         }
     };

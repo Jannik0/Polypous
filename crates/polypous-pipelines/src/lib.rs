@@ -33,9 +33,9 @@ pub mod tokenizer;
 pub use chat::{ChatTemplate, ChatTemplateOrigin, LoadedChatTemplate, RenderVars};
 pub use error::{PipelineError, PipelineErrorKind};
 pub use generate::{
-    ContextOverflow, FinishReason, GenerationDefaults, ResolvedDefaults, StopReason, TextEvent,
-    TextGenerationConfig, TextPipeline, TextResult, TextSession, TextSessionInfo,
-    TextSessionOptions, Timings, Usage,
+    ContextInfo, ContextOverflow, FinishReason, GenerationDefaults, ResolvedDefaults, StopReason,
+    TextEvent, TextGenerationConfig, TextGenerationInfo, TextPipeline, TextResult, TextSession,
+    TextSessionInfo, TextSessionOptions, Timings, Usage,
 };
 pub use hook::{BuiltComponents, ComponentBuilder, TokenizerHook};
 pub use polypous_runtime::CancellationToken;

@@ -150,6 +150,11 @@ jobs:
     runs-on: ubuntu-latest
     # 60 since #150 part A: the tiny LLM tests of D3 brought the job to about 33 minutes on a cold cache.
     timeout-minutes: 60
+    # Line tables only (no full debug info) since #150 part B: with its three new test binaries the
+    # full debug-info build of every Vulkan test binary filled the runner's disk, and the linker
+    # died with a bus error on the last doctests. Backtraces keep file and line.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -203,6 +208,10 @@ jobs:
         env:
           POLYPOUS_TEST_SOFTWARE_VULKAN: "1"
         run: cargo test --workspace --locked ${{ steps.features.outputs.args }} -- --include-ignored --skip mnist --skip long_fuzz --skip long_limit_ --nocapture
+
+      - name: Disk usage
+        if: always()
+        run: df -h . /tmp; du -sh target 2>/dev/null || true
 
       - name: Skip Vulkan tests (feature not available yet)
         if: steps.features.outputs.available != 'true'
