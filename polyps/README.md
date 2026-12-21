@@ -1,14 +1,20 @@
 # Official `.polyp` architecture definitions
 
-This directory holds the architecture-family definitions shipped with Polypous. They are embedded into
-the binary and are also valid standalone files. Format: [docs/specs/polyp-format.md](../docs/specs/polyp-format.md).
+This directory holds the architecture-family definitions shipped with Polypous. They are compiled
+into `polypous-polyp` (`polypous_polyp::builtins::BUILTINS`), validated when an `Engine` is
+created, and are also valid standalone files (`polyp validate polyps/llama.polyp`). Format:
+[docs/specs/polyp-format.md](../docs/specs/polyp-format.md); how the M3 families are written:
+§9.6 there.
+
+| File | Id | Families | Matches | Milestone |
+|---|---|---|---|---|
+| `llama.polyp` | `polypous.llama` | Llama 2, 3, 3.1 and 3.2; also Mistral GGUF files, which the converter writes as `llama` (loaded as full attention, as llama.cpp does) | GGUF `general.architecture` `llama`, HF `model_type` `llama` | M3 (#150) |
+| `mistral.polyp` | `polypous.mistral` | Mistral (HF, with its sliding window; GGUF when chosen explicitly, full attention) | HF `model_type` `mistral` | M3 (#150) |
 
 Planned (see [roadmap](../docs/roadmap.md)):
 
 | File | Families | Milestone |
 |---|---|---|
-| `llama.polyp` | Llama 2/3 (also Mistral GGUF files, which the converter writes as `llama`) | M3 |
-| `mistral.polyp` | Mistral (HF; GGUF when selected explicitly) | M3 |
 | `qwen2.polyp` | Qwen2 / Qwen2.5 | M3 |
 | `gemma2.polyp` | Gemma 2 | M3 |
 | `phi3.polyp` | Phi-3 | M3 |
@@ -16,5 +22,15 @@ Planned (see [roadmap](../docs/roadmap.md)):
 | `sd15.polyp` | Stable Diffusion 1.5 | M6 |
 | `sdxl.polyp` | Stable Diffusion XL | M6 |
 
-Every definition here must have a model reference test ([testing strategy](../docs/testing-strategy.md)).
-Ids use the reserved `polypous.` prefix. License: MIT.
+Rules:
+- Every definition here must have a model reference test ([testing strategy](../docs/testing-strategy.md)):
+  `llama.polyp` and `mistral.polyp` against the tiny LLM models of §3.13
+  (`crates/polypous/tests/llm_tiny.rs`, `crates/polypous-polyp/tests/models.rs`).
+- A new file must be added to `BUILTINS` (`crates/polypous-polyp/src/builtins.rs`); a test checks
+  that every file here is there and validates.
+- Their tokenizer and chat-template components are checked against
+  `crates/polypous-pipelines/tests/data/tokenizer_components.json` and `chat_fallbacks.json`
+  (pipelines.md §2.3.6–§2.3.8, §2.4), so the lists the fixtures test can't drift.
+- No model-specific code (ADR-0016): what a family needs is data here.
+- Ids use the reserved `polypous.` prefix. `requires.polypous` is `>=0.0.0` until the first
+  release. License: MIT.

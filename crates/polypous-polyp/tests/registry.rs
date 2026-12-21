@@ -100,20 +100,65 @@ fn builtins_are_validated_and_can_be_replaced() {
     ));
 }
 
-/// The definitions of `polyps/` (none yet; #150 adds `llama.polyp`) must validate (§7.3).
+/// A `polypous.` id stays registrable after a file replaced its built-in (§4.1: a built-in with
+/// that id exists), and only with a higher version (§7.3).
 #[test]
-fn every_file_of_polyps_validates() {
+fn a_replaced_builtin_can_be_replaced_again() {
+    let mut v = def();
+    set(&mut v, "/id", json!("polypous.min"));
+    let mut r = Registry::with_builtins(&[("min.polyp", v.to_string().as_bytes())]).unwrap();
+    set(&mut v, "/version", json!("1.1.0"));
+    assert_eq!(r.register_json(&v.to_string()).unwrap().registered.len(), 1);
+    set(&mut v, "/version", json!("1.2.0"));
+    let again = r.register_json(&v.to_string()).unwrap();
+    assert_eq!(again.registered[0].replaced.as_deref(), Some("1.1.0"));
+    set(&mut v, "/version", json!("1.0.0"));
+    assert_eq!(r.register_json(&v.to_string()).unwrap().skipped.len(), 1);
+    set(&mut v, "/id", json!("polypous.other"));
+    assert!(matches!(
+        r.register_json(&v.to_string()),
+        Err(RegisterError::Invalid { .. })
+    ));
+}
+
+/// The definitions of `polyps/` must validate, and every one is a built-in (§7.3, §13).
+#[test]
+fn every_file_of_polyps_validates_and_is_built_in() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../polyps");
+    let mut names = Vec::new();
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|x| x == "polyp") {
-            let o = polypous_polyp::polyp::Polyp::parse(&std::fs::read(&path).unwrap());
+            let bytes = std::fs::read(&path).unwrap();
+            let o = polypous_polyp::polyp::Polyp::parse(&bytes);
             assert!(
                 !o.diagnostics.has_errors(),
                 "{}:\n{}",
                 path.display(),
                 o.diagnostics
             );
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let builtin = polypous_polyp::builtins::BUILTINS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("{name} is not in BUILTINS"));
+            assert_eq!(builtin.1, bytes.as_slice(), "{name}");
+            let p = o.polyp.unwrap();
+            assert_eq!(
+                p.id(),
+                format!("polypous.{}", name.trim_end_matches(".polyp"))
+            );
+            names.push(name);
         }
     }
+    names.sort();
+    let builtins: Vec<&str> = polypous_polyp::builtins::BUILTINS
+        .iter()
+        .map(|(n, _)| *n)
+        .collect();
+    assert_eq!(names, builtins);
+    let r = Registry::builtin(None).unwrap();
+    let ids: Vec<&str> = r.entries().map(|e| e.polyp.id()).collect();
+    assert_eq!(ids, ["polypous.llama", "polypous.mistral"]);
+    assert!(r.entries().all(|e| e.origin == Origin::Builtin));
 }

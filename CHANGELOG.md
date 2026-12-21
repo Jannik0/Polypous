@@ -7,6 +7,29 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The built-in definitions `polyps/llama.polyp` (`polypous.llama`: Llama 2, 3, 3.1 and 3.2 from
+  GGUF and HF, and Mistral GGUF files) and `polyps/mistral.polyp` (`polypous.mistral`: Mistral from
+  HF with its sliding window, and Mistral GGUF files when chosen) (#150 part A, polyp-format.md
+  §9.6, §13). They are compiled into `polypous-polyp` (`builtins::BUILTINS`, `Registry::builtin`)
+  and validated when an `Engine` is created, and carry their tokenizer lists, BOS/EOS defaults,
+  pre-tokenizer patterns and fallback chat templates (pipelines.md §2.3.6–§2.3.8, §2.4).
+- Loading pretrained models in the facade (#150 part A, public-api.md §1.5): `Engine::load` with
+  `ModelSource`, `LoadOptions` (device, compute dtype, `KvCacheDtype`, `DefinitionRef`) and
+  `LoadEvent`s (`stage_started` per `LoadStage`, `definition_selected`, `warning`,
+  `weights_progress`, `loaded`), cancellation before each stage and after each uploaded param,
+  and the load errors of §1.5 (a weight type that can't be loaded names the model file and its tensor). The engine's registry: `Engine::register_polyp` (a file or a
+  directory), `Engine::register_polyp_json` and `Engine::polyps`, with `PolypRegistration` and
+  `PolypInfo`; a chat template that doesn't compile is refused at registration
+  (`invalid_component`). `ModelInfo` gains `definition` (`DefinitionInfo`) and `task` (`Task`),
+  and its params are `ParamSpec`s with `storage` and `quantized`. A model loaded with a
+  definition runs through `Model::run` with its KV caches as values; `Model::save` is
+  `UnsupportedOperation` for it.
+- `polypous-pipelines`: `ComponentBuilder` (the component hook of a load, keeping the built
+  tokenizer and chat template as `BuiltComponents`) and `TokenizerWarning` (the tokenizer's
+  warnings with the codes `eog_empty` and `special_token_ignored`).
+- `polypous-polyp`: `Registry::register_path_checked`, `register_json_checked` and
+  `with_builtins_checked` run a component hook's definition checks; `Polyp::check_model` takes a
+  stage hook (`CheckOptions::on_stage`, `Stage`) and reports `ModelCheck::stopped`.
 - The sampler and the generation loop in `polypous-pipelines` (#149 part B, pipelines.md §2.5–§2.8):
   `sampler::sample` (`standard` and `greedy`, in `f64`, ties to the lower id, the draw from the
   Polypous generator); `TextPipeline` and `TextSession`, which runs requests on a runtime session
@@ -608,6 +631,16 @@ All notable changes to Polypous are documented here. The format follows
   budget and sidecars (`tools/ci/check_fixtures.py`) in the "Dependency boundary" job.
 
 ### Changed
+- **Breaking (facade):** `ModelInfo::params` holds `ParamSpec`s (a `TensorSpec` with `storage` and
+  `quantized`) instead of `TensorSpec`s, and `ModelInfo` has the fields `definition` and `task`
+  (null for `Engine::load_graph`); the JSON only gains fields (#150 part A).
+- `polypous-pipelines`: `Tokenizer::warnings` returns `TokenizerWarning`s (code and message)
+  instead of strings.
+- `polypous-polyp`: `CheckOptions` has the field `on_stage` (`CheckOptions::new` for the old
+  defaults); `Registry::builtin` takes the component hook.
+- The test copy `crates/polypous-polyp/tests/data/llama.polyp` is gone (D2 on #150): the tests
+  use `polyps/llama.polyp` and `polyps/mistral.polyp`. CI fetches every `llm-tiny-*` file in the
+  Linux, Windows and lavapipe jobs (D3), so the tiny-model tests run there.
 - **Breaking (Graph IR):** algorithms named after a model get generic names (#230, ADR-0016
   "Naming"). `transformer.rope`'s `style` `neox` is now `rotate_half` and its `scaling` `llama3` is
   now `ntk_by_parts` (NTK-by-parts interpolation, transformers' `rope_type: "llama3"`), with the
@@ -682,6 +715,9 @@ All notable changes to Polypous are documented here. The format follows
   (parsing a `Value` from untrusted input can overflow the stack). Same license (MIT OR Apache-2.0).
 
 ### Fixed
+- A `polypous.` definition whose built-in a registered file had replaced could no longer be
+  registered again (`reserved_id`, "there is no built-in"): the registry now remembers the built-in
+  ids (polyp-format.md §4.1).
 - `polyp devices` no longer prints "not isolated" for a skipped software rasterizer (#121): it was
   never probed, so isolation says nothing about it. The text is now `unavailable: software
   rasterizer skipped (set software_rasterizers to probe it)`; the JSON is unchanged

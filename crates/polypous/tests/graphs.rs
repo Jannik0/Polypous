@@ -337,16 +337,18 @@ fn mlp_runs_with_symbolic_batch_sizes() {
     assert_eq!(
         serde_json::to_value(&info).unwrap(),
         json!({
+            "definition": null,
+            "task": null,
             "device": {"backend": "cpu"},
             "compute_dtype": "f32",
             "inputs": [ {"name": "x", "dtype": "f32", "shape": ["batch", 4]} ],
             "outputs": [ {"name": "y", "dtype": "f32", "shape": ["batch", 2]} ],
             "state": [],
             "params": [
-                {"name": "fc1.weight", "dtype": "f32", "shape": [3, 4]},
-                {"name": "fc1.bias", "dtype": "f32", "shape": [3]},
-                {"name": "fc2.weight", "dtype": "f32", "shape": [2, 3]},
-                {"name": "fc2.bias", "dtype": "f32", "shape": [2]}
+                {"name": "fc1.weight", "dtype": "f32", "shape": [3, 4], "storage": "f32", "quantized": false},
+                {"name": "fc1.bias", "dtype": "f32", "shape": [3], "storage": "f32", "quantized": false},
+                {"name": "fc2.weight", "dtype": "f32", "shape": [2, 3], "storage": "f32", "quantized": false},
+                {"name": "fc2.bias", "dtype": "f32", "shape": [2], "storage": "f32", "quantized": false}
             ]
         })
     );

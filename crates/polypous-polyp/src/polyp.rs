@@ -58,6 +58,24 @@ pub enum Mode {
     Load,
 }
 
+/// A stage of [`Polyp::check_model`] (§12 steps 3–7), as `Engine::load` reports it
+/// (public-api.md §1.5, the `stage_started` load events).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Step 3: hyperparameters, then checks.
+    Hyperparameters,
+    /// Steps 4 and 5: instantiation, the pipeline contract and its values.
+    Instantiate,
+    /// Step 6: the components.
+    Components,
+    /// Step 7: the weight maps.
+    ResolveWeights,
+}
+
+/// Called before each [`Stage`] with the diagnostics so far; `false` stops the checks there
+/// ([`ModelCheck::stopped`]), for a cancelled load.
+pub type StageHook<'a> = &'a dyn Fn(Stage, &Diagnostics) -> bool;
+
 /// Options of [`Polyp::check_model`].
 #[derive(Clone, Copy)]
 pub struct CheckOptions<'a> {
@@ -67,6 +85,20 @@ pub struct CheckOptions<'a> {
     pub mode: Mode,
     /// Builds the tokenizer and compiles the chat template (#148, #149), if available.
     pub components: Option<&'a dyn ComponentHook>,
+    /// Called before each stage, if set.
+    pub on_stage: Option<StageHook<'a>>,
+}
+
+impl<'a> CheckOptions<'a> {
+    /// Options without a component hook or a stage hook.
+    pub fn new(load: &'a LoadValues, mode: Mode) -> CheckOptions<'a> {
+        CheckOptions {
+            load,
+            mode,
+            components: None,
+            on_stage: None,
+        }
+    }
 }
 
 /// One instantiated graph's summary.
@@ -97,6 +129,8 @@ pub struct ModelCheck {
     pub weight_maps: Vec<ResolvedWeightMap>,
     /// Tensors of the model that no rule maps and no pattern ignores.
     pub tensors_unmapped: usize,
+    /// Whether [`CheckOptions::on_stage`] stopped the checks before a stage.
+    pub stopped: bool,
 }
 
 impl ModelCheck {
@@ -259,7 +293,14 @@ impl Polyp {
                 return r;
             }
         }
+        let enter = |stage: Stage, out: &Diagnostics| -> bool {
+            options.on_stage.is_none_or(|hook| hook(stage, out))
+        };
         // Step 3.
+        if !enter(Stage::Hyperparameters, out) {
+            r.stopped = true;
+            return r;
+        }
         let hps = hyper::evaluate(&self.compiled, source, options.load, out);
         r.hyperparameters = hps.ordered.clone();
         if out.has_errors() {
@@ -270,6 +311,10 @@ impl Polyp {
             return r;
         }
         // Step 4.
+        if !enter(Stage::Instantiate, out) {
+            r.stopped = true;
+            return r;
+        }
         let pipeline_graph = self.definition.pipeline.graph.as_str();
         for (name, template) in self.definition.graphs.iter() {
             if !validate && name != pipeline_graph {
@@ -303,6 +348,11 @@ impl Polyp {
             return r;
         }
         // Step 6.
+        if !enter(Stage::Components, &r.diagnostics) {
+            r.stopped = true;
+            return r;
+        }
+        let out = &mut r.diagnostics;
         if let Some(c) = &pl.components {
             pipeline::check_components(c, source, out);
             if !out.has_errors()
@@ -315,6 +365,10 @@ impl Polyp {
             return r;
         }
         // Step 7.
+        if !enter(Stage::ResolveWeights, out) {
+            r.stopped = true;
+            return r;
+        }
         let mut mapped = Mapped::default();
         let mut maps = Vec::new();
         for g in &r.graphs {

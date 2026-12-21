@@ -357,7 +357,9 @@ The engine and the model are independent: a model keeps its device when the engi
   "inputs":  [ {"name": "image", "dtype": "f32", "shape": ["batch", 784]} ],    // declaration order
   "outputs": [ {"name": "logits", "dtype": "f32", "shape": ["batch", 10]} ],    // declaration order
   "state":   [ ],                                 // root-level state entries, expanded names, binding order
-  "params":  [ {"name": "fc1.weight", "dtype": "f32", "shape": [128, 784]} ]   // declaration order
+  "params":  [ {"name": "fc1.weight", "dtype": "f32", "shape": [128, 784],
+                "storage": "f32", "quantized": false} ],  // declaration order; storage and quantized: §1.5
+  "definition": null, "task": null                // §1.5; null for load_graph
 }
 ```
 
@@ -660,6 +662,22 @@ four bytes are `GGUF`; anything else is `UnsupportedModel` ("unknown model forma
    runtime reports each uploaded param to the facade). A cancelled load returns `Cancelled` and
    frees everything it loaded.
 
+Details settled with #150 part A (owner decision on PR 232):
+- The stages map to polyp-format.md §12 as: `open_source` step 1, `select_definition` step 2,
+  `hyperparameters` step 3, `instantiate` steps 4 and 5 (instantiation, then the pipeline contract
+  and its values), `components` step 6, `resolve_weights` step 7, `plan` step 8, `upload_weights`
+  step 9. The device check comes before `open_source` and has no stage.
+- A stage's `warning`s are sent before the next stage starts: the definition's (`unmapped_tensor`,
+  `dequantized_weight`) and, after `components`, the tokenizer's (`eog_empty`,
+  `special_token_ignored`) and the chat template's (`chat_template_error` for a model template that
+  doesn't compile, `chat_template_fallback`, `no_chat_template`).
+- `@load.index_dtype` is `i64` for a load (the graph's token inputs; not a load option).
+- Definition diagnostics put in `context.file` the `.polyp` file when the definition has one (a
+  registered file, or `DefinitionRef` `path`), else the model's path.
+- `ModelInfo.params[].dtype` is the compute dtype, except a `transformer.rope` `freq_factors` param,
+  which is `f32` (graph-ir.md §3.4.1). A model from `load_graph` reports its params' storage from
+  its safetensors file and `quantized: false`.
+
 **`LoadEvent` JSON**, in this order:
 
 ```jsonc
@@ -680,7 +698,9 @@ four bytes are `GGUF`; anything else is `UnsupportedModel` ("unknown model forma
 "file"}`, or null for `load_graph`), `task` (`"text-generation"`, `"graph"`, or null for
 `load_graph`), and on each param `storage` (its storage dtype in the file: `"f32"`, `"f16"`,
 `"bf16"`, `"q8_0"`, `"q4_k"`, `"q5_k"`, `"q6_k"` or a GGUF fallback type's lower-case name) and
-`quantized` (bool: kept quantized on the device, graph-ir.md §2.2).
+`quantized` (bool: kept quantized on the device, graph-ir.md §2.2). In Rust the params are
+`ParamSpec`s (`TensorSpec` plus `storage` and `quantized`); `definition` is `DefinitionInfo` and
+`task` the enum `Task`.
 
 **`TextSessionOptions` JSON.** An object, every field optional, unknown fields rejected:
 
@@ -745,9 +765,11 @@ pointer in `context.pointer`, the `.polyp` file in `context.file` and every diag
 |---|---|---|
 | Device unknown, unavailable or not compiled in | `BackendUnavailable` | `device` |
 | A model file or the `.polyp` can't be read | `Io` | `file` |
-| Unknown model format; a malformed GGUF header or HF JSON file | `UnsupportedModel` (format), `InvalidInput` (malformed) | `file` |
+| Unknown model format | `UnsupportedModel` | `file` |
+| A malformed GGUF header or safetensors header | `InvalidInput` | `file` |
+| A malformed, oversized or missing JSON file of an HF directory (`config.json`, the index; polyp-format.md §6.2: `metadata_type`, `metadata_missing`) | `UnsupportedModel` (owner decision on PR 232) | `file` (the directory), `pointer`, `details` |
 | A GGUF file Polypous doesn't support rather than a broken one: a version other than 2 and 3, a big-endian file, an unknown ggml type id, a split file (formats.md §2.4: `UnsupportedVersion`, `BigEndian`, `UnknownGgmlType`, `SplitFile`) | `UnsupportedModel` | `file`, `tensor` (unknown type id) |
-| A weight stored in a type that can't be loaded: `Q8_1`, `Q8_K`, `Q1_0`, `Q2_0`, `F8_E4M3`, `F64` (runtime.md §2 step 2, quantization.md §1) | `UnsupportedModel` | `tensor`, `file` |
+| A weight stored in a type that can't be loaded: `Q8_1`, `Q8_K`, `Q1_0`, `Q2_0`, `F8_E4M3`, `F64` (runtime.md §2 step 2, quantization.md §1) | `UnsupportedModel` | `tensor` (the file's tensor name), `file`: found when the weight map is resolved (`unsupported_weight_dtype`, polyp-format.md §10.6), `file` follows the rule for definition diagnostics of "Details settled with #150 part A" above; found by the runtime while uploading, `file` is the model file holding the tensor |
 | The definition is invalid; ambiguous or unknown definition; registration failures | `InvalidInput` (polyp-format.md §3.4) | `file`, `pointer`, `details` |
 | No definition matches; the model doesn't fit the definition (metadata, checks, instantiated graph, tensors, dtypes, shapes, tokenizer, chat template); the definition needs a newer Polypous | `UnsupportedModel` (polyp-format.md §3.4) | `file`, `pointer`, `tensor`, `details` |
 | Compute, KV cache or value dtype unsupported by the device | `UnsupportedOperation` | `device`, `node` |

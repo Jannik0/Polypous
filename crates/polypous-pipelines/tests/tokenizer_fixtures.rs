@@ -457,19 +457,23 @@ fixture_tests! {
     llamacpp_phi_3_gguf: "llamacpp_phi_3", "gguf";
 }
 
-/// Every definition that exists (`polyps/*.polyp`, and `polypous-polyp`'s test copy of
-/// `llama.polyp`) has the tokenizer component the test data gives it, so the lists the fixtures
+/// Every definition of `polyps/` has the tokenizer component the test data gives it, so the lists the fixtures
 /// test can't drift from the definitions (testing-strategy.md §3.14). Every fixture family has a
 /// definition in the test data.
 #[test]
 fn definitions_match_the_test_data() {
     let c = components();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(repo().join("polyps"))
+    let files: Vec<PathBuf> = std::fs::read_dir(repo().join("polyps"))
         .expect("polyps/")
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "polyp"))
         .collect();
-    files.push(repo().join("crates/polypous-polyp/tests/data/llama.polyp"));
+    let mut names: Vec<&str> = files
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["llama.polyp", "mistral.polyp"]);
     for path in &files {
         let name = path.file_name().and_then(|n| n.to_str()).expect("name");
         let bytes = std::fs::read(path).expect("read");

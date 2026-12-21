@@ -176,6 +176,13 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// A handle of a graph that is already valid (an instantiated `.polyp` template).
+    pub(crate) fn from_ir(graph: polypous_ir::Graph) -> Graph {
+        Graph {
+            inner: Arc::new(graph),
+        }
+    }
+
     fn from_bytes(bytes: &[u8]) -> Result<Graph, Error> {
         let outcome = polypous_ir::load(bytes, &polypous_ir::ValidateOptions::default());
         match outcome.graph {

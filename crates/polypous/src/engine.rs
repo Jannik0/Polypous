@@ -126,6 +126,9 @@ pub struct Engine {
 struct EngineInner {
     config: EngineConfig,
     state: RwLock<EngineState>,
+    /// The `.polyp` definitions: the built-ins and what the app registered (polyp-format.md
+    /// §7.3). Per engine: no global state.
+    registry: RwLock<polypous_polyp::registry::Registry>,
 }
 
 /// What the engine knows about its devices. Replaced whole, so a panic can't leave it half
@@ -191,6 +194,7 @@ impl Engine {
         discover: Box<Discovery>,
     ) -> Result<Engine, Error> {
         guard("engine_new", || {
+            let registry = crate::pretrained::builtin_registry()?;
             let state = EngineState::new(discover(&config)?);
             restrict_vulkan_open_set(&state.devices);
             log_primary(&state);
@@ -198,9 +202,15 @@ impl Engine {
                 inner: Arc::new(EngineInner {
                     config,
                     state: RwLock::new(state),
+                    registry: RwLock::new(registry),
                 }),
             })
         })
+    }
+
+    /// The engine's definition registry (polyp-format.md §7.3).
+    pub(crate) fn registry(&self) -> &RwLock<polypous_polyp::registry::Registry> {
+        &self.inner.registry
     }
 
     /// The configuration this engine was created with.

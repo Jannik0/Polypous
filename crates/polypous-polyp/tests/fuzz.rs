@@ -44,12 +44,11 @@ impl Rng {
 }
 
 fn seeds() -> Vec<String> {
-    let llama = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/llama.polyp"
-    ))
-    .unwrap();
-    vec![def().to_string(), text_def().to_string(), llama]
+    let mut seeds = vec![def().to_string(), text_def().to_string()];
+    for (_, bytes) in polypous_polyp::builtins::BUILTINS {
+        seeds.push(String::from_utf8(bytes.to_vec()).unwrap());
+    }
+    seeds
 }
 
 const FRAGMENTS: &[&str] = &[
@@ -235,6 +234,7 @@ fn exercise(bytes: &[u8], source: &ModelSource) {
                 load: &load,
                 mode: Mode::Validate,
                 components: None,
+                on_stage: None,
             },
         );
         let _ = p.check_model(
@@ -243,6 +243,7 @@ fn exercise(bytes: &[u8], source: &ModelSource) {
                 load: &load,
                 mode: Mode::Load,
                 components: None,
+                on_stage: None,
             },
         );
     }

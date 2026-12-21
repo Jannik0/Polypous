@@ -35,6 +35,7 @@ mod error;
 mod graph;
 mod model;
 pub mod polyp;
+mod pretrained;
 pub mod probe;
 mod tensor;
 pub mod tensor_file;
@@ -48,8 +49,14 @@ pub use device::{
 pub use engine::{Engine, EngineConfig};
 pub use error::{Error, ErrorContext, ErrorKind};
 pub use graph::{Diagnostic, Graph, GraphValidateOptions, ValidationReport};
-pub use model::{Dim, GraphLoadOptions, Model, ModelInfo, RunOutput, TensorSpec};
+pub use model::{
+    DefinitionInfo, Dim, GraphLoadOptions, Model, ModelInfo, ParamSpec, RunOutput, Task, TensorSpec,
+};
 pub use polyp::{ModelFormat, ModelSource};
+pub use pretrained::{
+    DefinitionRef, KvCacheDtype, LoadEvent, LoadOptions, LoadStage, PolypInfo, PolypOrigin,
+    PolypRegistered, PolypRegistration, PolypSkipped,
+};
 pub use probe::{Isolation, ProbeEvent, ProbeOptions, ProbeReport};
 pub use tensor::{ComputeDtype, Dtype, NamedTensor, TensorData};
 pub use training::{

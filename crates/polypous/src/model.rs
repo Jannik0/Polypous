@@ -98,10 +98,63 @@ pub struct TensorSpec {
     pub shape: Vec<Dim>,
 }
 
-/// What a loaded [`Model`] is (public-api.md §1.3, "`ModelInfo` JSON").
+/// A declared param of a loaded [`Model`]: its name, dtype and shape as a [`TensorSpec`], and how
+/// it is stored (public-api.md §1.5, "`ModelInfo` JSON").
+///
+/// JSON: `{"name":"layers.0.attn_q.weight","dtype":"f32","shape":[256,256],"storage":"q4_k",
+/// "quantized":true}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ParamSpec {
+    /// The name.
+    pub name: String,
+    /// The compute dtype (a `transformer.rope` `freq_factors` param is `f32`).
+    pub dtype: Dtype,
+    /// The declared shape.
+    pub shape: Vec<Dim>,
+    /// The storage dtype in the file: `"f32"`, `"f16"`, `"bf16"`, `"q8_0"`, `"q4_k"`, `"q5_k"`,
+    /// `"q6_k"` or a GGUF fallback type's lower-case name.
+    pub storage: String,
+    /// Whether it is kept quantized on the device (graph-ir.md §2.2).
+    pub quantized: bool,
+}
+
+/// The definition a model was loaded with (public-api.md §1.5): `{"id", "version", "origin",
+/// "file"}`, `origin` `"builtin"`, `"registered"` or `"file"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DefinitionInfo {
+    /// `id`.
+    pub id: String,
+    /// `version`.
+    pub version: String,
+    /// Where it came from.
+    pub origin: crate::pretrained::PolypOrigin,
+    /// The `.polyp` file, or null (a built-in or a string).
+    pub file: Option<PathBuf>,
+}
+
+/// The task of a model loaded with a definition (polyp-format.md §11.1). JSON: `"text-generation"`
+/// or `"graph"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Task {
+    /// `text-generation` (pipelines.md §2).
+    #[serde(rename = "text-generation")]
+    TextGeneration,
+    /// `graph`: used through [`Model::run`].
+    #[serde(rename = "graph")]
+    Graph,
+}
+
+/// What a loaded [`Model`] is (public-api.md §1.3, "`ModelInfo` JSON", and §1.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ModelInfo {
+    /// The definition of a model loaded with [`Engine::load`]; null for [`Engine::load_graph`].
+    pub definition: Option<DefinitionInfo>,
+    /// The definition's task; null for [`Engine::load_graph`].
+    pub task: Option<Task>,
     /// The device the model runs on.
     pub device: DeviceId,
     /// The compute dtype.
@@ -113,8 +166,8 @@ pub struct ModelInfo {
     /// Root-level state entries (expanded names), in binding order: what
     /// [`Model::run`] takes and returns as `state`.
     pub state: Vec<TensorSpec>,
-    /// Declared params, in declaration order, in the compute dtype.
-    pub params: Vec<TensorSpec>,
+    /// Declared params, in declaration order, in the compute dtype, with their storage.
+    pub params: Vec<ParamSpec>,
 }
 
 /// The result of [`Model::run`].
@@ -139,11 +192,11 @@ impl RunOutput {
     }
 }
 
-fn cancelled() -> Error {
+pub(crate) fn cancelled() -> Error {
     Error::new(ErrorKind::Cancelled, "The operation was cancelled.")
 }
 
-fn check_cancel(cancel: &CancellationToken) -> Result<(), Error> {
+pub(crate) fn check_cancel(cancel: &CancellationToken) -> Result<(), Error> {
     if cancel.is_cancelled() {
         Err(cancelled())
     } else {
@@ -163,7 +216,7 @@ pub(crate) fn sentence(text: String) -> String {
 /// Maps a runtime error to the facade's error (public-api.md §1.3, "Error mapping"): the kind of
 /// [`RuntimeError::kind`], `prefix` and the runtime's description as the message, and the node,
 /// tensor, file and device in `context`. `weights` is the weight file of a load, if any.
-fn runtime_error(prefix: &str, error: RuntimeError, weights: Option<&Path>) -> Error {
+pub(crate) fn runtime_error(prefix: &str, error: RuntimeError, weights: Option<&Path>) -> Error {
     use polypous_runtime::ErrorKind as Rk;
     let kind = match error.kind() {
         Rk::InvalidInput => ErrorKind::InvalidInput,
@@ -282,10 +335,19 @@ fn spec_of(value: &polypous_ir::NamedValue) -> TensorSpec {
     }
 }
 
-fn model_info(graph: &polypous_ir::Graph, plan: &Plan) -> ModelInfo {
+/// The [`ModelInfo`] of a loaded graph: `storage` gives a param's storage dtype name and whether
+/// it is kept quantized.
+pub(crate) fn model_info(
+    graph: &polypous_ir::Graph,
+    model: &polypous_runtime::Model,
+    storage: &dyn Fn(&str) -> String,
+) -> ModelInfo {
+    let plan = model.plan();
     let analysis = plan.analysis();
     let compute_dtype = ComputeDtype::from_ir(plan.compute_dtype());
     ModelInfo {
+        definition: None,
+        task: None,
         device: device::from_backend_id(plan.device()),
         compute_dtype,
         inputs: analysis.inputs.iter().map(spec_of).collect(),
@@ -294,9 +356,15 @@ fn model_info(graph: &polypous_ir::Graph, plan: &Plan) -> ModelInfo {
         params: graph
             .params
             .iter()
-            .map(|param| TensorSpec {
+            .map(|param| ParamSpec {
                 name: param.name.clone(),
-                dtype: compute_dtype.dtype(),
+                dtype: if model.freq_factors(&param.name).is_some() {
+                    Dtype::F32
+                } else {
+                    compute_dtype.dtype()
+                },
+                storage: storage(&param.name),
+                quantized: model.quantized_param(&param.name).is_some(),
                 shape: param
                     .shape
                     .iter()
@@ -335,7 +403,7 @@ impl Engine {
     }
 
     /// The device a load uses ([`Engine::pick_device`]), as a load error.
-    fn load_device(&self, requested: Option<DeviceId>) -> Result<DeviceId, Error> {
+    pub(crate) fn load_device(&self, requested: Option<DeviceId>) -> Result<DeviceId, Error> {
         self.pick_device(requested).map_err(|(id, why)| {
             Error::new(
                 ErrorKind::BackendUnavailable,
@@ -377,34 +445,46 @@ impl Engine {
                 .map_err(|error| runtime_error(PREFIX, error, None))?;
             check_cancel(cancel)?;
             let weights = options.weights.as_deref();
-            let model = match weights {
+            let (model, file) = match weights {
                 Some(path) => {
                     let file = WeightFile::open(path)
                         .map_err(|error| runtime_error(PREFIX, error, Some(path)))?;
                     check_cancel(cancel)?;
-                    polypous_runtime::Model::load(plan, &file)
-                        .map_err(|error| runtime_error(PREFIX, error, Some(path)))?
+                    let model = polypous_runtime::Model::load(plan, &file)
+                        .map_err(|error| runtime_error(PREFIX, error, Some(path)))?;
+                    (model, Some(file))
                 }
-                None => polypous_runtime::Model::without_weights(plan)
-                    .map_err(|error| runtime_error(PREFIX, error, None))?,
+                None => (
+                    polypous_runtime::Model::without_weights(plan)
+                        .map_err(|error| runtime_error(PREFIX, error, None))?,
+                    None,
+                ),
             };
             // Dropping `model` frees its weights.
             check_cancel(cancel)?;
-            let info = model_info(graph.ir(), model.plan());
+            let storage = |name: &str| -> String {
+                let dtype = match &file {
+                    Some(WeightFile::Single(f)) => f.tensor(name).ok().map(|t| t.dtype()),
+                    Some(WeightFile::Sharded(f)) => f.tensor(name).ok().map(|t| t.dtype()),
+                    None => None,
+                };
+                dtype.map_or_else(String::new, |d| d.name().to_ascii_lowercase())
+            };
+            let info = model_info(graph.ir(), &model, &storage);
+            drop(file);
             tracing::info!(
                 device = %device,
                 compute_dtype = %options.compute_dtype,
                 params = info.params.len(),
                 "loaded a graph"
             );
-            Ok(Model {
-                inner: Arc::new(ModelInner {
-                    graph: graph.clone(),
-                    info,
-                    weights: options.weights,
-                    model: RwLock::new(Some(Arc::new(model))),
-                }),
-            })
+            Ok(Model::new(
+                graph.clone(),
+                info,
+                options.weights,
+                model,
+                None,
+            ))
         })
     }
 }
@@ -426,6 +506,9 @@ struct ModelInner {
     weights: Option<PathBuf>,
     /// `None` after `close`. Calls hold their own `Arc`, so `close` never waits for them.
     model: RwLock<Option<Arc<polypous_runtime::Model>>>,
+    /// What a load with a definition keeps for the task (public-api.md §1.5); `None` for
+    /// [`Engine::load_graph`].
+    pretrained: Option<crate::pretrained::Pretrained>,
 }
 
 /// Which list a call value belongs to.
@@ -445,7 +528,33 @@ impl ValueKind {
 }
 
 impl Model {
-    fn runtime(&self) -> Result<Arc<polypous_runtime::Model>, Error> {
+    pub(crate) fn new(
+        graph: Graph,
+        info: ModelInfo,
+        weights: Option<PathBuf>,
+        model: polypous_runtime::Model,
+        pretrained: Option<crate::pretrained::Pretrained>,
+    ) -> Model {
+        Model {
+            inner: Arc::new(ModelInner {
+                graph,
+                info,
+                weights,
+                model: RwLock::new(Some(Arc::new(model))),
+                pretrained,
+            }),
+        }
+    }
+
+    /// What a load with a definition kept for the task; `None` for a graph model.
+    // Part B of #150 (`text_generation`) reads it; tested here.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn pretrained(&self) -> Option<&crate::pretrained::Pretrained> {
+        self.inner.pretrained.as_ref()
+    }
+
+    /// The runtime model, for a task handle built on it (`InvalidInput` once closed).
+    pub(crate) fn runtime(&self) -> Result<Arc<polypous_runtime::Model>, Error> {
         self.inner
             .model
             .read()
@@ -610,7 +719,9 @@ impl Model {
     ///
     /// [`ErrorKind::Io`] if a file can't be read or written (`context.file`);
     /// [`ErrorKind::InvalidInput`] if the original weight file no longer holds an unused param with
-    /// its declared shape and a float storage, or the model was closed; [`ErrorKind::Backend`].
+    /// its declared shape and a float storage, or the model was closed; [`ErrorKind::Backend`];
+    /// [`ErrorKind::UnsupportedOperation`] for a model loaded with [`Engine::load`] (public-api.md
+    /// §1.5: its params may be quantized).
     pub fn save(
         &self,
         graph_path: impl AsRef<Path>,
@@ -620,6 +731,14 @@ impl Model {
         let weights_path = weights_path.as_ref();
         guard("model_save", || {
             const PREFIX: &str = "Could not save the model";
+            if self.inner.pretrained.is_some() {
+                // public-api.md §1.5: its params may be quantized, and its graph is an
+                // instantiated template.
+                return Err(Error::new(
+                    ErrorKind::UnsupportedOperation,
+                    format!("{PREFIX}: a model loaded with a definition can't be saved."),
+                ));
+            }
             let model = self.runtime()?;
             let params = &self.inner.graph.ir().params;
             // (name, storage dtype, shape, bytes) of every param, in declaration order.

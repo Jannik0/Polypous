@@ -7,7 +7,8 @@
 //!   [`polyp::Polyp::check_model`]: §12 steps 3–7 against a model (hyperparameters and checks,
 //!   instantiation, the pipeline contract, components, the resolved weight maps).
 //! - [`validate::validate`]: `polyp validate` (§13).
-//! - [`registry::Registry`]: an engine's definitions, resolution by request or `match` (§7).
+//! - [`registry::Registry`]: an engine's definitions, resolution by request or `match` (§7), and
+//!   [`builtins::BUILTINS`], the files of `polyps/` compiled in (§7.3).
 //! - [`source::ModelSource`]: a GGUF file or an HF directory, headers only (§6).
 //! - [`weights::ResolvedWeightMap`]: what the runtime loads (§10.7), and
 //!   [`weights::apply_host_transform`].
@@ -24,6 +25,7 @@
 // of internal steps; it is returned by value on the cold error path, so its size doesn't matter.
 #![allow(clippy::result_large_err)]
 
+pub mod builtins;
 pub(crate) mod check;
 pub mod diag;
 pub mod expr;

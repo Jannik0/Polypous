@@ -16,7 +16,7 @@ const EXIT_USAGE: i32 = 2;
 const EXIT_INVALID: i32 = 3;
 
 fn llama_polyp() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../polypous-polyp/tests/data/llama.polyp")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../polyps/llama.polyp")
 }
 
 fn dir(name: &str) -> PathBuf {
@@ -89,7 +89,7 @@ fn a_valid_definition() {
     assert_eq!(report["valid"], true);
     assert_eq!(
         report["definition"],
-        json!({ "id": "test.llama", "version": "1.0.0" })
+        json!({ "id": "polypous.llama", "version": "1.0.0" })
     );
     assert_eq!(report["model"], Value::Null);
 }
@@ -253,4 +253,68 @@ fn tiny_models_when_fetched() {
         "{}",
         stdout(&out)
     );
+}
+
+/// Both shipped definitions (`polyps/llama.polyp`, `polyps/mistral.polyp`) pass `polyp validate`
+/// without `--weights`, and with `--weights` on every tiny model file that loads through them:
+/// `llama.polyp` with every GGUF file and the Llama HF checkpoints, `mistral.polyp` with
+/// `mistral_swa`'s HF checkpoint (matched) and its GGUF files (chosen explicitly: valid with a
+/// `not_matched` warning, polyp-format.md §9.6).
+#[test]
+fn both_definitions_validate_on_the_tiny_models() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let llama = root.join("polyps/llama.polyp");
+    let mistral = root.join("polyps/mistral.polyp");
+    for def in [&llama, &mistral] {
+        let out = polyp(&["validate", def.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    }
+    let cache = root.join("fixtures/cache/llm-tiny");
+    let models = ["llama_mha", "llama_gqa", "mistral_swa"];
+    let types = ["f16", "q8_0", "q4_k_m", "q5_k_m", "q6_k"];
+    let mut runs: Vec<(&PathBuf, PathBuf, bool)> = Vec::new();
+    for m in models {
+        for t in types {
+            let f = cache.join(m).join(format!("{m}-{t}.gguf"));
+            runs.push((&llama, f.clone(), true));
+            if m == "mistral_swa" {
+                runs.push((&mistral, f, false));
+            }
+        }
+        let dir = cache.join(m);
+        runs.push((
+            if m == "mistral_swa" { &mistral } else { &llama },
+            dir,
+            true,
+        ));
+    }
+    if runs
+        .iter()
+        .any(|(_, p, _)| !p.exists() || (p.is_dir() && !p.join("model.safetensors").exists()))
+    {
+        eprintln!(
+            "SKIPPED: fixtures/cache/llm-tiny not fetched (python tools/reference/fetch_fixtures.py 'llm-tiny-*')"
+        );
+        return;
+    }
+    for (def, model, matched) in &runs {
+        let out = polyp(&[
+            "validate",
+            def.to_str().unwrap(),
+            "--weights",
+            model.to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{} {}: {}",
+            def.display(),
+            model.display(),
+            stdout(&out)
+        );
+        let report: Value = serde_json::from_str(&stdout(&out)).unwrap();
+        assert_eq!(report["valid"], true);
+        assert_eq!(report["model"]["matched"], *matched, "{}", model.display());
+    }
 }

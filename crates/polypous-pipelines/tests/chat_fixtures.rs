@@ -328,18 +328,22 @@ fn fallbacks_render_like_the_model_templates() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Every definition that exists (`polyps/*.polyp` and `polypous-polyp`'s test copy of
-/// `llama.polyp`) has the chat-template component of the test data, so the tested fallbacks can't
+/// Every definition of `polyps/` has the chat-template component of the test data, so the tested fallbacks can't
 /// drift from the definitions (testing-strategy.md §3.14).
 #[test]
 fn definitions_match_the_fallback_test_data() {
     let defs = fallback_components();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(repo().join("polyps"))
+    let files: Vec<PathBuf> = std::fs::read_dir(repo().join("polyps"))
         .expect("polyps/")
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "polyp"))
         .collect();
-    files.push(repo().join("crates/polypous-polyp/tests/data/llama.polyp"));
+    let mut names: Vec<&str> = files
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["llama.polyp", "mistral.polyp"]);
     for path in &files {
         let name = path.file_name().and_then(|n| n.to_str()).expect("name");
         let outcome = Polyp::parse(&std::fs::read(path).expect("read"));

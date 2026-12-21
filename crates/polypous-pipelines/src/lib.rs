@@ -37,11 +37,11 @@ pub use generate::{
     TextGenerationConfig, TextPipeline, TextResult, TextSession, TextSessionInfo,
     TextSessionOptions, Timings, Usage,
 };
-pub use hook::TokenizerHook;
+pub use hook::{BuiltComponents, ComponentBuilder, TokenizerHook};
 pub use polypous_runtime::CancellationToken;
 pub use prompt::PromptRenderer;
 pub use request::{JsonNumber, JsonValue, Message, RenderedPrompt, TextInput, TextRequest};
 pub use sampler::{SamplerKind, SamplerParams};
 pub use tokenizer::{
-    Detokenizer, Fragment, SpecialToken, Tokenizer, TokenizerError, TokenizerKind,
+    Detokenizer, Fragment, SpecialToken, Tokenizer, TokenizerError, TokenizerKind, TokenizerWarning,
 };

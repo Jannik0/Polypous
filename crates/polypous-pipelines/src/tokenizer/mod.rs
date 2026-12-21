@@ -168,7 +168,7 @@ struct Common {
     /// Which leading spaces the reply drops (§2.3.5).
     strip: Strip,
     /// Warnings found while building (ignored ids, an empty EOG set), also logged.
-    warnings: Vec<String>,
+    warnings: Vec<TokenizerWarning>,
 }
 
 enum Engine {
@@ -286,7 +286,7 @@ impl Tokenizer {
 
     fn new(common: Common, engine: Engine) -> Tokenizer {
         for w in &common.warnings {
-            tracing::warn!("tokenizer: {w}");
+            tracing::warn!("tokenizer: {}", w.message);
         }
         Tokenizer {
             inner: Arc::new(Inner { common, engine }),
@@ -347,7 +347,7 @@ impl Tokenizer {
     }
 
     /// Warnings found while building (ids ≥ `n_vocab` that were ignored, an empty EOG set).
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[TokenizerWarning] {
         &self.inner.common.warnings
     }
 
@@ -641,24 +641,49 @@ fn byte_token(text: &str) -> Option<u8> {
     u8::from_str_radix(hex, 16).ok()
 }
 
+/// A warning found while building a tokenizer, with the code of public-api.md §1.5's load
+/// `warning` events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenizerWarning {
+    /// [`TokenizerWarning::EOG_EMPTY`] or [`TokenizerWarning::SPECIAL_TOKEN_IGNORED`].
+    pub code: &'static str,
+    /// A human-readable description.
+    pub message: String,
+}
+
+impl TokenizerWarning {
+    /// The tokenizer has no end-of-generation token (§2.3.4).
+    pub const EOG_EMPTY: &'static str = "eog_empty";
+    /// A special-token id of the file is not below `n_vocab` and is ignored (§2.3.1).
+    pub const SPECIAL_TOKEN_IGNORED: &'static str = "special_token_ignored";
+
+    pub(crate) fn special_token_ignored(message: String) -> TokenizerWarning {
+        TokenizerWarning {
+            code: Self::SPECIAL_TOKEN_IGNORED,
+            message,
+        }
+    }
+}
+
 /// Sorts and dedups the EOG ids, drops ids ≥ `n_vocab` with a warning, and warns when the set is
 /// empty (§2.3.4).
-fn finish_eog(mut ids: Vec<i128>, n_vocab: u32, warnings: &mut Vec<String>) -> Vec<u32> {
+fn finish_eog(mut ids: Vec<i128>, n_vocab: u32, warnings: &mut Vec<TokenizerWarning>) -> Vec<u32> {
     ids.sort_unstable();
     ids.dedup();
     let mut out = Vec::new();
     for id in ids {
         match u32::try_from(id) {
             Ok(v) if v < n_vocab => out.push(v),
-            _ => warnings.push(format!(
+            _ => warnings.push(TokenizerWarning::special_token_ignored(format!(
                 "end-of-generation id {id} is not below n_vocab {n_vocab}; ignored"
-            )),
+            ))),
         }
     }
     if out.is_empty() {
-        warnings.push(
-            "the tokenizer has no end-of-generation token; generation stops only by max_tokens, a stop string or a full context".into(),
-        );
+        warnings.push(TokenizerWarning {
+            code: TokenizerWarning::EOG_EMPTY,
+            message: "the tokenizer has no end-of-generation token; generation stops only by max_tokens, a stop string or a full context".into(),
+        });
     }
     out
 }
