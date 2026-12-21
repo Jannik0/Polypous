@@ -798,13 +798,17 @@ Details settled with #150 part B (**for the owner to confirm**, PR of #150 part 
   prefix, a pipeline message's leading `The` is lowercased (`Text generation failed: the session
   is busy.`). A pipeline error's diagnostic code (`chat_template_error`, `unsupported_tokenizer`)
   starts `context.details` (`chat_template_error: …`).
-- **JSON readers.** The plain-data types are `polypous-pipelines`' (re-exported, owner decision D3
-  of #149), so their own `from_json` returns that crate's `PipelineError`. For §2 rule 7 the facade
-  adds `polypous::text::request_from_json`, `session_options_from_json` and
-  `rendered_prompt_from_json`, which return `polypous::Error` (`InvalidInput`, prefix `The input is
-  not valid: …`, operations `text_request_from_json`, `text_session_options_from_json`,
-  `rendered_prompt_from_json`), and `impl From<PipelineError> for Error` (same kind and context, the
-  message unchanged). Wrappers use the facade's readers.
+- **The input types are the facade's own** (lead's decision, as `training.rs` does in M2):
+  `TextRequest`, `TextSessionOptions` and `RenderedPrompt` are `polypous` types with the same public
+  fields and the same JSON as `polypous-pipelines`' (a test checks the JSON byte for byte both
+  ways), converting to and from them, so that no public facade path returns `PipelineError`.
+  `TextRequest::from_json` (`text_request_from_json`, `The request is not valid: …`),
+  `TextRequest::validate` (`text_request_validate`, same prefix) and `TextSessionOptions::from_json`
+  (`text_session_options_from_json`, `The session options are not valid: …`) return
+  `polypous::Error`; `RenderedPrompt` is an output and has `to_json` only. The other plain-data
+  types (`Message`, `TextInput`, `TextEvent`, `TextResult`, `TextGenerationInfo`,
+  `TextSessionInfo` and the nested ones) have no fallible method and are re-exported unchanged
+  (owner decision D3 of #149).
 - `TextGenerationInfo.eog` is sorted without duplicates; `chat_template` is null when the model
   has no usable template and no fallback.
 

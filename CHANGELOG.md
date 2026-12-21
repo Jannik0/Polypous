@@ -9,11 +9,11 @@ All notable changes to Polypous are documented here. The format follows
 ### Added
 - Text generation in the facade (#150 part B, public-api.md §1.5): `Model::text_generation()`,
   `TextGeneration` (`new_session`, `info`, `tokenize`, `detokenize`, `render_prompt`) and
-  `TextSession` (`generate`, `reset`, `info`, `tokens`, `close`). The requests, messages, events,
-  results, options and infos are `polypous-pipelines`' types, re-exported (`polypous::text`, the
-  common ones at the crate root), with `polypous::text::request_from_json`,
-  `session_options_from_json` and `rendered_prompt_from_json` returning `polypous::Error`, and
-  `From<PipelineError> for Error`. `Model::close` now also closes every session of the model and
+  `TextSession` (`generate`, `reset`, `info`, `tokens`, `close`). The facade has its own
+  `TextRequest`, `TextSessionOptions` and `RenderedPrompt` (the JSON of `polypous-pipelines`' types,
+  with `from_json`/`validate` returning `polypous::Error`); the other plain-data types (messages,
+  events, results, infos) are `polypous-pipelines`' own, re-exported (`polypous::text`, the common
+  ones at the crate root). `Model::close` now also closes every session of the model and
   ends its `TextGeneration` handles (their calls are `InvalidInput` afterwards).
 - `polyp generate <model> (--prompt TEXT | --user TEXT [--system TEXT] | --messages FILE)`
   (#150 part B): sampling, session and load options, `--parse-special-in-content`, streamed text

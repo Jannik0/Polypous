@@ -3,17 +3,20 @@
 //!
 //! A thin layer over `polypous-pipelines`, which owns every behavior: rendering and tokenizing
 //! the prompt, fitting it, prefix reuse, chunked prefill, sampling, streaming, stop strings,
-//! cancellation and the failures of pipelines.md §2.6.6. The plain-data types (requests, messages,
-//! events, results, options and infos) are `polypous-pipelines`' own, re-exported unchanged here
-//! (owner decision D3 of #149). The facade adds:
+//! cancellation and the failures of pipelines.md §2.6.6. The plain-data types without a fallible
+//! method (messages, events, results, infos and the nested types) are `polypous-pipelines`' own,
+//! re-exported unchanged here (owner decision D3 of #149, as `training.rs` does for
+//! `polypous-train`). The facade adds:
 //!
 //! - the handles [`TextGeneration`] and [`TextSession`] (`Arc` inside, `Send + Sync + 'static`);
 //! - the closed state of the model: [`Model::close`] releases every text-generation handle and
 //!   session of the model (see "Closing" below), and each call checks it first;
 //! - the error mapping: `PipelineError`'s kinds 1:1 to [`ErrorKind`], every context field, the
 //!   message prefixes and `context.operation` of public-api.md §1.5 (`pipeline_error`);
-//! - the JSON readers that return [`Error`] ([`request_from_json`],
-//!   [`session_options_from_json`], [`rendered_prompt_from_json`]);
+//! - its own types for the inputs whose methods return an error: [`TextRequest`],
+//!   [`TextSessionOptions`] and [`RenderedPrompt`], with the same fields and the same JSON as the
+//!   pipeline's (tested byte for byte), whose `from_json` and `validate` return [`Error`]; they
+//!   convert to and from the pipeline's types;
 //! - panics caught at the boundary (public-api.md §2 rule 8).
 //!
 //! **Closing** (public-api.md §1.5, "Details settled with #150 part B"). [`Model::close`] frees
@@ -29,11 +32,11 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 pub use polypous_pipelines::{
     ChatTemplateOrigin, ContextInfo, ContextOverflow, FinishReason, JsonNumber, JsonValue, Message,
-    RenderedPrompt, ResolvedDefaults, SpecialToken, StopReason, TextEvent, TextGenerationInfo,
-    TextInput, TextRequest, TextResult, TextSessionInfo, TextSessionOptions, Timings,
-    TokenizerKind, Usage,
+    ResolvedDefaults, SpecialToken, StopReason, TextEvent, TextGenerationInfo, TextInput,
+    TextResult, TextSessionInfo, Timings, TokenizerKind, Usage,
 };
 use polypous_pipelines::{PipelineError, PipelineErrorKind, TextPipeline};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::cancel::CancellationToken;
 use crate::error::{Error, ErrorKind, guard};
@@ -51,8 +54,10 @@ const TOKENIZE: &str = "Could not tokenize the text";
 const DETOKENIZE: &str = "Could not detokenize the ids";
 /// The message prefix of [`TextGeneration::render_prompt`]'s errors.
 const RENDER: &str = "Could not render the prompt";
-/// The message prefix of the JSON readers' errors.
-const READ: &str = "The input is not valid";
+/// The message prefix of [`TextRequest::from_json`]'s and [`TextRequest::validate`]'s errors.
+const REQUEST: &str = "The request is not valid";
+/// The message prefix of [`TextSessionOptions::from_json`]'s errors.
+const SESSION_OPTIONS: &str = "The session options are not valid";
 
 // ---- errors ----
 
@@ -112,15 +117,14 @@ pub(crate) fn pipeline_error(prefix: &str, source: &PipelineError) -> Error {
     with_context(Error::new(error_kind(source.kind()), message), source)
 }
 
-impl From<PipelineError> for Error {
-    /// The same kind and context, the pipeline's message unchanged (no prefix). For an app that
-    /// calls a re-exported type's own `from_json`; the facade's calls use their prefixes.
-    fn from(source: PipelineError) -> Error {
-        with_context(
-            Error::new(error_kind(source.kind()), source.message().to_string()),
-            &source,
-        )
-    }
+/// An error of reading or checking an input type: `<prefix>: <description>` (a pipeline message
+/// that already starts with the prefix keeps its own), with every context field of `source`.
+fn reader_error(prefix: &str, source: &PipelineError) -> Error {
+    let lead = format!("{}: ", prefix.to_lowercase());
+    let message = source.message();
+    let rest = message.strip_prefix(lead.as_str()).unwrap_or(message);
+    let message = sentence(format!("{prefix}: {}", after_prefix(rest)));
+    with_context(Error::new(error_kind(source.kind()), message), source)
 }
 
 /// [`guard`] for a text-generation call: errors are `<prefix>: …` (a caught panic too) with
@@ -146,44 +150,283 @@ fn model_closed() -> Error {
     )
 }
 
-// ---- JSON readers ----
+// ---- the input types ----
 
-/// Reads a [`TextRequest`] from its JSON form (pipelines.md §2.1), with the facade's error:
-/// `InvalidInput` with `context.pointer` and `context.operation` `text_request_from_json`.
-/// Equivalent to `TextRequest::from_json` (which returns the pipeline's error).
+/// A text-generation request (pipelines.md §2.1): exactly one of `messages` and `prompt`, and
+/// the optional sampling and template fields. The facade's own type, so its `from_json` and
+/// `validate` return [`Error`]; its fields and JSON are those of `polypous-pipelines`'
+/// `TextRequest`, which it converts to and from.
 ///
-/// # Errors
+/// `None` means absent (the definition's default, then the built-in one). `max_tokens`
+/// distinguishes absent (`None`) from JSON `null` (`Some(None)`: no limit).
 ///
-/// [`ErrorKind::InvalidInput`] for every violation of pipelines.md §2.1.
-pub fn request_from_json(json: &str) -> Result<TextRequest, Error> {
-    text_guard("text_request_from_json", READ, || {
-        TextRequest::from_json(json).map_err(|e| pipeline_error(READ, &e))
-    })
+/// JSON: `{"messages": [{"role": "user", "content": "Hi"}], "temperature": 0, "max_tokens": 32}`
+/// or `{"prompt": "Once upon a time"}`; unknown fields are rejected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRequest {
+    /// `messages` or `prompt`.
+    pub input: TextInput,
+    /// Most tokens to generate, 1–1,048,576; `Some(None)` is JSON `null`: until another stop
+    /// condition.
+    pub max_tokens: Option<Option<u32>>,
+    /// Exactly `0` (greedy), or `1e-6`–`100`.
+    pub temperature: Option<f64>,
+    /// 0–1,048,576; `0` turns it off.
+    pub top_k: Option<u32>,
+    /// 0–1; `1` turns it off.
+    pub top_p: Option<f64>,
+    /// 0–1; `0` turns it off.
+    pub min_p: Option<f64>,
+    /// Above 0, at most 100; `1` turns it off.
+    pub repeat_penalty: Option<f64>,
+    /// 0–1,048,576 recent tokens penalized; `0` turns it off.
+    pub repeat_last_n: Option<u32>,
+    /// The seed (pipelines.md §1); `None` (absent or `null`): drawn by the pipeline.
+    pub seed: Option<u64>,
+    /// 0–16 stop strings, each 1–256 bytes (empty: absent).
+    pub stop: Vec<String>,
+    /// Passed to the chat template (default `true`); must be absent with `prompt`.
+    pub add_generation_prompt: Option<bool>,
+    /// Extra template variables (default `{}`); must be absent with `prompt`.
+    pub chat_template_kwargs: Option<Vec<(String, JsonValue)>>,
+    /// `false` (default): special-token texts in message contents are ordinary text; `true`: they
+    /// are parsed, as llama.cpp and transformers do (pipelines.md §2.2.1). Must be absent with
+    /// `prompt`.
+    pub parse_special_in_content: Option<bool>,
 }
 
-/// Reads [`TextSessionOptions`] from their JSON form (public-api.md §1.5), with the facade's
-/// error (`context.operation` `text_session_options_from_json`). The ranges are checked by
-/// [`TextGeneration::new_session`].
-///
-/// # Errors
-///
-/// [`ErrorKind::InvalidInput`] for text that isn't the JSON form.
-pub fn session_options_from_json(json: &str) -> Result<TextSessionOptions, Error> {
-    text_guard("text_session_options_from_json", READ, || {
-        TextSessionOptions::from_json(json).map_err(|e| pipeline_error(READ, &e))
-    })
+impl From<TextRequest> for polypous_pipelines::TextRequest {
+    fn from(r: TextRequest) -> Self {
+        let mut p = polypous_pipelines::TextRequest::prompt(String::new());
+        p.input = r.input;
+        p.max_tokens = r.max_tokens;
+        p.temperature = r.temperature;
+        p.top_k = r.top_k;
+        p.top_p = r.top_p;
+        p.min_p = r.min_p;
+        p.repeat_penalty = r.repeat_penalty;
+        p.repeat_last_n = r.repeat_last_n;
+        p.seed = r.seed;
+        p.stop = r.stop;
+        p.add_generation_prompt = r.add_generation_prompt;
+        p.chat_template_kwargs = r.chat_template_kwargs;
+        p.parse_special_in_content = r.parse_special_in_content;
+        p
+    }
 }
 
-/// Reads a [`RenderedPrompt`] from its JSON form, with the facade's error (`context.operation`
-/// `rendered_prompt_from_json`).
+impl From<polypous_pipelines::TextRequest> for TextRequest {
+    fn from(p: polypous_pipelines::TextRequest) -> Self {
+        TextRequest {
+            input: p.input,
+            max_tokens: p.max_tokens,
+            temperature: p.temperature,
+            top_k: p.top_k,
+            top_p: p.top_p,
+            min_p: p.min_p,
+            repeat_penalty: p.repeat_penalty,
+            repeat_last_n: p.repeat_last_n,
+            seed: p.seed,
+            stop: p.stop,
+            add_generation_prompt: p.add_generation_prompt,
+            chat_template_kwargs: p.chat_template_kwargs,
+            parse_special_in_content: p.parse_special_in_content,
+        }
+    }
+}
+
+impl TextRequest {
+    /// A request with these messages and every other field absent.
+    pub fn chat(messages: Vec<Message>) -> TextRequest {
+        polypous_pipelines::TextRequest::chat(messages).into()
+    }
+
+    /// A request with this prompt and every other field absent.
+    pub fn prompt(text: impl Into<String>) -> TextRequest {
+        polypous_pipelines::TextRequest::prompt(text).into()
+    }
+
+    /// The messages, or `None` for a `prompt` request.
+    pub fn messages(&self) -> Option<&[Message]> {
+        match &self.input {
+            TextInput::Messages(m) => Some(m),
+            TextInput::Prompt(_) => None,
+        }
+    }
+
+    /// The pipeline's request (a copy).
+    fn pipeline(&self) -> polypous_pipelines::TextRequest {
+        self.clone().into()
+    }
+
+    /// Parses and checks a request (pipelines.md §2.1).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] with `context.pointer` at the offending value (`""` for the
+    /// whole request: not JSON, not an object, over 32 MiB, neither or both of `messages` and
+    /// `prompt`), `context.operation` `text_request_from_json` and the message `The request is
+    /// not valid: …`.
+    pub fn from_json(json: &str) -> Result<TextRequest, Error> {
+        text_guard("text_request_from_json", REQUEST, || {
+            polypous_pipelines::TextRequest::from_json(json)
+                .map(TextRequest::from)
+                .map_err(|e| reader_error(REQUEST, &e))
+        })
+    }
+
+    /// The JSON form: the fields in pipelines.md §2.1's order, absent ones left out.
+    pub fn to_json(&self) -> String {
+        self.pipeline().to_json()
+    }
+
+    /// Checks the ranges and limits of pipelines.md §2.1 for a request built in Rust (what
+    /// [`from_json`](Self::from_json) checks after the JSON types). `generate` and
+    /// `render_prompt` run the same checks.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] with the pointer the value would have in the JSON form
+    /// (`context.operation` `text_request_validate`).
+    pub fn validate(&self) -> Result<(), Error> {
+        text_guard("text_request_validate", REQUEST, || {
+            self.pipeline()
+                .validate()
+                .map_err(|e| reader_error(REQUEST, &e))
+        })
+    }
+}
+
+impl Serialize for TextRequest {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.pipeline().serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for TextRequest {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        polypous_pipelines::TextRequest::deserialize(d).map(TextRequest::from)
+    }
+}
+
+/// The options of a new text session (public-api.md §1.5). The facade's own type, so its
+/// `from_json` returns [`Error`]; its fields and JSON are those of `polypous-pipelines`'
+/// `TextSessionOptions`.
 ///
-/// # Errors
-///
-/// [`ErrorKind::InvalidInput`] for text that isn't the JSON form.
-pub fn rendered_prompt_from_json(json: &str) -> Result<RenderedPrompt, Error> {
-    text_guard("rendered_prompt_from_json", READ, || {
-        RenderedPrompt::from_json(json).map_err(|e| pipeline_error(READ, &e))
-    })
+/// JSON: an object, every field optional, unknown fields rejected:
+/// `{"max_context": null, "context_overflow": "error", "prefill_chunk": 512}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextSessionOptions {
+    /// Context length in tokens, 1 … the definition's `context.limit`; `None` (null): the
+    /// definition's `context.default`.
+    pub max_context: Option<u64>,
+    /// What a prompt that doesn't fit does (pipelines.md §2.6.2).
+    pub context_overflow: ContextOverflow,
+    /// Most prompt tokens per graph call, 1–65,536 (pipelines.md §2.6.4).
+    pub prefill_chunk: u32,
+}
+
+impl Default for TextSessionOptions {
+    fn default() -> Self {
+        polypous_pipelines::TextSessionOptions::default().into()
+    }
+}
+
+impl From<TextSessionOptions> for polypous_pipelines::TextSessionOptions {
+    fn from(o: TextSessionOptions) -> Self {
+        polypous_pipelines::TextSessionOptions {
+            max_context: o.max_context,
+            context_overflow: o.context_overflow,
+            prefill_chunk: o.prefill_chunk,
+        }
+    }
+}
+
+impl From<polypous_pipelines::TextSessionOptions> for TextSessionOptions {
+    fn from(o: polypous_pipelines::TextSessionOptions) -> Self {
+        TextSessionOptions {
+            max_context: o.max_context,
+            context_overflow: o.context_overflow,
+            prefill_chunk: o.prefill_chunk,
+        }
+    }
+}
+
+impl TextSessionOptions {
+    /// Parses the JSON form. The ranges are checked by [`TextGeneration::new_session`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorKind::InvalidInput`] (`context.pointer` `""`, `context.operation`
+    /// `text_session_options_from_json`, the message `The session options are not valid: …`) for
+    /// text that isn't the JSON form.
+    pub fn from_json(json: &str) -> Result<TextSessionOptions, Error> {
+        text_guard("text_session_options_from_json", SESSION_OPTIONS, || {
+            polypous_pipelines::TextSessionOptions::from_json(json)
+                .map(TextSessionOptions::from)
+                .map_err(|e| reader_error(SESSION_OPTIONS, &e))
+        })
+    }
+
+    /// The JSON form.
+    pub fn to_json(&self) -> String {
+        polypous_pipelines::TextSessionOptions::from(self.clone()).to_json()
+    }
+}
+
+impl Serialize for TextSessionOptions {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        polypous_pipelines::TextSessionOptions::from(self.clone()).serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for TextSessionOptions {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        polypous_pipelines::TextSessionOptions::deserialize(d).map(TextSessionOptions::from)
+    }
+}
+
+/// The prompt of a request without a session ([`TextGeneration::render_prompt`]): `text` is the
+/// rendered chat template with the original contents (`None` for a `prompt` request), `tokens`
+/// the prompt tokens. JSON: `{"text": string or null, "tokens": [ids]}`, the same as
+/// `polypous-pipelines`' `RenderedPrompt`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedPrompt {
+    /// The rendered text, or `None` for a `prompt` request.
+    pub text: Option<String>,
+    /// The prompt tokens.
+    pub tokens: Vec<u32>,
+}
+
+impl From<polypous_pipelines::RenderedPrompt> for RenderedPrompt {
+    fn from(p: polypous_pipelines::RenderedPrompt) -> Self {
+        RenderedPrompt {
+            text: p.text,
+            tokens: p.tokens,
+        }
+    }
+}
+
+impl From<RenderedPrompt> for polypous_pipelines::RenderedPrompt {
+    fn from(p: RenderedPrompt) -> Self {
+        polypous_pipelines::RenderedPrompt {
+            text: p.text,
+            tokens: p.tokens,
+        }
+    }
+}
+
+impl RenderedPrompt {
+    /// The JSON form.
+    pub fn to_json(&self) -> String {
+        polypous_pipelines::RenderedPrompt::from(self.clone()).to_json()
+    }
+}
+
+impl Serialize for RenderedPrompt {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        polypous_pipelines::RenderedPrompt::from(self.clone()).serialize(s)
+    }
 }
 
 // ---- TextGeneration ----
@@ -297,7 +540,7 @@ impl TextGeneration {
             let pipeline = self.pipeline()?;
             let inner = self.inner.model.attach(|_| {
                 let session = pipeline
-                    .new_session(&options)
+                    .new_session(&options.into())
                     .map_err(|e| pipeline_error(NEW_SESSION, &e))?;
                 let info = session.info();
                 Ok(Arc::new(SessionInner {
@@ -376,7 +619,8 @@ impl TextGeneration {
             let pipeline = self.pipeline()?;
             pipeline
                 .renderer()
-                .render_prompt(request)
+                .render_prompt(&request.pipeline())
+                .map(RenderedPrompt::from)
                 .map_err(|e| pipeline_error(RENDER, &e))
         })
     }
@@ -475,7 +719,7 @@ impl TextSession {
             #[cfg(feature = "test-fault-injection")]
             let delay = token_delay();
             session
-                .generate(&request, cancel.runtime(), |event| {
+                .generate(&request.into(), cancel.runtime(), |event| {
                     #[cfg(feature = "test-fault-injection")]
                     let is_token = matches!(event, TextEvent::Token { .. });
                     on_event(event);
@@ -585,9 +829,6 @@ mod tests {
             assert_eq!(e.message, "Text generation failed: the session is busy.");
             assert_eq!(e.context.pointer.as_deref(), Some("/messages/0"));
             assert_eq!(e.context.details.as_deref(), Some("why"));
-            let plain = Error::from(source);
-            assert_eq!(plain.kind.as_str(), kind.as_str());
-            assert_eq!(plain.message, "The session is busy.");
         }
         // A failed session call: `node` and `device`.
         let runtime = polypous_runtime::RuntimeError::Cancelled {
@@ -604,6 +845,92 @@ mod tests {
             pipeline_error(NEW_SESSION, &source).message,
             "Could not create the session: `max_context` 0 is out."
         );
+    }
+
+    /// The facade's input types have the JSON of the pipeline's for the same value, both ways,
+    /// so the two can't drift apart.
+    #[test]
+    fn the_facade_types_have_the_pipelines_json() {
+        let requests = [
+            r#"{"prompt":"x"}"#,
+            r#"{"messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi"}],"max_tokens":null,"temperature":0,"top_k":5,"top_p":0.9,"min_p":0.1,"repeat_penalty":1.1,"repeat_last_n":16,"seed":18446744073709551615,"stop":["\n\n","END"],"add_generation_prompt":false,"chat_template_kwargs":{"a":[1,2.5,{"b":null}],"c":"d"},"parse_special_in_content":true}"#,
+            r#"{"prompt":"y","max_tokens":32,"temperature":0.8}"#,
+        ];
+        for json in requests {
+            let p = polypous_pipelines::TextRequest::from_json(json).unwrap();
+            let f = TextRequest::from_json(json).unwrap();
+            assert_eq!(f.to_json(), p.to_json(), "{json}");
+            assert_eq!(serde_json::to_string(&f).unwrap(), p.to_json());
+            assert_eq!(polypous_pipelines::TextRequest::from(f.clone()), p);
+            assert_eq!(TextRequest::from(p.clone()), f);
+            assert_eq!(serde_json::from_str::<TextRequest>(json).unwrap(), f);
+        }
+        assert_eq!(
+            TextRequest::chat(vec![Message::user("Hi")]).to_json(),
+            polypous_pipelines::TextRequest::chat(vec![Message::user("Hi")]).to_json()
+        );
+        for json in [
+            "{}",
+            r#"{"max_context":64,"context_overflow":"truncate_oldest","prefill_chunk":8}"#,
+            r#"{"max_context":null}"#,
+        ] {
+            let p = polypous_pipelines::TextSessionOptions::from_json(json).unwrap();
+            let f = TextSessionOptions::from_json(json).unwrap();
+            assert_eq!(f.to_json(), p.to_json(), "{json}");
+            assert_eq!(serde_json::to_string(&f).unwrap(), p.to_json());
+            assert_eq!(polypous_pipelines::TextSessionOptions::from(f.clone()), p);
+        }
+        assert_eq!(
+            TextSessionOptions::default().to_json(),
+            polypous_pipelines::TextSessionOptions::default().to_json()
+        );
+        for (text, tokens) in [(None, vec![1, 2]), (Some("a\"b".to_string()), vec![])] {
+            let p = polypous_pipelines::RenderedPrompt { text, tokens };
+            let f = RenderedPrompt::from(p.clone());
+            assert_eq!(f.to_json(), p.to_json());
+            assert_eq!(serde_json::to_string(&f).unwrap(), p.to_json());
+            assert_eq!(polypous_pipelines::RenderedPrompt::from(f), p);
+        }
+    }
+
+    #[test]
+    fn reader_errors_are_facade_errors() {
+        let e = TextRequest::from_json(r#"{"prompt": "x", "temperature": 1e-7}"#).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::InvalidInput);
+        assert_eq!(
+            e.context.operation.as_deref(),
+            Some("text_request_from_json")
+        );
+        assert_eq!(e.context.pointer.as_deref(), Some("/temperature"));
+        assert!(
+            e.message.starts_with("The request is not valid: "),
+            "{}",
+            e.message
+        );
+        let mut r = TextRequest::prompt("x");
+        r.top_p = Some(2.0);
+        let e = r.validate().unwrap_err();
+        assert_eq!(
+            e.context.operation.as_deref(),
+            Some("text_request_validate")
+        );
+        assert_eq!(e.context.pointer.as_deref(), Some("/top_p"));
+        for bad in [r#"{"max_ctx": 1}"#, "[]", r#"{"prefill_chunk": 1.5}"#] {
+            let e = TextSessionOptions::from_json(bad).unwrap_err();
+            assert_eq!(e.kind, ErrorKind::InvalidInput, "{bad}");
+            assert_eq!(
+                e.context.operation.as_deref(),
+                Some("text_session_options_from_json")
+            );
+            assert!(
+                e.message.starts_with("The session options are not valid: ")
+                    && !e
+                        .message
+                        .contains("not valid: the session options are not valid"),
+                "{}",
+                e.message
+            );
+        }
     }
 
     #[test]

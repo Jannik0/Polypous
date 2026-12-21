@@ -251,12 +251,11 @@ fn read_messages(file: &std::path::Path) -> Result<Vec<Message>, CliError> {
             ),
         ));
     }
-    let request =
-        polypous::text::request_from_json(&serde_json::json!({ "messages": value }).to_string())
-            .map_err(|mut e| {
-                e.context.file = Some(file.display().to_string());
-                e
-            })?;
+    let request = TextRequest::from_json(&serde_json::json!({ "messages": value }).to_string())
+        .map_err(|mut e| {
+            e.context.file = Some(file.display().to_string());
+            e
+        })?;
     Ok(request.messages().unwrap_or_default().to_vec())
 }
 

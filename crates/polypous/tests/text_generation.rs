@@ -143,29 +143,23 @@ fn _assert_handles() {
 // ---- JSON forms ----
 
 #[test]
-fn json_forms_and_readers() {
-    let r = polypous::text::request_from_json(
+fn json_forms() {
+    let r = TextRequest::from_json(
         r#"{"messages": [{"role": "user", "content": "Hi"}], "temperature": 0, "max_tokens": 4}"#,
     )
     .unwrap();
     assert_eq!(r.messages().unwrap(), &[Message::user("Hi")]);
-    assert_eq!(polypous::text::request_from_json(&r.to_json()).unwrap(), r);
-    let e =
-        polypous::text::request_from_json(r#"{"prompt": "x", "temperature": 1e-7}"#).unwrap_err();
+    assert_eq!(TextRequest::from_json(&r.to_json()).unwrap(), r);
+    let e = TextRequest::from_json(r#"{"prompt": "x", "temperature": 1e-7}"#).unwrap_err();
     assert_error(
         &e,
         ErrorKind::InvalidInput,
         "text_request_from_json",
-        "The input is not valid",
+        "The request is not valid",
     );
     assert_eq!(e.context.pointer.as_deref(), Some("/temperature"));
-    // `From<PipelineError>`: the same kind and context, no prefix.
-    let p = TextRequest::from_json(r#"{"prompt": "x", "temperature": 1e-7}"#).unwrap_err();
-    let e2 = Error::from(p);
-    assert_eq!(e2.kind, ErrorKind::InvalidInput);
-    assert_eq!(e2.context.pointer.as_deref(), Some("/temperature"));
 
-    let o = polypous::text::session_options_from_json(
+    let o = TextSessionOptions::from_json(
         r#"{"max_context": 64, "context_overflow": "truncate_oldest", "prefill_chunk": 8}"#,
     )
     .unwrap();
@@ -179,19 +173,19 @@ fn json_forms_and_readers() {
         TextSessionOptions::default().to_json(),
         r#"{"max_context":null,"context_overflow":"error","prefill_chunk":512}"#
     );
-    for bad in [r#"{"max_ctx": 1}"#, "[]", r#"{"prefill_chunk": 1.5}"#] {
-        let e = polypous::text::session_options_from_json(bad).unwrap_err();
-        assert_eq!(e.kind, ErrorKind::InvalidInput, "{bad}");
-        assert_eq!(
-            e.context.operation.as_deref(),
-            Some("text_session_options_from_json")
-        );
-    }
-    let p =
-        polypous::text::rendered_prompt_from_json(r#"{"text": null, "tokens": [1, 2]}"#).unwrap();
-    assert_eq!(p.tokens, vec![1, 2]);
-    assert_eq!(p.to_json(), r#"{"text":null,"tokens":[1,2]}"#);
-    assert!(polypous::text::rendered_prompt_from_json("{}").is_err());
+    // The §1.5 example's struct literal.
+    let o = TextSessionOptions {
+        max_context: Some(512),
+        ..Default::default()
+    };
+    assert_eq!(o.prefill_chunk, 512);
+    let e = TextSessionOptions::from_json(r#"{"max_ctx": 1}"#).unwrap_err();
+    assert_error(
+        &e,
+        ErrorKind::InvalidInput,
+        "text_session_options_from_json",
+        "The session options are not valid",
+    );
 }
 
 // ---- TextGeneration ----
