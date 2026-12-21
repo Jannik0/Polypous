@@ -63,8 +63,10 @@ pub enum TokenizerError {
     Internal(String),
 }
 
-/// Where a tokenizer was built from (§2.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a tokenizer was built from (§2.3). JSON (`TextGenerationInfo.tokenizer`): `"gguf"` or
+/// `"hf_json"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TokenizerKind {
     /// A GGUF file's metadata (§2.3.1).
     Gguf,
@@ -72,8 +74,8 @@ pub enum TokenizerKind {
     HfJson,
 }
 
-/// A special token's id and text (BOS, EOS).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A special token's id and text (BOS, EOS). JSON: `{"id": 128000, "text": "<|begin_of_text|>"}`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SpecialToken {
     /// The id.
     pub id: u32,

@@ -6,6 +6,10 @@
 //! Training (public-api.md §1.4): [`Engine::trainer`], [`Engine::resume_trainer`] and
 //! [`Trainer`]; the nested config and result types are in [`training`].
 //!
+//! Pretrained models and text generation (public-api.md §1.5): [`Engine::load`],
+//! [`Model::text_generation`], [`TextGeneration`] and [`TextSession`]; the nested plain-data types
+//! and the JSON readers that return [`Error`] are in [`text`].
+//!
 //! `.polyp` definitions (public-api.md §1.5): [`polyp::validate`] and [`polyp::validate_json`]
 //! check a definition, optionally against a [`ModelSource`].
 //!
@@ -39,6 +43,7 @@ mod pretrained;
 pub mod probe;
 mod tensor;
 pub mod tensor_file;
+pub mod text;
 pub mod training;
 
 pub use cancel::CancellationToken;
@@ -59,6 +64,10 @@ pub use pretrained::{
 };
 pub use probe::{Isolation, ProbeEvent, ProbeOptions, ProbeReport};
 pub use tensor::{ComputeDtype, Dtype, NamedTensor, TensorData};
+pub use text::{
+    ContextOverflow, FinishReason, Message, RenderedPrompt, StopReason, TextEvent, TextGeneration,
+    TextGenerationInfo, TextRequest, TextResult, TextSession, TextSessionInfo, TextSessionOptions,
+};
 pub use training::{
     InMemoryDataset, ResumeOptions, Trainer, TrainerInfo, TrainerOptions, TrainingConfig,
     TrainingEvent, TrainingOutcome,

@@ -1,6 +1,6 @@
 # Spec: Public API and Embedding Rules
 
-**Status:** Draft. The facade grows from M1, the C ABI comes in M7. Binding: §1.1–§1.5, §2 and §4 (implemented: §1.1–§1.3 in M0–M1, §1.4 in M2; §1.5 for M3). **Crates:** `polypous`, `polypous-capi`
+**Status:** Draft. The facade grows from M1, the C ABI comes in M7. Binding: §1.1–§1.5, §2 and §4 (implemented: §1.1–§1.3 in M0–M1, §1.4 in M2, §1.5 in M3 with #150). **Crates:** `polypous`, `polypous-capi`
 **Decision:** [ADR-0008](../adr/0008-wrapper-friendly-api.md)
 
 Primary users are app developers, often building Electron apps through a Node.js native addon they
@@ -780,6 +780,34 @@ pointer in `context.pointer`, the `.polyp` file in `context.file` and every diag
 | Cancelled while loading | `Cancelled` | |
 | A model, session or engine used after `close()` | `InvalidInput` | |
 
+Details settled with #150 part B (**for the owner to confirm**, PR of #150 part B):
+- **Closing.** `Model::close` frees the weights and, at the same time, every session's KV caches:
+  each `TextGeneration` and `TextSession` of the model drops its hold on the runtime model and
+  each session is closed. A `generate` running at that moment (also one whose callback calls
+  `close`) finishes first; the weights and its caches are freed when it returns. Afterwards every
+  call on those handles is `InvalidInput` ("the model was closed"), except `chat.info()` (its data
+  is kept) and `session.info()`/`session.tokens()` (`tokens` and `kv_cache_bytes` 0, no tokens).
+  The tokenizer and chat template are freed with the last handle. `text_generation()` after
+  `close` is `InvalidInput` too; a handle created while `close` runs is either refused or released
+  by it.
+- **The other calls' errors.** `context.operation` and message prefix: `model_text_generation`
+  uses `Text generation failed: …`; `chat.tokenize` `text_tokenize`, `Could not tokenize the text:
+  …`; `chat.detokenize` `text_detokenize`, `Could not detokenize the ids: …` (an id ≥ `n_vocab`
+  has `context.pointer` `/<index>`); `chat.render_prompt` `text_render_prompt`, `Could not render
+  the prompt: …`; `session.reset` `text_session_reset`, `Could not reset the session: …`. After the
+  prefix, a pipeline message's leading `The` is lowercased (`Text generation failed: the session
+  is busy.`). A pipeline error's diagnostic code (`chat_template_error`, `unsupported_tokenizer`)
+  starts `context.details` (`chat_template_error: …`).
+- **JSON readers.** The plain-data types are `polypous-pipelines`' (re-exported, owner decision D3
+  of #149), so their own `from_json` returns that crate's `PipelineError`. For §2 rule 7 the facade
+  adds `polypous::text::request_from_json`, `session_options_from_json` and
+  `rendered_prompt_from_json`, which return `polypous::Error` (`InvalidInput`, prefix `The input is
+  not valid: …`, operations `text_request_from_json`, `text_session_options_from_json`,
+  `rendered_prompt_from_json`), and `impl From<PipelineError> for Error` (same kind and context, the
+  message unchanged). Wrappers use the facade's readers.
+- `TextGenerationInfo.eog` is sorted without duplicates; `chat_template` is null when the model
+  has no usable template and no fallback.
+
 **Wrapper rules (§2).** Checked item by item: no public type has generics or lifetimes (callbacks
 are `impl FnMut` arguments, not type parameters); `Engine`, `Model`, `TextGeneration` and
 `TextSession` are `Arc` handles, `Send + Sync + 'static`, freed on the last drop, with `close()` on
@@ -840,6 +868,16 @@ polyp generate <model> [--definition ID | --polyp FILE]
   - Exit codes: `0` finished with `stop`, `length` or `context_full`; `1` an error (message and
     context on stderr, the error JSON with `--json`); `2` a usage error; `4` cancelled during
     generation; `130` a second Ctrl-C.
+  - Details settled with #150 part B (**for the owner to confirm**): with `--json`, an error's JSON
+    goes to stderr (as for `polyp train`), so stdout stays JSON Lines; `--messages` is read and its
+    messages checked before loading (a file that can't be read is `Io`, one over 4 MiB, not JSON
+    or not an array of messages `InvalidInput`, `context.file`; exit code 1); the sampling options
+    and `--stop` are checked by the request after loading. The load progress is one line per stage
+    (`load: <stage>`), the definition (`definition: <id> <version> (<origin>)`), each warning
+    (`warning: <code>: <message>`) and the weights every 10% (`load: weights 40% (12/32 params)`);
+    the summary is one line, `finished: <reason>; prompt N tokens (C cached), generated M tokens,
+    T tokens/s, seed S`. Numbers that don't parse (`--max-tokens ten`) and an unknown
+    `--context-overflow`, `--compute-dtype`, `--kv-cache-dtype` or `--device` are usage errors.
   - The M3 exit check (owner decisions D1–D4) runs, for example, `polyp generate <Q4_K_M file>
     --user "<prompt>" --temperature 0 --max-tokens 32 --max-context 512 --device cuda:0`.
 

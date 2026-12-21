@@ -137,6 +137,78 @@ pub struct ResolvedDefaults {
     pub repeat_last_n: u32,
 }
 
+/// The context lengths of a definition (polyp-format.md §11.2), as `TextGenerationInfo.context`
+/// reports them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ContextInfo {
+    /// `context.limit`: the largest `max_context`.
+    pub limit: u64,
+    /// `context.default`: the `max_context` of a session that sets none.
+    pub default: u64,
+}
+
+/// What a loaded text-generation model offers (public-api.md §1.5, `TextGenerationInfo` JSON):
+/// its tokenizer, chat template, context and request defaults. Plain data, `to_json`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TextGenerationInfo {
+    /// `"gguf"` or `"hf_json"`.
+    pub tokenizer: crate::tokenizer::TokenizerKind,
+    /// The vocabulary size: token ids are below it.
+    pub n_vocab: u32,
+    /// The BOS token, or null.
+    pub bos: Option<crate::tokenizer::SpecialToken>,
+    /// The EOS token, or null.
+    pub eos: Option<crate::tokenizer::SpecialToken>,
+    /// Whether `encode` with `add_special` adds the BOS token.
+    pub add_bos: bool,
+    /// Whether `encode` with `add_special` adds the EOS token.
+    pub add_eos: bool,
+    /// The end-of-generation ids (§2.3.4), sorted.
+    pub eog: Vec<u32>,
+    /// Where the chat template comes from: `"model"`, `"fallback"`, `"inline"`, or null (none:
+    /// `messages` requests are `UnsupportedOperation`).
+    pub chat_template: Option<crate::chat::ChatTemplateOrigin>,
+    /// The context lengths.
+    pub context: ContextInfo,
+    /// The request defaults after the definition's and the built-in ones (§2.1).
+    pub defaults: ResolvedDefaults,
+}
+
+impl TextGenerationInfo {
+    /// The info of a model with this renderer and config; `chat_template` is where the renderer's
+    /// template came from (`None` without a template).
+    pub fn new(
+        renderer: &PromptRenderer,
+        config: &TextGenerationConfig,
+        chat_template: Option<crate::chat::ChatTemplateOrigin>,
+    ) -> TextGenerationInfo {
+        let t = renderer.tokenizer();
+        let mut eog = t.eog().to_vec();
+        eog.sort_unstable();
+        eog.dedup();
+        TextGenerationInfo {
+            tokenizer: t.kind(),
+            n_vocab: t.n_vocab(),
+            bos: t.bos().cloned(),
+            eos: t.eos().cloned(),
+            add_bos: t.adds_bos(),
+            add_eos: t.adds_eos(),
+            eog,
+            chat_template: renderer.template().and(chat_template),
+            context: ContextInfo {
+                limit: config.context_limit,
+                default: config.context_default,
+            },
+            defaults: config.defaults.resolved(),
+        }
+    }
+
+    /// The JSON form.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
 /// The definition's text-generation values (polyp-format.md §11.2) a [`TextPipeline`] needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextGenerationConfig {

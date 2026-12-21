@@ -21,17 +21,24 @@
 //!   trains a graph, or continues from a checkpoint, with progress on stdout, Ctrl-C to cancel,
 //!   and an optional export (public-api.md §1.4, "CLI").
 //!
+//! - `polyp generate <model> (--prompt TEXT | --user TEXT [--system TEXT] | --messages FILE)
+//!   [options]`: loads a pretrained model with its `.polyp` definition and generates text, streamed
+//!   to stdout, with Ctrl-C to cancel (public-api.md §1.5, "CLI").
+//!
 //! Output goes to stdout; errors and logs go to stderr, logs through `tracing` (filter with
 //! `RUST_LOG`, for example `RUST_LOG=polypous=debug` for probe details; the default shows
 //! warnings). Exit codes: `0` success, `1` an error, `2` a usage error, `3` `graph validate` found
-//! the graph invalid or `validate` the definition, `4` `train` was cancelled, `130` `train` was stopped by a second Ctrl-C.
+//! the graph invalid or `validate` the definition, `4` `train` or `generate` was cancelled, `130`
+//! `train` or `generate` was stopped by a second Ctrl-C.
 
 // `polypous::Error` is large (public-api.md §2 rule 7: optional context strings) and only returned
 // on the error path; see the same allowance in the `polypous` crate.
 #![allow(clippy::result_large_err)]
 
 mod devices;
+mod generate;
 mod graphs;
+mod interrupt;
 mod polyps;
 mod train;
 
@@ -60,6 +67,9 @@ Usage:
   polyp train --resume DIR [--device ID] [--discard-newer] [--json]
               [--export-graph FILE --export-weights FILE] [OPTIONS]
                                      Continue training from a checkpoint or run directory
+  polyp generate MODEL (--prompt TEXT | --user TEXT [--system TEXT] | --messages FILE)
+                 [--definition ID | --polyp FILE] [OPTIONS]
+                                     Generate text with a pretrained model (GGUF or HF directory)
   polyp probe --json [--software-rasterizers] [--request JSON]
                                      Run the device prober here and print its protocol lines
   polyp --help                       Show this help
@@ -123,10 +133,39 @@ Options of `train`:
   finishes, a checkpoint is written if configured, the export too (exit code 4). A second
   Ctrl-C stops at once (exit code 130).
 
+Options of `generate`:
+  --prompt TEXT                Raw text, tokenized as it is (with the BOS token)
+  --user TEXT                  A chat with one user message, rendered with the chat template
+  --system TEXT                With --user: a system message first
+  --messages FILE              A chat: a JSON array of messages {role, content} (at most 4 MiB)
+  --parse-special-in-content   Parse special-token texts inside message contents (default: plain
+                               text, the protection against special-token injection)
+  --definition ID              Load with this registered definition (default: by `match`)
+  --polyp FILE                 Load with this .polyp file
+  --max-tokens N               Most tokens to generate (default: until another stop condition)
+  --temperature T              0 (greedy) or 1e-6 to 100 (default 0.8)
+  --top-k K, --top-p P, --min-p P, --repeat-penalty R, --repeat-last-n N
+                               Sampling (defaults 40, 0.95, 0.05, 1.0, 64; or the definition's)
+  --seed S                     The seed (default: drawn, and printed in the summary)
+  --stop TEXT                  A stop string; up to 16
+  --max-context N              The session's context length (default: the definition's)
+  --context-overflow MODE      error (default) or truncate_oldest
+  --prefill-chunk N            Most prompt tokens per graph call (default 512)
+  --device ID                  As for `run` (default: the primary GPU, else the CPU)
+  --compute-dtype D            f32 (default), f16 or bf16
+  --kv-cache-dtype D           f16 (default), f32, bf16 or compute
+  --json                       Print every load and text event as JSON on its own line (JSON
+                               Lines), `finished` last, and errors as JSON on stderr
+  --software-rasterizers, --probe-cache-dir DIR, --prober-path PATH: as for `run`
+  Output: load progress on stderr, the text on stdout as it is generated, then a summary on
+  stderr (finish reason, prompt and cached tokens, generated tokens, tokens per second, seed).
+  Ctrl-C cancels: while loading, the load stops (exit code 1); while generating, the current
+  token finishes and the result is printed (exit code 4). A second Ctrl-C stops at once (130).
+
 Exit codes: 0 success, 1 an error (message and context on stderr; the error JSON with --json),
 2 a usage error, 3 `graph validate` found the graph invalid or `validate` the definition,
-4 `train` was cancelled,
-130 `train` was stopped by a second Ctrl-C.
+4 `train` or `generate` was cancelled,
+130 `train` or `generate` was stopped by a second Ctrl-C.
 
 Logs go to stderr. Set RUST_LOG to filter them, for example RUST_LOG=polypous=debug.
 ";
@@ -144,13 +183,14 @@ struct DevicesArgs {
 }
 
 /// A parsed command line.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Command {
     Devices(DevicesArgs),
     GraphValidate(ValidateArgs),
     PolypValidate(polyps::PolypValidateArgs),
     Run(RunArgs),
     Train(train::TrainArgs),
+    Generate(Box<generate::GenerateArgs>),
     Probe { request: String },
     Help,
     Version,
@@ -170,6 +210,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
         Some("validate") => polyps::parse(&args[1..]).map(Command::PolypValidate),
         Some("run") => parse_run(&args[1..]).map(Command::Run),
         Some("train") => train::parse(&args[1..]).map(Command::Train),
+        Some("generate") => generate::parse(&args[1..]).map(|a| Command::Generate(Box::new(a))),
         Some("probe") => parse_probe(&args[1..]),
         Some(other) => Err(format!("unknown command: {other}")),
     }
@@ -376,6 +417,7 @@ fn main() -> ExitCode {
             };
         }
         Command::Train(args) => return train::train(&args),
+        Command::Generate(args) => return generate::generate(&args),
         Command::Probe { request } => {
             let code = polypous::probe::run_prober(&request);
             return ExitCode::from(u8::try_from(code).unwrap_or(1));
