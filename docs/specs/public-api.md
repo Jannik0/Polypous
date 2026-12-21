@@ -780,7 +780,7 @@ pointer in `context.pointer`, the `.polyp` file in `context.file` and every diag
 | Cancelled while loading | `Cancelled` | |
 | A model, session or engine used after `close()` | `InvalidInput` | |
 
-Details settled with #150 part B (**for the owner to confirm**, PR of #150 part B):
+Details settled with #150 part B (owner decision on PR 233):
 - **Closing.** `Model::close` frees the weights and, at the same time, every session's KV caches:
   each `TextGeneration` and `TextSession` of the model drops its hold on the runtime model and
   each session is closed. A `generate` running at that moment (also one whose callback calls
@@ -872,7 +872,7 @@ polyp generate <model> [--definition ID | --polyp FILE]
   - Exit codes: `0` finished with `stop`, `length` or `context_full`; `1` an error (message and
     context on stderr, the error JSON with `--json`); `2` a usage error; `4` cancelled during
     generation; `130` a second Ctrl-C.
-  - Details settled with #150 part B (**for the owner to confirm**): with `--json`, an error's JSON
+  - Details settled with #150 part B (owner decision on PR 233): with `--json`, an error's JSON
     goes to stderr (as for `polyp train`), so stdout stays JSON Lines; `--messages` is read and its
     messages checked before loading (a file that can't be read is `Io`, one over 4 MiB, not JSON
     or not an array of messages `InvalidInput`, `context.file`; exit code 1); the sampling options
