@@ -2,7 +2,7 @@
   "schema_version": 3,
   "model": "decoder_layer",
   "case": "kv_f32",
-  "description": "One Llama-style decoder layer (hidden 32, 4 query / 2 KV heads x 8, SwiGLU 64, RoPE neox theta 10000) on one session: a prefill, a chunked prefill step and three decode steps, batch 2, f32 KV cache.",
+  "description": "One Llama-style decoder layer (hidden 32, 4 query / 2 KV heads x 8, SwiGLU 64, RoPE rotate_half theta 10000) on one session: a prefill, a chunked prefill step and three decode steps, batch 2, f32 KV cache.",
   "graph": "model.graph.json",
   "compute_dtype": "f32",
   "kv_cache": "f32",

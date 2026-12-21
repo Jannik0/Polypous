@@ -12,16 +12,16 @@
 //!    "finite and `> 0`" ([`TensorError::InvalidValue`], naming the first bad index). Nothing is
 //!    uploaded or computed before these pass.
 //! 2. **The table, on the host in `f64`:** `inv_i = 1 / theta^((2i) / R)`, the scaling (`none`
-//!    with optional `freq_factors` divisors widened from `f32`, `linear`, `llama3`), the angles
-//!    `p · ω_i` and their `cos` and `sin`, each rounded once to `f32` (§3.4.1, steps 1–3). The
-//!    table depends on the positions and attributes only; it is computed per call, with no global
-//!    state (an f32 angle misses the f32 tolerance from about position 500 on, and Vulkan's
+//!    with optional `freq_factors` divisors widened from `f32`, `linear`, `ntk_by_parts`), the
+//!    angles `p · ω_i` and their `cos` and `sin`, each rounded once to `f32` (§3.4.1, steps 1–3).
+//!    The table depends on the positions and attributes only; it is computed per call, with no
+//!    global state (an f32 angle misses the f32 tolerance from about position 500 on, and Vulkan's
 //!    `cos`/`sin` are defined only on `[−π, π]`, so it never runs on the device). It is uploaded
 //!    as two `f32` tensors `[pb, 1, seq, R/2]` that broadcast over the batch (when `pb = 1`) and
 //!    the heads.
 //! 3. **The rotation, in `f32`:** `x[..., :R]` is cast to `f32` (exact), split into the pairs of
-//!    the style (`neox`: halves; `interleaved`: a `[…, R/2, 2]` reshape), rotated with separate
-//!    `f32` multiplications and additions (a device may contract them into FMA, which the
+//!    the style (`rotate_half`: halves; `interleaved`: a `[…, R/2, 2]` reshape), rotated with
+//!    separate `f32` multiplications and additions (a device may contract them into FMA, which the
 //!    tolerance covers), put back in the style's order and rounded once to `x`'s dtype.
 //! 4. **Pass-through:** `x[..., R:]` is concatenated unchanged in `x`'s dtype, so those features
 //!    are copied bit for bit (a NaN stays a NaN), never cast or recomputed.
@@ -98,8 +98,8 @@ pub const MAX_POSITION: i64 = (1 << 31) - 1;
 #[non_exhaustive]
 pub enum RopeStyle {
     /// Halves: feature `j` with `j + R/2` (transformers' `rotate_half`).
-    Neox,
-    /// Adjacent pairs: feature `2i` with `2i + 1` (GPT-J, llama.cpp's mode 0).
+    RotateHalf,
+    /// Adjacent pairs: feature `2i` with `2i + 1` (llama.cpp's mode 0).
     Interleaved,
 }
 
@@ -114,8 +114,9 @@ pub enum RopeScaling {
         /// `> 0`, finite.
         factor: f64,
     },
-    /// Llama 3's three bands (transformers' `_compute_llama3_parameters`).
-    Llama3 {
+    /// NTK-by-parts interpolation over three wavelength bands (transformers' `rope_type: "llama3"`,
+    /// `_compute_llama3_parameters`).
+    NtkByParts {
         /// `> 0`, finite.
         factor: f64,
         /// `> 0`, finite.
@@ -285,7 +286,7 @@ impl DynTensor {
         };
         let xr = rotated_part.cast(DType::F32)?;
         let (a, b) = match options.style {
-            RopeStyle::Neox => (xr.clone().slice(3, 0, half, 1)?, xr.slice(3, half, r, 1)?),
+            RopeStyle::RotateHalf => (xr.clone().slice(3, 0, half, 1)?, xr.slice(3, half, r, 1)?),
             RopeStyle::Interleaved => {
                 let pairs = xr.reshape(&[batch, shape[1], seq, half, 2])?;
                 let a = pairs.clone().slice(4, 0, 1, 1)?;
@@ -300,7 +301,7 @@ impl DynTensor {
             .sub(b.clone().mul(sin.clone())?)?;
         let rb = b.mul(cos)?.add(a.mul(sin)?)?;
         let rotated = match options.style {
-            RopeStyle::Neox => DynTensor::concat(&[ra, rb], 3)?,
+            RopeStyle::RotateHalf => DynTensor::concat(&[ra, rb], 3)?,
             RopeStyle::Interleaved => DynTensor::concat(&[ra.unsqueeze(4)?, rb.unsqueeze(4)?], 4)?
                 .reshape(&[batch, shape[1], seq, r])?,
         }
@@ -587,7 +588,7 @@ fn check_rope_attributes(options: &RopeOptions) -> Result<()> {
     match options.scaling {
         RopeScaling::None => Ok(()),
         RopeScaling::Linear { factor } => finite_positive(ROPE, "factor", factor),
-        RopeScaling::Llama3 {
+        RopeScaling::NtkByParts {
             factor,
             low_freq_factor,
             high_freq_factor,
@@ -688,7 +689,7 @@ pub(crate) fn rope_frequencies(options: &RopeOptions, freq_factors: Option<&[f32
                     None => inv,
                 },
                 RopeScaling::Linear { factor } => inv / factor,
-                RopeScaling::Llama3 {
+                RopeScaling::NtkByParts {
                     factor,
                     low_freq_factor: low,
                     high_freq_factor: high,

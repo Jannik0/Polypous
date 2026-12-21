@@ -1,7 +1,7 @@
 //! The tokenizer limits (`docs/specs/pipelines.md` §2.3.1–§2.3.3, `polyp-format.md` §6.2), each at
 //! the limit and one past it. Limits are checked before the large values are read or built.
 //!
-//! The derived-merge count of a `llama` vocabulary at 4,194,304 builds a large tokenizer and is
+//! The derived-merge count of a SentencePiece-style (`llama`) vocabulary at 4,194,304 builds a large tokenizer and is
 //! `#[ignore]` (named `long_limit_*`, which the lavapipe job skips):
 //! `cargo test --release -p polypous-pipelines --test limits -- --ignored`.
 
@@ -23,8 +23,8 @@ fn unsupported(r: Result<Tokenizer, TokenizerError>) -> String {
     }
 }
 
-/// A `gpt2` vocabulary of `n` tokens: the 256 byte characters, then `t<i>` texts.
-fn gpt2_tokens(n: usize) -> common::Meta {
+/// A byte-level BPE (`gpt2`) vocabulary of `n` tokens: the 256 byte characters, then `t<i>` texts.
+fn byte_level_bpe_tokens(n: usize) -> common::Meta {
     let mut toks: Vec<String> = (0..=255u8)
         .map(|b| common::byte_char(b).to_string())
         .collect();
@@ -40,11 +40,11 @@ fn gpt2_tokens(n: usize) -> common::Meta {
 #[test]
 fn gguf_vocabulary_size() {
     assert_eq!(MAX_VOCAB, 1_048_576);
-    let t = gpt2_tokens(MAX_VOCAB).build().unwrap();
+    let t = byte_level_bpe_tokens(MAX_VOCAB).build().unwrap();
     assert_eq!(t.n_vocab() as usize, MAX_VOCAB);
     assert_eq!(t.piece(1_048_575), Some(&b"t1048575"[..]));
     assert_eq!(t.encode("t", false).unwrap(), [116]);
-    let m = unsupported(gpt2_tokens(MAX_VOCAB + 1).build());
+    let m = unsupported(byte_level_bpe_tokens(MAX_VOCAB + 1).build());
     assert!(m.contains("1048577 entries"), "{m}");
 }
 
@@ -55,12 +55,12 @@ fn gguf_token_length() {
         .map(|b| common::byte_char(b).to_string())
         .collect();
     toks.push("a".repeat(MAX_TOKEN_BYTES));
-    let m = gpt2_tokens(256).set("tokenizer.ggml.tokens", V::Strs(toks.clone()));
+    let m = byte_level_bpe_tokens(256).set("tokenizer.ggml.tokens", V::Strs(toks.clone()));
     let t = m.build().unwrap();
     assert_eq!(t.piece(256).unwrap().len(), MAX_TOKEN_BYTES);
     toks[256].push('a');
     let m = unsupported(
-        gpt2_tokens(256)
+        byte_level_bpe_tokens(256)
             .set("tokenizer.ggml.tokens", V::Strs(toks))
             .build(),
     );
@@ -76,7 +76,7 @@ fn gguf_merges_count() {
         .map(|b| common::byte_char(b).to_string())
         .collect();
     toks.push("ab".into());
-    let base = gpt2_tokens(256).set("tokenizer.ggml.tokens", V::Strs(toks));
+    let base = byte_level_bpe_tokens(256).set("tokenizer.ggml.tokens", V::Strs(toks));
     let t = base
         .clone()
         .set("tokenizer.ggml.merges", merges(MAX_MERGES))
@@ -90,8 +90,8 @@ fn gguf_merges_count() {
     assert!(m.contains("4194305 entries"), "{m}");
 }
 
-/// A `llama` vocabulary of normal tokens (and `<unk>`), all with score 0.
-fn llama_tokens(toks: Vec<String>) -> common::Meta {
+/// A SentencePiece-style (`llama`) vocabulary of normal tokens (and `<unk>`), all with score 0.
+fn sentencepiece_tokens(toks: Vec<String>) -> common::Meta {
     let mut all = vec!["<unk>".to_string()];
     all.extend(toks);
     let n = all.len();
@@ -106,7 +106,7 @@ fn llama_tokens(toks: Vec<String>) -> common::Meta {
 }
 
 #[test]
-fn llama_merge_derivation_work() {
+fn sentencepiece_merge_derivation_work() {
     assert_eq!(MAX_MERGE_DERIVATION_WORK, 1 << 28);
     // 16 normal tokens of 4096 bytes: exactly 2^28 bytes of hashing.
     let long = |i: usize| {
@@ -116,14 +116,16 @@ fn llama_merge_derivation_work() {
             char::from(b'A' + i as u8)
         )
     };
-    let t = llama_tokens((0..16).map(long).collect()).build().unwrap();
+    let t = sentencepiece_tokens((0..16).map(long).collect())
+        .build()
+        .unwrap();
     assert_eq!(t.n_vocab(), 17);
-    let m = unsupported(llama_tokens((0..17).map(long).collect()).build());
+    let m = unsupported(sentencepiece_tokens((0..17).map(long).collect()).build());
     assert!(m.contains("285212672 bytes"), "{m}");
 }
 
 #[test]
-fn llama_derived_merge_bytes() {
+fn sentencepiece_derived_merge_bytes() {
     assert_eq!(MAX_DERIVED_MERGE_BYTES, 64 << 20);
     // `a`, `aa`, …, `a^n`: the token `a^k` gives k − 1 merges of k bytes each.
     let bytes = |n: u64| (1..=n).map(|k| (k - 1) * k).sum::<u64>();
@@ -132,9 +134,9 @@ fn llama_derived_merge_bytes() {
         .unwrap();
     let toks = |n: u64| (1..=n).map(|k| "a".repeat(k as usize)).collect::<Vec<_>>();
     assert!(bytes(n) <= MAX_DERIVED_MERGE_BYTES);
-    let t = llama_tokens(toks(n)).build().unwrap();
+    let t = sentencepiece_tokens(toks(n)).build().unwrap();
     assert_eq!(t.encode("aaa", false).unwrap().len(), 2); // `▁` (unknown here) and `aaa`
-    let m = unsupported(llama_tokens(toks(n + 1)).build());
+    let m = unsupported(sentencepiece_tokens(toks(n + 1)).build());
     assert!(m.contains("bytes of merge text"), "{m}");
 }
 
@@ -163,16 +165,16 @@ fn merge_count_vocab(extra: usize) -> (Vec<String>, u64) {
 
 #[test]
 #[ignore = "long: builds a tokenizer with 4,194,304 derived merges"]
-fn long_limit_llama_derived_merge_count() {
+fn long_limit_sentencepiece_derived_merge_count() {
     let (_, base) = merge_count_vocab(0);
     let extra = ((MAX_MERGES as u64 - base) / 9) as usize;
     let (toks, merges) = merge_count_vocab(extra);
     assert!(merges <= MAX_MERGES as u64 && merges + 9 > MAX_MERGES as u64);
-    let t = llama_tokens(toks).build().unwrap();
+    let t = sentencepiece_tokens(toks).build().unwrap();
     assert!(t.n_vocab() > 500_000);
     let (toks, merges) = merge_count_vocab(extra + 1);
     assert!(merges > MAX_MERGES as u64);
-    let m = unsupported(llama_tokens(toks).build());
+    let m = unsupported(sentencepiece_tokens(toks).build());
     assert!(m.contains("more than 4194304 merges"), "{m}");
 }
 

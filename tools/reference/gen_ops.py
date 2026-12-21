@@ -2381,7 +2381,7 @@ def rope_omega(rotary_dim: int, theta: float, scaling: str = "none", factor: flo
         inv = inv / freq_factors.to(torch.float32).to(torch.float64)
     if scaling == "linear":
         inv = inv / factor
-    elif scaling == "llama3":
+    elif scaling == "ntk_by_parts":
         wl = 2 * math.pi / inv
         s = (original_max_position / wl - low_freq_factor) / (high_freq_factor - low_freq_factor)
         inv = torch.where(wl < original_max_position / high_freq_factor, inv,
@@ -2390,9 +2390,9 @@ def rope_omega(rotary_dim: int, theta: float, scaling: str = "none", factor: flo
     return inv
 
 
-def llama3_bands(rotary_dim: int, theta: float, low_freq_factor: float, high_freq_factor: float,
+def ntk_by_parts_bands(rotary_dim: int, theta: float, low_freq_factor: float, high_freq_factor: float,
                  original_max_position: int) -> tuple[int, int, int]:
-    """(high, medium, low) frequency counts of `llama3` scaling, with transformers' strict bounds."""
+    """(high, medium, low) frequency counts of `ntk_by_parts` scaling, with transformers' strict bounds."""
     inv = 1.0 / theta ** (torch.arange(0, rotary_dim, 2, dtype=torch.float64) / rotary_dim)
     wl = 2 * math.pi / inv
     high = int((wl < original_max_position / high_freq_factor).sum())
@@ -2411,7 +2411,7 @@ def rope_rotate(x: Any, cos: Any, sin: Any, style: str, rotary_dim: int) -> tupl
     computation), and the per-element M = |first product| + |second product| (0 where passed through)."""
     r = rotary_dim
     xr, xp = x[..., :r], x[..., r:]
-    if style == "neox":
+    if style == "rotate_half":
         a, b = xr[..., : r // 2], xr[..., r // 2:]
     else:
         a, b = xr[..., 0::2], xr[..., 1::2]
@@ -2419,7 +2419,7 @@ def rope_rotate(x: Any, cos: Any, sin: Any, style: str, rotary_dim: int) -> tupl
     ma, mb = (a * cos).abs() + (b * sin).abs(), (b * cos).abs() + (a * sin).abs()
 
     def join(u: Any, w: Any) -> Any:
-        return torch.cat([u, w], -1) if style == "neox" else torch.stack([u, w], -1).flatten(-2)
+        return torch.cat([u, w], -1) if style == "rotate_half" else torch.stack([u, w], -1).flatten(-2)
 
     return torch.cat([join(ra, rb), xp], -1), torch.cat([join(ma, mb), torch.zeros_like(xp)], -1)
 
@@ -2478,7 +2478,7 @@ def llama31_converter_factors(head_dim: int = 128, theta: float = 500000.0, fact
     return torch.tensor(rope_factors, dtype=torch.float32)
 
 
-LLAMA31 = {"scaling": "llama3", "factor": 8.0, "low_freq_factor": 1.0, "high_freq_factor": 4.0,
+LLAMA31 = {"scaling": "ntk_by_parts", "factor": 8.0, "low_freq_factor": 1.0, "high_freq_factor": 4.0,
            "original_max_position": 8192}
 LARGE_POSITIONS = [0, 1, 4095, 8191, 131071, 2**31 - 1]
 ROPE_REFERENCE_TEXT = ("rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, "
@@ -2563,56 +2563,56 @@ def f32_angle_check(must_miss: bool) -> Callable[[dict[str, Any]], str]:
 
 def joined(style: str, u: Any) -> Any:
     """A per-pair tensor [..., R/2] spread to both features of each pair, in `style`'s layout."""
-    return torch.cat([u, u], -1) if style == "neox" else torch.stack([u, u], -1).flatten(-2)
+    return torch.cat([u, u], -1) if style == "rotate_half" else torch.stack([u, u], -1).flatten(-2)
 
 
-def llama3_band_check(theta: float, rotary_dim: int, expected: tuple[int, int, int] | None,
+def ntk_by_parts_band_check(theta: float, rotary_dim: int, expected: tuple[int, int, int] | None,
                       **scaling: Any) -> Callable[[dict[str, Any]], str]:
-    """Asserts that `llama3` scaling hits all three bands (exactly `expected`, if given)."""
+    """Asserts that `ntk_by_parts` scaling hits all three bands (exactly `expected`, if given)."""
 
     def check(v: dict[str, Any]) -> str:
-        bands = llama3_bands(rotary_dim, theta, scaling["low_freq_factor"], scaling["high_freq_factor"],
+        bands = ntk_by_parts_bands(rotary_dim, theta, scaling["low_freq_factor"], scaling["high_freq_factor"],
                              scaling["original_max_position"])
         if (expected is not None and bands != expected) or min(bands) == 0:
-            raise SystemExit(f"transformer.rope: llama3 bands {bands}, expected {expected or 'all non-empty'}")
-        return (f" llama3 bands (checked by the generator): {bands[0]} high-frequency (unscaled), {bands[1]} medium "
+            raise SystemExit(f"transformer.rope: ntk_by_parts bands {bands}, expected {expected or 'all non-empty'}")
+        return (f" ntk_by_parts bands (checked by the generator): {bands[0]} high-frequency (unscaled), {bands[1]} medium "
                 f"(interpolated), {bands[2]} low-frequency (divided by factor).")
 
     return check
 
 
 def llama31_factor_check(v: dict[str, Any]) -> str:
-    """freq_factors from llama.cpp's converter vs `llama3` scaling with the same parameters (§3.11):
+    """freq_factors from llama.cpp's converter vs `ntk_by_parts` scaling with the same parameters (§3.11):
     their frequencies agree to about f32 rounding, and where the two results differ beyond the
-    tolerance, the factors' angle difference p * |omega_ff - omega_llama3| explains it."""
+    tolerance, the factors' angle difference p * |omega_ff - omega_ntk_by_parts| explains it."""
     x, pos, out, r, style, tol, theta = v["x"], v["positions"], v["out"], v["r"], v["style"], v["tol"], v["theta"]
     half = v["dtype"] != "f32"
     omega_ff = v["omega"]
-    omega_l3 = rope_omega(r, theta, **LLAMA31)
-    rel = float(((omega_ff / omega_l3) - 1).abs().max())
+    omega_nbp = rope_omega(r, theta, **LLAMA31)
+    rel = float(((omega_ff / omega_nbp) - 1).abs().max())
     if not rel <= 2.0**-22:
-        raise SystemExit(f"transformer.rope: converter factors differ from llama3 by {rel:.3g} relative")
+        raise SystemExit(f"transformer.rope: converter factors differ from ntk_by_parts by {rel:.3g} relative")
     native = llama31_converter_factors(native_pow=True)
     ulps = int(((native.view(torch.int32) - v["factors"].view(torch.int32)).abs()).max())
     if ulps > 2:
         raise SystemExit(f"transformer.rope: PyTorch's own f32 pow changes the converter's factors by {ulps} ulp")
-    l3, _ = rope_reference(x, pos, style, theta, r, omega=omega_l3)
+    l3, _ = rope_reference(x, pos, style, theta, r, omega=omega_nbp)
     m = v["m"]
     allowed = tol["atol"] * (m if half else 1.0) + tol["rtol"] * out.double().abs()
-    dphi = (pos.to(torch.float64)[:, None, :, None] * (omega_ff - omega_l3).abs())
+    dphi = (pos.to(torch.float64)[:, None, :, None] * (omega_ff - omega_nbp).abs())
     xr = x.double()[..., :r]
-    a, b = (xr[..., : r // 2], xr[..., r // 2:]) if style == "neox" else (xr[..., 0::2], xr[..., 1::2])
+    a, b = (xr[..., : r // 2], xr[..., r // 2:]) if style == "rotate_half" else (xr[..., 0::2], xr[..., 1::2])
     bound = torch.cat([joined(style, (a.abs() + b.abs()) * dphi), torch.zeros_like(x.double()[..., r:])], -1)
     diff = (out.double() - l3.double()).abs()
     if bool((diff > bound + allowed).any()):
-        raise SystemExit("transformer.rope: freq_factors and llama3 differ beyond the factors' angle difference")
+        raise SystemExit("transformer.rope: freq_factors and ntk_by_parts differ beyond the factors' angle difference")
     parts = [f"{p}: {fmt(tol_fraction(out[..., t, :], l3[..., t, :], tol, m[..., t, :] if half else None))}"
              for t, p in enumerate(pos[0].tolist())]
     text = (f" The factors are llama.cpp's converter's for Llama 3.1 (computed by the generator in f32; the f32 pow "
-            f"modeled as the f64 pow rounded once). omega = inv / freq_factors matches the f64 llama3 frequencies to "
-            f"{fmt(rel)} relative; the result differs from llama3 scaling on the same x by (fraction of the tolerance, "
+            f"modeled as the f64 pow rounded once). omega = inv / freq_factors matches the f64 ntk_by_parts frequencies to "
+            f"{fmt(rel)} relative; the result differs from ntk_by_parts scaling on the same x by (fraction of the tolerance, "
             f"per position) " + ", ".join(parts) + ", which the factors' f32 rounding explains (checked by the "
-            "generator: every difference is within p * |omega_ff - omega_llama3| * (|a| + |b|) plus the tolerance).")
+            "generator: every difference is within p * |omega_ff - omega_ntk_by_parts| * (|a| + |b|) plus the tolerance).")
     if half:
         omega_h = rope_omega(r, theta, freq_factors=v["factors"].to(torch.float16))
         rounded, _ = rope_reference(x, pos, style, theta, r, omega=omega_h)
@@ -2630,67 +2630,67 @@ def rope_cases() -> list[Case3]:
     # Basic cases: both styles, head_dim 2, 8 and 64, theta 10000 and 500000, in f32, f16 and bf16;
     # x [2, 3, 5, head_dim], positions [1, 5] = 0 … 4 (broadcast over the batch).
     for dtype in FLOATS:
-        for style in ("neox", "interleaved"):
+        for style in ("rotate_half", "interleaved"):
             for head_dim in (2, 8, 64):
                 for theta, tname in ((10000.0, "10k"), (500000.0, "500k")):
                     seed += 1
                     cases.append(rope_case(
                         f"{style}_d{head_dim}_theta{tname}_{dtype}", seed, dtype, style, theta, [2, 3, 5, head_dim], None,
                         f"{dtype} {style}, head_dim {head_dim}, theta {theta:g}, positions [1, 5] = 0..4 broadcast over batch 2."))
-    # rotary_dim < head_dim (Phi-3's partial rotary).
-    for name, dtype, style in (("partial_neox_f32", "f32", "neox"), ("partial_interleaved_f32", "f32", "interleaved"),
-                               ("partial_neox_bf16", "bf16", "neox"), ("partial_interleaved_f16", "f16", "interleaved")):
+    # rotary_dim < head_dim (partial rotary, as in Phi-3).
+    for name, dtype, style in (("partial_rotate_half_f32", "f32", "rotate_half"), ("partial_interleaved_f32", "f32", "interleaved"),
+                               ("partial_rotate_half_bf16", "bf16", "rotate_half"), ("partial_interleaved_f16", "f16", "interleaved")):
         seed += 1
         cases.append(rope_case(name, seed, dtype, style, 10000.0, [1, 2, 6, 32], [[0, 1, 2, 3, 9, 40]],
                                f"{dtype} {style}, rotary_dim 12 of head_dim 32: features 12..31 pass through unchanged.",
                                rotary_dim=12))
     # Positions: per batch row, non-consecutive, repeated, 0.
     cases += [
-        rope_case("positions_rows_neox_f32", 5101, "f32", "neox", 10000.0, [2, 2, 6, 16],
+        rope_case("positions_rows_rotate_half_f32", 5101, "f32", "rotate_half", 10000.0, [2, 2, 6, 16],
                   [[0, 3, 3, 17, 5, 100], [9, 0, 2, 2, 511, 40]],
                   "positions [2, 6]: a different row per batch entry, non-consecutive, repeated, 0 (i64)."),
         rope_case("positions_rows_interleaved_f32", 5102, "f32", "interleaved", 500000.0, [2, 2, 6, 16],
                   [[7, 7, 0, 1, 1000, 2], [0, 0, 0, 65, 64, 3]],
                   "positions [2, 6] as i32: a different row per batch entry, non-consecutive, repeated, 0.", pos_dtype="i32"),
-        rope_case("positions_shared_noncons_neox_f32", 5103, "f32", "neox", 10000.0, [2, 2, 6, 16],
+        rope_case("positions_shared_noncons_rotate_half_f32", 5103, "f32", "rotate_half", 10000.0, [2, 2, 6, 16],
                   [[5, 5, 0, 12, 1000, 3]],
                   "positions [1, 6] broadcast over batch 2: non-consecutive, repeated, 0."),
     ]
     # Large positions: the f64 table holds where an f32 angle doesn't (§3.11).
     for name, seed_, style, theta, head_dim, pos_dtype, must in (
-            ("large_positions_neox_f32", 5111, "neox", 10000.0, 64, "i64", True),
+            ("large_positions_rotate_half_f32", 5111, "rotate_half", 10000.0, 64, "i64", True),
             ("large_positions_interleaved_f32", 5112, "interleaved", 10000.0, 64, "i32", True),
-            ("large_positions_theta500k_neox_f32", 5113, "neox", 500000.0, 128, "i64", False)):
+            ("large_positions_theta500k_rotate_half_f32", 5113, "rotate_half", 500000.0, 128, "i64", False)):
         cases.append(rope_case(
             name, seed_, "f32", style, theta, [1, 2, 6, head_dim], [LARGE_POSITIONS],
             f"f32 {style}, theta {theta:g}, head_dim {head_dim}, positions {LARGE_POSITIONS} ({pos_dtype}): angles up to 2^31 - 1.",
             pos_dtype=pos_dtype, check=f32_angle_check(must)))
     # Scaling.
     cases.append(rope_case(
-        "linear_factor4_neox_f32", 5121, "f32", "neox", 10000.0, [1, 2, 5, 64], [[0, 1, 17, 4095, 16383]],
-        "f32 neox, linear scaling with factor 4 (omega = inv / 4), positions up to 16383.",
+        "linear_factor4_rotate_half_f32", 5121, "f32", "rotate_half", 10000.0, [1, 2, 5, 64], [[0, 1, 17, 4095, 16383]],
+        "f32 rotate_half, linear scaling with factor 4 (omega = inv / 4), positions up to 16383.",
         scaling={"scaling": "linear", "factor": 4.0}, check=f32_angle_check(False)))
     llama31_positions = [[0, 1, 8191, 8192, 32768, 131071]]
-    for name, seed_, style in (("llama3_llama31_neox_f32", 5122, "neox"), ("llama3_llama31_interleaved_f32", 5123, "interleaved")):
-        band = llama3_band_check(500000.0, 128, (29, 6, 29), **LLAMA31)
+    for name, seed_, style in (("ntk_by_parts_llama31_rotate_half_f32", 5122, "rotate_half"), ("ntk_by_parts_llama31_interleaved_f32", 5123, "interleaved")):
+        band = ntk_by_parts_band_check(500000.0, 128, (29, 6, 29), **LLAMA31)
         angle = f32_angle_check(False)
         cases.append(rope_case(
             name, seed_, "f32", style, 500000.0, [1, 2, 6, 128], llama31_positions,
-            f"f32 {style}, llama3 scaling with Llama 3.1's parameters (factor 8, low_freq_factor 1, high_freq_factor 4, "
+            f"f32 {style}, ntk_by_parts scaling with Llama 3.1's parameters (factor 8, low_freq_factor 1, high_freq_factor 4, "
             "original_max_position 8192, theta 500000, head_dim 128), positions beyond original_max_position up to 131071.",
             scaling=LLAMA31, check=lambda v, band=band, angle=angle: band(v) + angle(v)))
-    small = {"scaling": "llama3", "factor": 8.0, "low_freq_factor": 1.0, "high_freq_factor": 4.0, "original_max_position": 64}
-    for name, seed_, dtype in (("llama3_small_neox_f32", 5124, "f32"), ("llama3_small_neox_f16", 5125, "f16")):
+    small = {"scaling": "ntk_by_parts", "factor": 8.0, "low_freq_factor": 1.0, "high_freq_factor": 4.0, "original_max_position": 64}
+    for name, seed_, dtype in (("ntk_by_parts_small_rotate_half_f32", 5124, "f32"), ("ntk_by_parts_small_rotate_half_f16", 5125, "f16")):
         cases.append(rope_case(
-            name, seed_, dtype, "neox", 10000.0, [1, 2, 6, 16], [[0, 1, 30, 63, 64, 500]],
-            f"{dtype} neox, llama3 scaling with original_max_position 64 and head_dim 16 (factor 8, low 1, high 4, "
+            name, seed_, dtype, "rotate_half", 10000.0, [1, 2, 6, 16], [[0, 1, 30, 63, 64, 500]],
+            f"{dtype} rotate_half, ntk_by_parts scaling with original_max_position 64 and head_dim 16 (factor 8, low 1, high 4, "
             "theta 10000): every band with small tensors, positions beyond original_max_position.",
-            scaling=small, check=llama3_band_check(10000.0, 16, None, **small)))
+            scaling=small, check=ntk_by_parts_band_check(10000.0, 16, None, **small)))
     # freq_factors (scaling "none").
     ff = llama31_converter_factors()
-    for name, seed_, dtype, style in (("freq_factors_llama31_neox_f32", 5131, "f32", "neox"),
+    for name, seed_, dtype, style in (("freq_factors_llama31_rotate_half_f32", 5131, "f32", "rotate_half"),
                                       ("freq_factors_llama31_interleaved_f32", 5132, "f32", "interleaved"),
-                                      ("freq_factors_llama31_neox_f16", 5133, "f16", "neox")):
+                                      ("freq_factors_llama31_rotate_half_f16", 5133, "f16", "rotate_half")):
         cases.append(rope_case(
             name, seed_, dtype, style, 500000.0, [1, 2, 6, 128], [LARGE_POSITIONS],
             f"{dtype} {style}, freq_factors of llama.cpp's converter for Llama 3.1 (theta 500000, head_dim 128, factor 8, "
@@ -2745,7 +2745,7 @@ def attention_reference(q: Any, k: Any, v: Any, mask: str, window: int | None = 
 
 def attention_native(q: Any, kk: Any, vv: Any, allowed: Any, scale: float, softcap: float | None) -> Any:
     """PyTorch's f32 computation: F.scaled_dot_product_attention with enable_gqa=True, or the eager
-    form (Gemma 2's) with softcap; K and V as attended (in the cache dtype), all converted to f32."""
+    form with the tanh softcap; K and V as attended (in the cache dtype), all converted to f32."""
     qf, kf, vf = q.float(), kk.float(), vv.float()
     if softcap is None:
         out = F.scaled_dot_product_attention(qf, kf, vf, attn_mask=allowed, scale=scale, enable_gqa=True)

@@ -170,22 +170,22 @@ class TransformerReferenceTest(unittest.TestCase):
         self.torch = gen_ops.torch
         self.rng = gen_ops.np.random.Generator(gen_ops.np.random.PCG64(1))
 
-    def test_interleaved_is_neox_on_reordered_features(self) -> None:
+    def test_interleaved_is_rotate_half_on_reordered_features(self) -> None:
         torch = self.torch
         x = gen_ops.normal(self.rng, [2, 3, 4, 8], "f32")
         pos = torch.tensor([[0, 5, 17, 4095]])
         order = torch.tensor([0, 2, 4, 6, 1, 3, 5, 7])
         inter, _ = gen_ops.rope_reference(x, pos, "interleaved", 10000.0)
-        neox, _ = gen_ops.rope_reference(x[..., order], pos, "neox", 10000.0)
-        self.assertTrue(torch.equal(inter[..., order], neox))
+        rotate_half, _ = gen_ops.rope_reference(x[..., order], pos, "rotate_half", 10000.0)
+        self.assertTrue(torch.equal(inter[..., order], rotate_half))
 
-    def test_rope_neox_matches_rotate_half(self) -> None:
+    def test_rope_rotate_half_matches_transformers(self) -> None:
         # transformers' apply_rotary_pos_emb with partial rotary, in f64 with the f32 table.
         torch = self.torch
         x = gen_ops.normal(self.rng, [1, 2, 3, 10], "f32")
         pos = torch.tensor([[0, 1, 300]])
         r = 6
-        out, _ = gen_ops.rope_reference(x, pos, "neox", 10000.0, r)
+        out, _ = gen_ops.rope_reference(x, pos, "rotate_half", 10000.0, r)
         cos, sin = gen_ops.rope_table(pos, gen_ops.rope_omega(r, 10000.0))
         cos, sin = torch.cat([cos, cos], -1), torch.cat([sin, sin], -1)
         xr = x.double()[..., :r]
@@ -194,7 +194,7 @@ class TransformerReferenceTest(unittest.TestCase):
         self.assertTrue(torch.equal(out, want))
 
     def test_llama31_bands(self) -> None:
-        self.assertEqual(gen_ops.llama3_bands(128, 500000.0, 1.0, 4.0, 8192), (29, 6, 29))
+        self.assertEqual(gen_ops.ntk_by_parts_bands(128, 500000.0, 1.0, 4.0, 8192), (29, 6, 29))
 
     def test_converter_factors(self) -> None:
         ff = gen_ops.llama31_converter_factors()
@@ -203,8 +203,8 @@ class TransformerReferenceTest(unittest.TestCase):
         self.assertEqual(ff[35:].tolist(), [8.0] * 29)
         self.assertTrue(all(1.0 < f < 8.0 for f in ff[29:35].tolist()))
         omega = gen_ops.rope_omega(128, 500000.0, freq_factors=ff)
-        l3 = gen_ops.rope_omega(128, 500000.0, **gen_ops.LLAMA31)
-        self.assertLess(float(((omega / l3) - 1).abs().max()), 2.0**-22)
+        nbp = gen_ops.rope_omega(128, 500000.0, **gen_ops.LLAMA31)
+        self.assertLess(float(((omega / nbp) - 1).abs().max()), 2.0**-22)
 
     def test_attention_matches_sdpa_in_f64(self) -> None:
         torch, F = self.torch, gen_ops.F

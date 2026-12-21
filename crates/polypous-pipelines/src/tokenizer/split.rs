@@ -560,8 +560,8 @@ impl Pattern for &Splitter {
 }
 
 /// A pre-tokenizer of `tokenizers` with split patterns on [`Splitter`]: the `Split` pre-tokenizers
-/// with a `Regex` pattern (`Isolated`, not inverted) and the `gpt2` pattern of a GGUF file run on
-/// it, every other pre-tokenizer is `tokenizers`' own.
+/// with a `Regex` pattern (`Isolated`, not inverted) and the byte-level BPE pattern of a GGUF file
+/// run on it, every other pre-tokenizer is `tokenizers`' own.
 #[derive(Clone, Debug)]
 pub(crate) enum PreTok {
     /// A pre-tokenizer of `tokenizers` (no regex search that can fail).

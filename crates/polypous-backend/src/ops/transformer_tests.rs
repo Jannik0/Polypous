@@ -59,7 +59,7 @@ fn read_f32(t: &DynTensor) -> Vec<f32> {
 
 fn rope_options(rotary_dim: usize) -> RopeOptions {
     RopeOptions {
-        style: RopeStyle::Neox,
+        style: RopeStyle::RotateHalf,
         theta: 10000.0,
         rotary_dim,
         scaling: RopeScaling::None,
@@ -188,8 +188,8 @@ fn rope_arguments_are_checked() {
             TensorError::InvalidArgument { .. }
         ));
     }
-    let llama3 = |low: f64, high: f64, omp: u64| RopeOptions {
-        scaling: RopeScaling::Llama3 {
+    let ntk_by_parts = |low: f64, high: f64, omp: u64| RopeOptions {
+        scaling: RopeScaling::NtkByParts {
             factor: 8.0,
             low_freq_factor: low,
             high_freq_factor: high,
@@ -197,11 +197,15 @@ fn rope_arguments_are_checked() {
         },
         ..rope_options(8)
     };
-    assert!(x.clone().rope(&p, None, &llama3(1.0, 4.0, 64)).is_ok());
+    assert!(
+        x.clone()
+            .rope(&p, None, &ntk_by_parts(1.0, 4.0, 64))
+            .is_ok()
+    );
     for o in [
-        llama3(4.0, 1.0, 64),
-        llama3(1.0, 4.0, 0),
-        llama3(0.0, 4.0, 64),
+        ntk_by_parts(4.0, 1.0, 64),
+        ntk_by_parts(1.0, 4.0, 0),
+        ntk_by_parts(0.0, 4.0, 64),
     ] {
         assert!(matches!(
             bad(x.clone(), &p, o),
@@ -251,7 +255,7 @@ fn position_zero_is_the_identity_and_styles_agree() {
     // Both styles rotate the pair of frequency 0 by the angle 5 · ω_0 = 5 (§3.4.1).
     let p = i64s(&[1, 1], &[5]);
     let v = read_f32(&x);
-    let neox = read_f32(&x.clone().rope(&p, None, &rope_options(8)).unwrap());
+    let rotate_half = read_f32(&x.clone().rope(&p, None, &rope_options(8)).unwrap());
     let interleaved = RopeOptions {
         style: RopeStyle::Interleaved,
         ..rope_options(8)
@@ -262,20 +266,20 @@ fn position_zero_is_the_identity_and_styles_agree() {
     let (a, b) = (v[0], v[1]);
     assert!((interleaved[0] - (a * c - b * s)).abs() < 1e-6);
     assert!((interleaved[1] - (b * c + a * s)).abs() < 1e-6);
-    // and neox rotates features 0 and 4 by the same angle.
+    // and rotate_half rotates features 0 and 4 by the same angle.
     let (a, b) = (v[0], v[4]);
-    assert!((neox[0] - (a * c - b * s)).abs() < 1e-6);
-    assert!((neox[4] - (b * c + a * s)).abs() < 1e-6);
+    assert!((rotate_half[0] - (a * c - b * s)).abs() < 1e-6);
+    assert!((rotate_half[4] - (b * c + a * s)).abs() < 1e-6);
 }
 
 #[test]
 fn frequencies_and_table() {
-    // llama3 with Llama 3.1's parameters: 29 high, 6 medium and 29 low frequencies (§3.11).
+    // ntk_by_parts with Llama 3.1's parameters: 29 high, 6 medium and 29 low frequencies (§3.11).
     let options = RopeOptions {
-        style: RopeStyle::Neox,
+        style: RopeStyle::RotateHalf,
         theta: 500000.0,
         rotary_dim: 128,
-        scaling: RopeScaling::Llama3 {
+        scaling: RopeScaling::NtkByParts {
             factor: 8.0,
             low_freq_factor: 1.0,
             high_freq_factor: 4.0,

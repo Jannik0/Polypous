@@ -1,11 +1,11 @@
 {
   "schema_version": 3,
   "op": "transformer.rope",
-  "case": "neox_d8_theta500k_f32",
-  "description": "f32 neox, head_dim 8, theta 500000, positions [1, 5] = 0..4 broadcast over batch 2.",
+  "case": "positions_rows_rotate_half_f32",
+  "description": "positions [2, 6]: a different row per batch entry, non-consecutive, repeated, 0 (i64).",
   "attributes": {
-    "style": "neox",
-    "theta": 500000.0
+    "style": "rotate_half",
+    "theta": 10000.0
   },
   "inputs": [
     {
@@ -13,17 +13,17 @@
       "dtype": "f32",
       "shape": [
         2,
-        3,
-        5,
-        8
+        2,
+        6,
+        16
       ]
     },
     {
       "name": "positions",
       "dtype": "i64",
       "shape": [
-        1,
-        5
+        2,
+        6
       ]
     }
   ],
@@ -34,9 +34,9 @@
       "dtype": "f32",
       "shape": [
         2,
-        3,
-        5,
-        8
+        2,
+        6,
+        16
       ]
     }
   ],
@@ -48,7 +48,7 @@
   "output_tolerances": {},
   "reference": "rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, high_freq_factor, original_max_position, freq_factors) (graph-ir.md \u00a73.4.1)",
   "notes": "Expected out is graph-ir.md \u00a73.4.1's rope_reference: frequencies and angles in f64, the cos/sin table rounded once to f32, the rotation in f64 on x, rounded once to x's dtype. PyTorch's f32 rotation with that table meets the tolerance (checked by the generator).",
-  "seed": 5004,
+  "seed": 5101,
   "generator": "tools/reference/gen_ops.py",
   "versions": {
     "python": "3.14",

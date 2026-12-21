@@ -1,10 +1,10 @@
 {
   "schema_version": 3,
   "op": "transformer.rope",
-  "case": "positions_shared_noncons_neox_f32",
+  "case": "positions_shared_noncons_rotate_half_f32",
   "description": "positions [1, 6] broadcast over batch 2: non-consecutive, repeated, 0.",
   "attributes": {
-    "style": "neox",
+    "style": "rotate_half",
     "theta": 10000.0
   },
   "inputs": [

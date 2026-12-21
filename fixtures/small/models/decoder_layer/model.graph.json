@@ -301,7 +301,7 @@
         "positions": "positions"
       },
       "attrs": {
-        "style": "neox",
+        "style": "rotate_half",
         "theta": 10000.0
       }
     },
@@ -313,7 +313,7 @@
         "positions": "positions"
       },
       "attrs": {
-        "style": "neox",
+        "style": "rotate_half",
         "theta": 10000.0
       }
     },

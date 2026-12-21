@@ -242,7 +242,7 @@ impl Meta {
 
     /// Built without token lists: the metadata's EOG ids and token types only (with
     /// `llama.polyp`'s BOS/EOS defaults and `pre_tokenizers`, which every file needs that lacks the
-    /// keys or is `gpt2`).
+    /// keys or is byte-level BPE (`gpt2`)).
     pub fn build_bare(&self) -> Result<Tokenizer, TokenizerError> {
         self.build_with(&llama_defaults())
     }
@@ -312,7 +312,7 @@ pub fn spm_id(text: &str) -> u32 {
     t.iter().position(|x| x == text).expect("token") as u32
 }
 
-/// GPT-2's byte-to-character table.
+/// The byte-level BPE byte-to-character table.
 pub fn byte_char(b: u8) -> char {
     let printable = |b: u32| {
         (0x21..=0x7E).contains(&b) || (0xA1..=0xAC).contains(&b) || (0xAE..=0xFF).contains(&b)
@@ -325,7 +325,7 @@ pub fn byte_char(b: u8) -> char {
     char::from_u32(256 + n).expect("char")
 }
 
-/// A small byte-level (`gpt2`) vocabulary: the 256 byte characters (ids 0–255), `Ġa`, `ab`,
+/// A small byte-level BPE (`gpt2`) vocabulary: the 256 byte characters (ids 0–255), `Ġa`, `ab`,
 /// `Ġab`, `<|begin_of_text|>` (control), `<|end_of_text|>` (control), `<|eot_id|>` (normal type,
 /// EOG by name), `<tag>` (user-defined); merges `Ġ a`, `a b`, `Ġa b`.
 pub fn bpe() -> Meta {

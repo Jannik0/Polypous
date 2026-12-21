@@ -150,10 +150,11 @@ fn every_tiny_model_validates_with_the_full_weight_map() {
                 .count();
             assert_eq!(n, layers);
         }
-        // The variant nodes: llama3 scaling from config.json, rope_freqs from GGUF, the window.
+        // The variant nodes: ntk_by_parts scaling (`rope_type: "llama3"` in config.json),
+        // rope_freqs from GGUF, the window.
         let json = g.graph.to_json();
         assert_eq!(
-            json.contains("\"llama3\""),
+            json.contains("\"ntk_by_parts\""),
             *model == *"llama_gqa" && label == "hf",
             "{model} {label}"
         );
@@ -164,7 +165,7 @@ fn every_tiny_model_validates_with_the_full_weight_map() {
             "{model} {label}"
         );
         let style = if label == "hf" {
-            "\"neox\""
+            "\"rotate_half\""
         } else {
             "\"interleaved\""
         };

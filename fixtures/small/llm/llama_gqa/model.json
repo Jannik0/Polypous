@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "model": "llama_gqa",
-  "description": "Llama 3.2-style: grouped-query attention (4 query heads, 2 key/value heads of 64), tied embeddings, RoPE theta 500000 with llama3 scaling (factor 8, original_max_position 64, so all three frequency bands are non-empty and the prompts pass position 64), 3 layers",
+  "description": "Llama 3.2-style: grouped-query attention (4 query heads, 2 key/value heads of 64), tied embeddings, RoPE theta 500000 with ntk_by_parts scaling (factor 8, original_max_position 64, so all three frequency bands are non-empty and the prompts pass position 64), 3 layers",
   "architecture": "LlamaForCausalLM",
   "config": {
     "vocab_size": 512,

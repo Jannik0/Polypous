@@ -1110,7 +1110,7 @@ mod tests {
         .unwrap();
         assert_eq!(s, vec![3, 1, 2]);
         assert_eq!(r, vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0]);
-        // Gemma's 1 + w, and scale, in f32.
+        // A weight offset `1 + w`, and scale, in f32.
         let (r, _) = apply_host_transform(
             &[
                 ResolvedTransform::Add { value: 1.0 },

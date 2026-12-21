@@ -1,21 +1,19 @@
 {
   "schema_version": 3,
   "op": "transformer.rope",
-  "case": "linear_factor4_neox_f32",
-  "description": "f32 neox, linear scaling with factor 4 (omega = inv / 4), positions up to 16383.",
+  "case": "rotate_half_d64_theta500k_f32",
+  "description": "f32 rotate_half, head_dim 64, theta 500000, positions [1, 5] = 0..4 broadcast over batch 2.",
   "attributes": {
-    "style": "neox",
-    "theta": 10000.0,
-    "scaling": "linear",
-    "factor": 4.0
+    "style": "rotate_half",
+    "theta": 500000.0
   },
   "inputs": [
     {
       "name": "x",
       "dtype": "f32",
       "shape": [
-        1,
         2,
+        3,
         5,
         64
       ]
@@ -35,8 +33,8 @@
       "name": "out",
       "dtype": "f32",
       "shape": [
-        1,
         2,
+        3,
         5,
         64
       ]
@@ -49,8 +47,8 @@
   },
   "output_tolerances": {},
   "reference": "rope_reference(x, positions, style, theta, rotary_dim, scaling, factor, low_freq_factor, high_freq_factor, original_max_position, freq_factors) (graph-ir.md \u00a73.4.1)",
-  "notes": "Expected out is graph-ir.md \u00a73.4.1's rope_reference: frequencies and angles in f64, the cos/sin table rounded once to f32, the rotation in f64 on x, rounded once to x's dtype. PyTorch's f32 rotation with that table meets the tolerance (checked by the generator). A transformers-style f32 angle (f32(f32(p) * f32(omega)), cos and sin of it rounded to f32) misses the f32 tolerance by (worst element / allowed error, per position): 4095: 0.58x, 16383: 5.8x.",
-  "seed": 5121,
+  "notes": "Expected out is graph-ir.md \u00a73.4.1's rope_reference: frequencies and angles in f64, the cos/sin table rounded once to f32, the rotation in f64 on x, rounded once to x's dtype. PyTorch's f32 rotation with that table meets the tolerance (checked by the generator).",
+  "seed": 5006,
   "generator": "tools/reference/gen_ops.py",
   "versions": {
     "python": "3.14",

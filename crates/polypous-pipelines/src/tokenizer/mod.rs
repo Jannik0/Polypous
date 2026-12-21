@@ -39,8 +39,8 @@ use polypous_polyp::source::ModelSource;
 pub const MAX_VOCAB: usize = 1_048_576;
 /// The longest token text of a GGUF vocabulary, in bytes (§2.3.1).
 pub const MAX_TOKEN_BYTES: usize = 4096;
-/// The most merges (§2.3.1 `tokenizer.ggml.merges`, §2.3.2; also applied to the merges a `llama`
-/// tokenizer derives from its scores).
+/// The most merges (§2.3.1 `tokenizer.ggml.merges`, §2.3.2; also applied to the merges a
+/// SentencePiece-style (`llama`) tokenizer derives from its scores).
 pub const MAX_MERGES: usize = 4_194_304;
 /// The most added tokens of a `tokenizer.json` (§2.3.2).
 pub const MAX_ADDED_TOKENS: usize = 65_536;
@@ -143,9 +143,9 @@ enum Strip {
     /// `hf_json` with `Strip(" ", n, 0)`: `n` leading spaces of the reply (the decoder works on
     /// the fused text, so empty pieces don't end it).
     Reply(usize),
-    /// `gguf` `llama` (llama.cpp's `lstrip = 1` per piece): one leading space of the first id's
-    /// piece (`add_space_prefix`), and with the prepend scheme `first` of every piece up to and
-    /// including the first id that isn't control-like.
+    /// `gguf` SentencePiece-style (`llama`, llama.cpp's `lstrip = 1` per piece): one leading space
+    /// of the first id's piece (`add_space_prefix`), and with the prepend scheme `first` of every
+    /// piece up to and including the first id that isn't control-like.
     Pieces {
         first_id: bool,
         until_not_control: bool,
@@ -226,11 +226,12 @@ impl Tokenizer {
         Self::from_gguf_with_lists(file, &TokenLists::default())
     }
 
-    /// Builds a `gguf` tokenizer with the data of a definition's tokenizer component
-    /// (pipelines.md §2.3.6–§2.3.8): the texts of end-of-generation and FIM tokens, the strip after
-    /// special tokens, the BOS/EOS defaults and the `gpt2` pre-tokenizer patterns.
+    /// Builds a `gguf` tokenizer with the data of a definition's tokenizer component (pipelines.md
+    /// §2.3.6–§2.3.8): the texts of end-of-generation and FIM tokens, the strip after special
+    /// tokens, the BOS/EOS defaults and the byte-level BPE pre-tokenizer patterns.
     /// [`from_gguf`](Self::from_gguf) is this with no data: only the metadata's EOG ids and token
-    /// types, so a `gpt2` file and a file without `add_bos_token`/`add_eos_token` fail.
+    /// types, so a byte-level BPE (`gpt2`) file and a file without `add_bos_token`/`add_eos_token`
+    /// fail.
     ///
     /// # Errors
     ///
@@ -406,9 +407,9 @@ impl Tokenizer {
         )
     }
 
-    /// Tokenizes a sequence of special tokens and text fragments as one input: the BOS and EOS
-    /// ids with `add_special`, a special token's id as it is, each text fragment by the model
-    /// with the state a whole-text `encode` would carry into it (`gguf` `llama`: the `▁` prefix
+    /// Tokenizes a sequence of special tokens and text fragments as one input: the BOS and EOS ids
+    /// with `add_special`, a special token's id as it is, each text fragment by the model with the
+    /// state a whole-text `encode` would carry into it (`gguf` SentencePiece-style: the `▁` prefix
     /// after a special token; `hf_json`: a `Metaspace` prefix only for a fragment at the start).
     ///
     /// # Errors
@@ -456,7 +457,7 @@ impl Tokenizer {
         self.inner.common.pieces.get(id)
     }
 
-    /// How many leading spaces the reply drops at most (§2.3.5): 1 for `llama` with
+    /// How many leading spaces the reply drops at most (§2.3.5): 1 for SentencePiece-style with
     /// `add_space_prefix` or the prepend scheme `first` (from the first id's piece, or with `first`
     /// from the first piece of an id that isn't control-like); `n` for an `hf_json` decoder ending
     /// with `Strip(" ", n, 0)`; else 0.

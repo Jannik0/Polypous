@@ -4,7 +4,8 @@
 - **Date:** 2026-12-12
 - **Updated:** 2026-12-12, the known gaps are closed (PR 206, PR 208, PR 209, PR 210). 2026-12-20, the
   fallback templates compile and render since #149 (PR 225), and "Telling generic from model-specific"
-  was added. The decision is unchanged.
+  was added. 2026-12-20, the examples follow the generic names of #230. The decision is extended by
+  the owner's "Naming" rule (2026-12-20) and is otherwise unchanged.
 - **Deciders:** project owner (+ authoring agent)
 - **Supersedes / Superseded by:** —
 
@@ -39,16 +40,26 @@ comes from the model files themselves or from the model's `.polyp`.**
   algorithm), never a model-specific branch.
 - **References keep their role:** where llama.cpp or transformers apply per-model heuristics, a
   family's `.polyp` carries the values that reproduce them, and the reference tests prove it.
+- **Naming (owner decision, 2026-12-20):** code names algorithms generically. A model's name
+  appears only for values read from model files or other formats, for reference implementations
+  (llama.cpp, transformers), and for a family's own data and tests (its `.polyp`, fixtures from its
+  files, tests of its values).
 
 ## Telling generic from model-specific (informative)
 
-Some generic code carries a model's name because the algorithm is known by it. That is allowed, as
-long as the `.polyp` or the model file selects it and code never picks it by detecting the model:
+Generic code names an algorithm by what it computes, not by the model that made it known (the
+"Naming" rule above). A model's name still reaches code as a value of a file or format, which the
+code maps to the generic name; the `.polyp` or the model file selects the algorithm, and code never
+picks it by detecting the model:
 
-- The RoPE scaling variant `llama3` of `transformer.rope` (graph-ir.md) is a formula, selected and
-  parameterized by a `.polyp`; any family may use it.
-- The GGUF tokenizer type `llama` (`tokenizer.ggml.model`) names the SentencePiece-style BPE
-  algorithm the file asks for, like `gpt2` names byte-level BPE.
+- The RoPE scaling variant `ntk_by_parts` of `transformer.rope` (graph-ir.md) is NTK-by-parts
+  interpolation, selected and parameterized by a `.polyp`; any family may use it. transformers
+  calls it `rope_type: "llama3"`, and a family's `.polyp` maps that `config.json` value to
+  `ntk_by_parts` as data. Likewise the pairing style `rotate_half` (transformers' name for it).
+- The GGUF tokenizer types (`tokenizer.ggml.model`) `gpt2` and `llama` are values of the file. The
+  tokenizer reads them and works internally with the algorithms they select, byte-level BPE and
+  SentencePiece-style BPE; its messages name both ("a SentencePiece-style (`llama`) tokenizer
+  needs …").
 - `general.architecture` and `model_type` may appear in messages (the `no_matching_definition`
   error names them) and in a `.polyp`'s `match` rules, never in a branch that changes behavior.
 

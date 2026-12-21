@@ -569,7 +569,7 @@ fn the_first_inference_only_node_is_named_with_its_repeat_path() {
               "body": {
                 "nodes": [
                   { "id": "r", "op": "transformer.rope", "inputs": { "x": "h", "positions": "positions" },
-                    "attrs": { "style": "neox", "theta": 10000.0 } }
+                    "attrs": { "style": "rotate_half", "theta": 10000.0 } }
                 ],
                 "carry_out": { "h": "r" }
               } }
@@ -609,7 +609,7 @@ fn rope_doc() -> Value {
         "outputs": [ { "name": "y", "value": "rope" } ],
         "nodes": [
             { "id": "rope", "op": "transformer.rope", "inputs": { "x": "x", "positions": "positions" },
-              "params": { "freq_factors": "rope_freqs" }, "attrs": { "style": "neox", "theta": 500000.0 } }
+              "params": { "freq_factors": "rope_freqs" }, "attrs": { "style": "rotate_half", "theta": 500000.0 } }
         ]
     })
 }

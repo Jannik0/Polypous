@@ -19,8 +19,8 @@ use crate::tokenizer::Tokenizer;
 const N: usize = 14;
 const EOS: u32 = 2;
 
-/// A GGUF file with a `llama` vocabulary: `<unk>`, `<s>`, `</s>`, `▁`, `a`–`d`, and the byte
-/// tokens of `é`, `€` and `0xFF`.
+/// A GGUF file with a SentencePiece-style (`llama`) vocabulary: `<unk>`, `<s>`, `</s>`, `▁`,
+/// `a`–`d`, and the byte tokens of `é`, `€` and `0xFF`.
 fn tokenizer() -> Tokenizer {
     fn string(out: &mut Vec<u8>, s: &str) {
         out.extend_from_slice(&(s.len() as u64).to_le_bytes());

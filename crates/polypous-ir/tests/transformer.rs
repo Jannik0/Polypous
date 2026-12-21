@@ -71,21 +71,21 @@ fn rope_valid() {
     let a = assert_valid(&rope(json!({ "style": "interleaved", "theta": 500000.0 })));
     assert_eq!(a.outputs[0].info.shape_string(), "[batch, 4, seq, 16]");
     assert_valid(&rope(
-        json!({ "style": "neox", "theta": 1e4, "rotary_dim": 2 }),
+        json!({ "style": "rotate_half", "theta": 1e4, "rotary_dim": 2 }),
     ));
     assert_valid(&rope(
-        json!({ "style": "neox", "theta": 1e4, "scaling": "linear", "factor": 4 }),
+        json!({ "style": "rotate_half", "theta": 1e4, "scaling": "linear", "factor": 4 }),
     ));
     assert_valid(&rope(
-        json!({ "style": "neox", "theta": 5e5, "scaling": "llama3", "factor": 8,
+        json!({ "style": "rotate_half", "theta": 5e5, "scaling": "ntk_by_parts", "factor": 8,
         "low_freq_factor": 1, "high_freq_factor": 4, "original_max_position": 8192 }),
     ));
     assert_valid(&with_freq_factors(
-        rope(json!({ "style": "neox", "theta": 5e5, "rotary_dim": 12 })),
+        rope(json!({ "style": "rotate_half", "theta": 5e5, "rotary_dim": 12 })),
         json!([6]),
     ));
     // `positions` [1, seq] broadcasts over the batch.
-    let mut doc = rope(json!({ "style": "neox", "theta": 1e4 }));
+    let mut doc = rope(json!({ "style": "rotate_half", "theta": 1e4 }));
     doc["inputs"][1]["shape"] = json!([1, "seq"]);
     assert_valid(&doc);
 }
@@ -93,7 +93,7 @@ fn rope_valid() {
 #[test]
 fn rope_attributes() {
     let attr = |name: &str| format!("/nodes/0/attrs/{name}");
-    let base = json!({ "style": "neox", "theta": 1e4 });
+    let base = json!({ "style": "rotate_half", "theta": 1e4 });
     let with = |extra: Value| {
         let mut a = base.clone();
         for (k, v) in extra.as_object().unwrap() {
@@ -103,12 +103,12 @@ fn rope_attributes() {
     };
     assert_error(&rope(json!({ "theta": 1e4 })), "missing_attr", "/nodes/0");
     assert_error(
-        &rope(json!({ "style": "neox" })),
+        &rope(json!({ "style": "rotate_half" })),
         "missing_attr",
         "/nodes/0",
     );
     assert_error(
-        &with(json!({ "style": "gptj" })),
+        &with(json!({ "style": "neox" })),
         "invalid_attr",
         &attr("style"),
     );
@@ -169,16 +169,16 @@ fn rope_attributes() {
         "invalid_attr",
         &attr("factor"),
     );
-    let llama3 = json!({ "scaling": "llama3", "factor": 8, "low_freq_factor": 1,
+    let ntk = json!({ "scaling": "ntk_by_parts", "factor": 8, "low_freq_factor": 1,
                          "high_freq_factor": 4, "original_max_position": 8192 });
-    assert_valid(&with(llama3.clone()));
+    assert_valid(&with(ntk.clone()));
     for missing in [
         "factor",
         "low_freq_factor",
         "high_freq_factor",
         "original_max_position",
     ] {
-        let mut a = llama3.clone();
+        let mut a = ntk.clone();
         a.as_object_mut().unwrap().remove(missing);
         let diags = assert_error(&with(a), "missing_attr", "/nodes/0");
         assert!(
@@ -188,10 +188,10 @@ fn rope_attributes() {
             "{diags:?}"
         );
     }
-    let mut a = llama3.clone();
+    let mut a = ntk.clone();
     a["high_freq_factor"] = json!(1);
     assert_error(&with(a), "invalid_attr", &attr("high_freq_factor"));
-    let mut a = llama3;
+    let mut a = ntk;
     a["original_max_position"] = json!(0);
     assert_error(&with(a), "invalid_attr", &attr("original_max_position"));
     assert_error(
@@ -203,7 +203,7 @@ fn rope_attributes() {
 
 #[test]
 fn rope_inputs() {
-    let ok = json!({ "style": "neox", "theta": 1e4 });
+    let ok = json!({ "style": "rotate_half", "theta": 1e4 });
     let mut doc = rope(ok.clone());
     doc["inputs"][0]["shape"] = json!(["batch", "seq", 16]);
     assert_error(&doc, "rank_mismatch", "/nodes/0/inputs/x");
@@ -229,7 +229,7 @@ fn rope_inputs() {
 
 #[test]
 fn rope_freq_factors() {
-    let none = json!({ "style": "neox", "theta": 1e4 });
+    let none = json!({ "style": "rotate_half", "theta": 1e4 });
     // Wrong shape: shape_mismatch, also for another rank.
     for shape in [json!([4]), json!([16]), json!([2, 4])] {
         assert_error(
@@ -240,8 +240,8 @@ fn rope_freq_factors() {
     }
     // Only with scaling "none": invalid_attr on `scaling`.
     for scaling in [
-        json!({ "style": "neox", "theta": 1e4, "scaling": "linear", "factor": 2 }),
-        json!({ "style": "neox", "theta": 5e5, "scaling": "llama3", "factor": 8,
+        json!({ "style": "rotate_half", "theta": 1e4, "scaling": "linear", "factor": 2 }),
+        json!({ "style": "rotate_half", "theta": 5e5, "scaling": "ntk_by_parts", "factor": 8,
                 "low_freq_factor": 1, "high_freq_factor": 4, "original_max_position": 8192 }),
     ] {
         assert_error(

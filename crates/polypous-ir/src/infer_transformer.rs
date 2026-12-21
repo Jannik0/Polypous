@@ -145,7 +145,7 @@ impl Cx<'_> {
             .to_owned();
         let (required, allowed): (&[&str], &[&str]) = match scaling.as_str() {
             "linear" => (&["factor"], &["factor"]),
-            "llama3" => (&SCALING_ATTRS, &SCALING_ATTRS),
+            "ntk_by_parts" => (&SCALING_ATTRS, &SCALING_ATTRS),
             _ => (&[], &[]),
         };
         for name in SCALING_ATTRS {
@@ -172,7 +172,7 @@ impl Cx<'_> {
         if let (Some(low), Some(high)) = (
             self.attrs.float("low_freq_factor"),
             self.attrs.float("high_freq_factor"),
-        ) && scaling == "llama3"
+        ) && scaling == "ntk_by_parts"
             && high <= low
         {
             self.attr_err(

@@ -174,15 +174,15 @@ Metadata read (types as GGUF; integer ids may have any integer type):
 | Key | Type | Required | Use |
 |---|---|---|---|
 | `tokenizer.ggml.model` | `STRING` | yes | `gpt2` (byte-level BPE) or `llama` (SentencePiece-style BPE); anything else is unsupported |
-| `tokenizer.ggml.pre` | `STRING` | `gpt2` | Selects the definition's `pre_tokenizers` entry (§2.3.8). Ignored for `llama` |
+| `tokenizer.ggml.pre` | `STRING` | byte-level BPE (`gpt2`) | Selects the definition's `pre_tokenizers` entry (§2.3.8). Ignored for SentencePiece-style BPE (`llama`) |
 | `tokenizer.ggml.tokens` | `ARRAY[STRING]` | yes | Token texts, 1–1,048,576 entries, each ≤ 4,096 bytes; `n_vocab` is its length |
 | `tokenizer.ggml.token_type` | `ARRAY[INT32]` | no | Per token: 1 normal, 2 unknown, 3 control, 4 user-defined, 5 unused, 6 byte; other values undefined. At least `n_vocab` entries (extra ones ignored). Absent: all normal |
-| `tokenizer.ggml.scores` | `ARRAY[FLOAT32]` or `ARRAY[INT32]` (converted to `f32`) | `llama` | Per token, at least `n_vocab` entries |
-| `tokenizer.ggml.merges` | `ARRAY[STRING]` | `gpt2` | ≤ 4,194,304 merges, each `left right` (split at the first space at index ≥ 1) |
+| `tokenizer.ggml.scores` | `ARRAY[FLOAT32]` or `ARRAY[INT32]` (converted to `f32`) | SentencePiece-style BPE (`llama`) | Per token, at least `n_vocab` entries |
+| `tokenizer.ggml.merges` | `ARRAY[STRING]` | byte-level BPE (`gpt2`) | ≤ 4,194,304 merges, each `left right` (split at the first space at index ≥ 1) |
 | `tokenizer.ggml.bos_token_id`, `eos_token_id`, `eot_token_id`, `eom_token_id`, `unknown_token_id`, `fim_pre_token_id`, `fim_suf_token_id`, `fim_mid_token_id` (or the older `prefix_token_id`, `suffix_token_id`, `middle_token_id`), `fim_pad_token_id`, `fim_rep_token_id`, `fim_sep_token_id` | integer | no | Ids; one ≥ `n_vocab` is ignored with a warning. A value that isn't an integer is `unsupported_tokenizer` (also a non-`BOOL` `add_*` key) |
 | `tokenizer.ggml.add_bos_token`, `add_eos_token` | `BOOL` | no | Whether `encode` adds BOS / EOS; absent: the definition's `add_bos` / `add_eos` (§2.3.7) |
-| `tokenizer.ggml.add_space_prefix` | `BOOL` | no | `llama` only; default `true` |
-| `tokenizer.ggml.metaspace.prepend_scheme` | `STRING` | no | `llama` only: `first`, or anything else (`always`, `never`, absent) meaning "not `first`" |
+| `tokenizer.ggml.add_space_prefix` | `BOOL` | no | SentencePiece-style BPE (`llama`) only; default `true` |
+| `tokenizer.ggml.metaspace.prepend_scheme` | `STRING` | no | SentencePiece-style BPE (`llama`) only: `first`, or anything else (`always`, `never`, absent) meaning "not `first`" |
 
 The lengths of these arrays are checked from the header before they are read.
 
@@ -215,34 +215,34 @@ found by text from the definition's `fim_tokens` (§2.3.6), or there is none.
 2. **BOS:** if `add_special` and the tokenizer adds BOS, the BOS id comes first.
 3. **Each fragment** in order: a special token gives its id; a raw fragment is tokenized by the
    model:
-   - **`gpt2`**: a `tokenizers` BPE model with the vocabulary (text → id) and the merges in file
-     order (a merge whose parts or result is not a token is `unsupported_tokenizer`; a pair that
-     occurs again keeps the rank of its first occurrence, as llama.cpp's `bpe_ranks.emplace`),
-     `ignore_merges` from the entry below, no normalizer, and as pre-tokenizer the entry's
-     `pattern`, split by Polypous's splitter (§2.3.9) with every match a piece of its own, then
-     `ByteLevel(add_prefix_space = false, use_regex = false)` on each piece. The entry is the
-     definition's `pre_tokenizers` entry (§2.3.8) whose key equals `tokenizer.ggml.pre`. A value
+   - **Byte-level BPE (`gpt2`)**: a `tokenizers` BPE model with the vocabulary (text → id) and the
+     merges in file order (a merge whose parts or result is not a token is `unsupported_tokenizer`;
+     a pair that occurs again keeps the rank of its first occurrence, as llama.cpp's
+     `bpe_ranks.emplace`), `ignore_merges` from the entry below, no normalizer, and as pre-tokenizer
+     the entry's `pattern`, split by Polypous's splitter (§2.3.9) with every match a piece of its
+     own, then `ByteLevel(add_prefix_space = false, use_regex = false)` on each piece. The entry is
+     the definition's `pre_tokenizers` entry (§2.3.8) whose key equals `tokenizer.ggml.pre`. A value
      without an entry, or no `pre` key, is `unsupported_tokenizer` naming it: llama.cpp guesses a
      default for a missing key and warns that quality degrades; Polypous doesn't guess. llama.cpp
      doesn't apply `tokenizer.ggml.normalizer.nfc` to BPE models at the D4 commit, so neither does
      Polypous (Qwen2's `tokenizer.json` applies NFC; the GGUF tokenizer, like llama.cpp, doesn't).
-   - **`llama`**: replace every space by `▁` (U+2581); then prepend `▁` if *prepend* holds (below);
-     then a `tokenizers` BPE model with the vocabulary, `byte_fallback = true`, `unk_token` the
-     unknown id's text (default id 0), `fuse_unk = true`, and **merges derived from the scores**:
-     for every normal token `t` and every split of `t` at a character boundary into two non-empty
-     texts `a`, `b` that are both normal tokens, the merge `(a, b)`; merges ordered by the score of
-     `t` (highest first), then the id of `t`, then the length of `a` in characters, and a pair that
-     occurs again keeps its first rank. (This is the
-     ordering SentencePiece's BPE applies; llama.cpp's bigram merge by highest score gives the same
-     result.) *Prepend* starts as `add_space_prefix`; a raw fragment is prepended if *prepend* is
-     true and, when the prepend scheme is `first`, the fragment doesn't already start with `▁`;
-     after a raw fragment *prepend* becomes false, after a special token it becomes
-     `add_space_prefix` and the scheme is not `first`.
+   - **SentencePiece-style BPE (`llama`)**: replace every space by `▁` (U+2581); then prepend `▁` if
+     *prepend* holds (below); then a `tokenizers` BPE model with the vocabulary,
+     `byte_fallback = true`, `unk_token` the unknown id's text (default id 0), `fuse_unk = true`,
+     and **merges derived from the scores**: for every normal token `t` and every split of `t` at a
+     character boundary into two non-empty texts `a`, `b` that are both normal tokens, the merge
+     `(a, b)`; merges ordered by the score of `t` (highest first), then the id of `t`, then the
+     length of `a` in characters, and a pair that occurs again keeps its first rank. (This is the ordering
+     SentencePiece's BPE applies; llama.cpp's bigram merge by highest score gives the same result.)
+     *Prepend* starts as `add_space_prefix`; a raw fragment is prepended if *prepend* is true and,
+     when the prepend scheme is `first`, the fragment doesn't already start with `▁`; after a raw
+     fragment *prepend* becomes false, after a special token it becomes `add_space_prefix` and the
+     scheme is not `first`.
 4. **EOS:** if `add_special` and the tokenizer adds EOS, the EOS id comes last.
 
-**Adds BOS / EOS:** `add_bos_token` / `add_eos_token` if present; otherwise, for BOS of a `gpt2`
-tokenizer, the `add_bos` of its `pre_tokenizers` entry if set (§2.3.8); otherwise the definition's
-`add_bos` / `add_eos` (§2.3.7). A tokenizer that adds BOS or EOS without the id is
+**Adds BOS / EOS:** `add_bos_token` / `add_eos_token` if present; otherwise, for BOS of a byte-level
+BPE (`gpt2`) tokenizer, the `add_bos` of its `pre_tokenizers` entry if set (§2.3.8); otherwise the
+definition's `add_bos` / `add_eos` (§2.3.7). A tokenizer that adds BOS or EOS without the id is
 `unsupported_tokenizer`.
 
 Checked for this spec (informative): this construction gives llama.cpp's expected ids
@@ -312,10 +312,11 @@ also what llama.cpp gives for Phi-3's GGUF; the other M3 families agree exactly 
 #### 2.3.3 Limits
 
 Before building, the vocabulary, merges and added tokens are counted against the limits above; a
-violation is `unsupported_tokenizer`. The 4,194,304-merge limit applies to the merges a `llama`
-tokenizer derives from its scores as well. Deriving them costs, for each split of a normal token,
-hashing both parts, so a hostile vocabulary could make it quadratic; two more limits, checked
-before the work and the allocation they bound, are also `unsupported_tokenizer`:
+violation is `unsupported_tokenizer`. The 4,194,304-merge limit applies to the merges a
+SentencePiece-style (`llama`) tokenizer derives from its scores as well. Deriving them costs, for
+each split of a normal token, hashing both parts, so a hostile vocabulary could make it quadratic;
+two more limits, checked before the work and the allocation they bound, are also
+`unsupported_tokenizer`:
 - **derivation work**: the sum over the normal tokens of the square of their byte length is at
   most `2^28` (Gemma 2: about 17.6 million);
 - **derived merge text**: the merges' text (both parts of every derived merge) is at most 64 MiB
@@ -345,10 +346,10 @@ generation then stops only by `max_tokens`, a stop string or a full context.
 The output text is built from **pieces**, the bytes of each generated id:
 - control-like tokens (§2.3.1, §2.3.2): no bytes; for `gguf` also unused tokens (type 5) and tokens
   of an undefined type, as llama.cpp's `token_to_piece` gives nothing for them;
-- byte-level tokenizers (`gpt2`; `hf_json` with the `ByteLevel` decoder): each character of the
-  token text maps to one byte through GPT-2's byte-to-character table, inverted; a character outside
-  the table contributes its own UTF-8 bytes. User-defined (`gguf`) and non-special added tokens
-  (`hf_json`) give their text's UTF-8 bytes unchanged;
+- byte-level BPE tokenizers (`gpt2`; `hf_json` with the `ByteLevel` decoder): each character of the
+  token text maps to one byte through the byte-level BPE byte-to-character table, inverted; a
+  character outside the table contributes its own UTF-8 bytes. User-defined (`gguf`) and non-special
+  added tokens (`hf_json`) give their text's UTF-8 bytes unchanged;
 - SentencePiece-style tokenizers (`llama`; `hf_json` with the `ByteFallback` decoder): a byte token
   `<0xXX>` gives the byte `XX`; any other token its text with `▁` replaced by a space.
 
@@ -461,9 +462,9 @@ subsets); its FIM lists, in its order:
 
 llama.cpp's other per-model rules at the D4 commit (an `LSTRIP` `<mask>` for some BERT models,
 gpt-oss's user-defined `<|channel|>` and its `<|end|>` removal, Gemma 4's normal `</s>`) concern
-families Polypous doesn't support; one that needs them needs a spec change first. The `gpt2`
-pre-tokenizer table of §2.3.1 stays in Polypous: a regex from a definition would need its own
-review against catastrophic backtracking.
+families Polypous doesn't support; one that needs them needs a spec change first. The byte-level BPE
+(`gpt2`) pre-tokenizer table of §2.3.1 stays in Polypous: a regex from a definition would need its
+own review against catastrophic backtracking.
 
 #### 2.3.7 BOS and EOS defaults of the definition
 
@@ -478,9 +479,9 @@ next to those of §2.3.6:
 | `add_bos` | bool or null | null | Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token` |
 | `add_eos` | bool or null | null | Whether `encode` adds EOS when the file has no `tokenizer.ggml.add_eos_token` |
 
-- The metadata key always comes first; the field is used only when the key is absent (and, for
-  BOS of a `gpt2` tokenizer, its `pre_tokenizers` entry sets no `add_bos`, §2.3.8). A key that
-  isn't a `BOOL` stays `unsupported_tokenizer` (§2.3.1) and doesn't fall back to the field.
+- The metadata key always comes first; the field is used only when the key is absent (and, for BOS
+  of a byte-level BPE (`gpt2`) tokenizer, its `pre_tokenizers` entry sets no `add_bos`, §2.3.8). A
+  key that isn't a `BOOL` stays `unsupported_tokenizer` (§2.3.1) and doesn't fall back to the field.
 - **Neither the key nor the field:** `unsupported_tokenizer`, naming the missing key and the field
   (`the file has no tokenizer.ggml.add_bos_token and the definition no add_bos`). Polypous doesn't
   guess, as for a missing `tokenizer.ggml.pre`: a wrong guess changes every prompt silently.
@@ -489,23 +490,24 @@ next to those of §2.3.6:
   `invalid_component`. A wrong JSON type (not a bool or null) is `invalid_component` too.
 
 **Values for M3's families** (informative): they are llama.cpp's defaults at the D4 commit for the
-vocabularies each definition loads (for `llama`: BOS yes, EOS no; for `gpt2` with `pre` `llama-bpe`:
-BOS yes, `qwen2`: BOS no; EOS no), so files without the keys behave as in llama.cpp.
+vocabularies each definition loads (for SentencePiece-style BPE (`llama`): BOS yes, EOS no; for
+byte-level BPE (`gpt2`) with `pre` `llama-bpe`: BOS yes, `qwen2`: BOS no; EOS no), so files
+without the keys behave as in llama.cpp.
 
 | Definition | Files without a key (fixture families) | Values |
 |---|---|---|
 | `llama.polyp` | Llama 3's GGUF (neither key), llama.cpp's `llama-bpe` vocabulary (neither); Mistral v0.3's GGUF, the tiny models and `llama-spm` have both | `"add_bos": true, "add_eos": false` |
-| `mistral.polyp` | none (Mistral v0.3's GGUF has both); the `llama` defaults, for a GGUF selected explicitly | `"add_bos": true, "add_eos": false` |
+| `mistral.polyp` | none (Mistral v0.3's GGUF has both); the SentencePiece-style (`llama`) defaults, for a GGUF selected explicitly | `"add_bos": true, "add_eos": false` |
 | `qwen2.polyp` | Qwen2.5 (no `add_eos_token`), llama.cpp's `qwen2` vocabulary (neither) | `"add_bos": false, "add_eos": false` |
-| `gemma2.polyp` | none (Gemma 2 has both); the values are the `llama` defaults | `"add_bos": true, "add_eos": false` |
-| `phi3.polyp` | none (Phi-3 and llama.cpp's `phi-3` vocabulary have both); the `llama` defaults | `"add_bos": true, "add_eos": false` |
+| `gemma2.polyp` | none (Gemma 2 has both); the values are the SentencePiece-style (`llama`) defaults | `"add_bos": true, "add_eos": false` |
+| `phi3.polyp` | none (Phi-3 and llama.cpp's `phi-3` vocabulary have both); the SentencePiece-style (`llama`) defaults | `"add_bos": true, "add_eos": false` |
 
 #### 2.3.8 Pre-tokenizer patterns of the definition
 
-A `gpt2` GGUF file names its pre-tokenizer with `tokenizer.ggml.pre` but doesn't contain it;
-llama.cpp maps the names to built-in patterns. Polypous has no such table (ADR-0016): the family's
-`.polyp` gives the pattern for each name it supports. One optional field on the tokenizer
-components `auto` and `gguf`, next to those of §2.3.6 and §2.3.7:
+A byte-level BPE (`gpt2`) GGUF file names its pre-tokenizer with `tokenizer.ggml.pre` but doesn't
+contain it; llama.cpp maps the names to built-in patterns. Polypous has no such table (ADR-0016):
+the family's `.polyp` gives the pattern for each name it supports. One optional field on the
+tokenizer components `auto` and `gguf`, next to those of §2.3.6 and §2.3.7:
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -519,8 +521,9 @@ An entry is an object:
 | `ignore_merges` | bool | yes | The BPE model's `ignore_merges` (`tokenizers`: a pre-token that is itself a token is that token, without merging) |
 | `add_bos` | bool or null | no (null) | Whether `encode` adds BOS when the file has no `tokenizer.ggml.add_bos_token`; null: the component's `add_bos` (§2.3.7) |
 
-- Only `gpt2` tokenizers use the field (`llama` ignores `tokenizer.ggml.pre`); as in §2.3.6, `auto`
-  on an HF source ignores it, and on `hf_json` it is `invalid_component`.
+- Only byte-level BPE (`gpt2`) tokenizers use the field (SentencePiece-style BPE, `llama`, ignores
+  `tokenizer.ggml.pre`); as in §2.3.6, `auto` on an HF source ignores it, and on `hf_json` it is
+  `invalid_component`.
 - **Limits and checks**, when the definition is validated, before the tokenizer is built
   (polyp-format.md §3.3): at most 64 entries (`too_many_items`); keys 1–256 bytes and patterns
   1–4,096 bytes (`string_too_long`, an empty one `invalid_component`); each pattern is compiled as
@@ -535,9 +538,9 @@ patterns), so ids stay llama.cpp's. Both use the construct of §2.3.9 once.
 
 | Definition | Entries |
 |---|---|
-| `llama.polyp`, `mistral.polyp` | `llama-bpe`, `llama3` and `llama-v3`, each `{"pattern": LLAMA3, "ignore_merges": true}` (no `add_bos`: the component's `true` applies). `mistral.polyp` carries them because the tiny `mistral_swa` GGUF is `gpt2` with `llama-bpe` (testing-strategy.md §3.13) |
+| `llama.polyp`, `mistral.polyp` | `llama-bpe`, `llama3` and `llama-v3`, each `{"pattern": LLAMA3, "ignore_merges": true}` (no `add_bos`: the component's `true` applies). `mistral.polyp` carries them because the tiny `mistral_swa` GGUF is byte-level BPE (`gpt2`) with `llama-bpe` (testing-strategy.md §3.13) |
 | `qwen2.polyp` | `qwen2`: `{"pattern": QWEN2, "ignore_merges": false}` (the component's `add_bos` `false` applies) |
-| `gemma2.polyp`, `phi3.polyp` | none (`llama` tokenizers) |
+| `gemma2.polyp`, `phi3.polyp` | none (SentencePiece-style, `llama`, tokenizers) |
 
 `LLAMA3` (Llama 3's and the tiny models' `tokenizer.json` pattern) and `QWEN2` (Qwen2.5's; `\p{N}`
 in place of `\p{N}{1,3}`), as JSON strings in the `.polyp`:
@@ -551,9 +554,9 @@ in place of `\p{N}{1,3}`), as JSON strings in the `.polyp`:
 
 #### 2.3.9 Split patterns
 
-One splitter serves the `gpt2` patterns of §2.3.8 and `hf_json`'s `Split` pre-tokenizers with a
-`Regex` pattern (§2.3.2). It never fails silently: it either splits the whole text exactly as below
-or returns an error.
+One splitter serves the byte-level BPE patterns of §2.3.8 and `hf_json`'s `Split` pre-tokenizers
+with a `Regex` pattern (§2.3.2). It never fails silently: it either splits the whole text exactly as
+below or returns an error.
 
 **The language.** A pattern is a list of top-level alternatives: the pattern split at every `|`
 that is outside parentheses and outside a character class (and not escaped). Each alternative is
@@ -943,10 +946,11 @@ versions pinned in `tools/reference`:
     (U+00A0, U+3000, U+2028);
   - the scan budget: M3's patterns on 4 MiB of each of the measured inputs of §2.3.9 stay below 10 ×
     the text, and `.*[^A-Z]|[A-Z]` on 1 MiB of `A` stops with the budget error;
-  - **long white space** (an expectation): 1,000,000 spaces followed by `x yz` split into exactly the
-    pieces `[0, 999999)`, `[999999, 1000001)` and `[1000001, 1000004)` with M3's patterns, and its
-    ids equal the references' (the corpus case `long_whitespace`, testing-strategy.md §3.14) for
-    every `gpt2` and `hf_json` fixture tokenizer; the other corpus cases keep their ids.
+  - **long white space** (an expectation): 1,000,000 spaces followed by `x yz` split into exactly
+    the pieces `[0, 999999)`, `[999999, 1000001)` and `[1000001, 1000004)` with M3's patterns, and
+    its ids equal the references' (the corpus case `long_whitespace`, testing-strategy.md §3.14) for
+    every byte-level BPE (`gpt2`) and `hf_json` fixture tokenizer; the other corpus cases keep their
+    ids.
 - **Chat templates:** rendered text identical to transformers' `apply_chat_template(tokenize=False)`
   for each M3 family's template (from GGUF and from `tokenizer_config.json`) on single-user,
   system-and-user and multi-turn conversations, with and without the generation prompt, and the

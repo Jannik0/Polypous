@@ -1198,12 +1198,12 @@ pub const OPS: &[OpDef] = &[
         inputs: &[ranked("x", Cl(F), 4, 4), ranked("positions", Cl(I), 2, 2)],
         params: &[opt_param("freq_factors", "[rotary_dim / 2]")],
         attrs: &[
-            req("style", T::Enum(&["neox", "interleaved"])),
+            req("style", T::Enum(&["rotate_half", "interleaved"])),
             req("theta", FINITE_POSITIVE),
             opt("rotary_dim", T::Int { min: Some(2) }),
             def(
                 "scaling",
-                T::Enum(&["none", "linear", "llama3"]),
+                T::Enum(&["none", "linear", "ntk_by_parts"]),
                 "\"none\"",
             ),
             opt("factor", FINITE_POSITIVE),

@@ -65,7 +65,7 @@ model source. Loading a model with a definition runs the steps of §12 in a fixe
     "head_dim":   { "type": "int",    "from": { "gguf": "${arch}.attention.key_length", "hf": "head_dim" }, "default": "${hidden // n_heads}" },
     "rms_eps":    { "type": "float",  "from": { "gguf": "${arch}.attention.layer_norm_rms_epsilon", "hf": "rms_norm_eps" } },
     "rope_theta": { "type": "float",  "from": { "gguf": "${arch}.rope.freq_base", "hf": ["rope_parameters.rope_theta", "rope_theta"] }, "default": 10000.0 },
-    "rope_style": { "type": "string", "expr": "source() == 'gguf' ? 'interleaved' : 'neox'" },
+    "rope_style": { "type": "string", "expr": "source() == 'gguf' ? 'interleaved' : 'rotate_half'" },
     "vocab":      { "type": "int",    "expr": "tensor_dim(source() == 'gguf' ? 'token_embd.weight' : 'model.embed_tokens.weight', 0)" },
     "max_ctx":    { "type": "int",    "from": { "gguf": "${arch}.context_length", "hf": "max_position_embeddings" } },
     "tied":       { "type": "bool",   "expr": "!has_tensor('output.weight') && !has_tensor('lm_head.weight')" }
@@ -622,6 +622,15 @@ path (also `null`) is not present, so the next key or the `default` is used.
 whose tokenizer metadata is missing when `@tokenizer.vocab_size` is evaluated gives
 `metadata_missing`.
 
+**A model's names to the IR's generic ones.** The IR names algorithms generically (ADR-0016);
+the names a model file uses for them are mapped by the definition, as data, never by code. For
+example, transformers' `rope_type: "llama3"` is NTK-by-parts interpolation, `transformer.rope`'s
+`scaling: "ntk_by_parts"` (graph-ir.md §3.4.1), so a definition reads the value and chooses the
+node variant with it (§9.6):
+`"rope_type": { "type": "string", "from": { "hf": ["rope_parameters.rope_type", "rope_scaling.rope_type"] }, "default": "default" }`
+and `"ntk_by_parts": { "type": "bool", "expr": "rope_type == 'llama3' && !has_ff" }`, with
+`"scaling": "ntk_by_parts"` on the node that `"when": "ntk_by_parts"` selects.
+
 ### 8.4 Order of evaluation
 
 A hyperparameter **depends on** every name in its `expr`, in the `${…}` of its `from` keys and in
@@ -734,11 +743,11 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
 
 - **RoPE style per source.** `transformer.rope`'s `style` follows the weights (graph-ir.md
   §3.4.1): llama.cpp's converter permutes the `q`/`k` rows of Llama-architecture models, so a GGUF
-  file needs `interleaved` and transformers' checkpoint `neox`. One `llama.polyp` sets it with a
-  hyperparameter, `"rope_style": { "type": "string", "expr": "source() == 'gguf' ? 'interleaved' : 'neox'" }`,
+  file needs `interleaved` and transformers' checkpoint `rotate_half`. One `llama.polyp` sets it
+  with a hyperparameter, `"rope_style": { "type": "string", "expr": "source() == 'gguf' ? 'interleaved' : 'rotate_half'" }`,
   and `"style": "${rope_style}"`. No weight is permuted when loading, so quantized `q`/`k`
-  weights stay quantized. (Qwen2, Gemma 2 and Phi-3 GGUF files keep transformers' order: `neox`
-  from both sources.)
+  weights stay quantized. (Qwen2, Gemma 2 and Phi-3 GGUF files keep transformers' order:
+  `rotate_half` from both sources.)
 - **Gemma 2's alternating layers.** The Graph IR infers a `repeat` body once for all iterations, so
   an attribute can't change with the iteration (graph-ir.md §3.5). Gemma 2 alternates a sliding
   window layer (even index) and a global layer (odd index), so its `repeat` body holds **two
@@ -781,7 +790,8 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
 - **Gemma's `1 + w` norm weights:** transformers' checkpoints store `w`, llama.cpp's GGUF files
   store `1 + w` already. The HF rule adds 1 (`"hf_transform": [{ "kind": "add", "value": 1 }]`,
   §10.3); the GGUF rule has no transform.
-- **Llama 3.1 and 3.2 GGUF files** carry the `llama3` RoPE scaling only as a tensor,
+- **Llama 3.1 and 3.2 GGUF files** carry their RoPE scaling (NTK-by-parts, transformers'
+  `rope_type: "llama3"`) only as a tensor,
   `rope_freqs.weight` (`F32`, `[rotary_dim / 2]`, the per-frequency divisors that llama.cpp's
   converter computes), and no scaling metadata (checked on community Q4_K_M files of Llama 3.1-8B
   and 3.2-1B and in the converter). `llama.polyp` maps it to `transformer.rope`'s optional param
@@ -797,12 +807,12 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   body `"params": { "freq_factors": "rope_freqs" }` on the rope nodes. The cost is one small
   `[rotary_dim / 2]` copy per layer (64 `f32` values for Llama 3.1-8B, 32 layers: 8 KiB). The rope
   nodes come in variants chosen by `when`/`else` (§9.3), since attributes and params can't be left out by an
-  expression: with `freq_factors` (GGUF with the tensor), with `scaling: "llama3"` and its four
-  attributes (transformers' Llama 3.1/3.2 checkpoints, whose `config.json` has `rope_scaling` or
-  `rope_parameters` with `rope_type: "llama3"`, `factor`, `low_freq_factor`, `high_freq_factor`,
-  `original_max_position_embeddings`), and plain (Llama 2 and 3, Mistral). Both sources then give
-  the same frequencies up to the `f32` rounding of the file's factors (about `1.9e-7` relative for
-  Llama 3.1-8B, graph-ir.md §3.4.1).
+  expression: with `freq_factors` (GGUF with the tensor), with `scaling: "ntk_by_parts"` and its
+  four attributes (transformers' Llama 3.1/3.2 checkpoints, whose `config.json` has `rope_scaling`
+  or `rope_parameters` with `rope_type: "llama3"`, `factor`, `low_freq_factor`, `high_freq_factor`,
+  `original_max_position_embeddings`; the definition maps that value to `ntk_by_parts`, §8.3), and
+  plain (Llama 2 and 3, Mistral). Both sources then give the same frequencies up to the `f32`
+  rounding of the file's factors (about `1.9e-7` relative for Llama 3.1-8B, graph-ir.md §3.4.1).
 - **Tied output projections** (Llama 3.2, Gemma 2, Qwen2-0.5B): one param used by `nn.embedding`
   and `nn.linear`, chosen with a templated param name (`head` in §2); it stays quantized for both
   uses (graph-ir.md §2.2).
@@ -1002,8 +1012,8 @@ The **tokenizer component** of kind `auto` or `gguf` may carry the family's toke
 end-of-generation tokens), `fim_tokens` (the FIM groups `pre`, `suf`, `mid`, `pad`, `rep`, `sep`,
 each a list of texts), `strip_after_special` (`{"except": [texts]}`), and `add_bos` and `add_eos`
 (bools, [pipelines.md §2.3.7](pipelines.md#237-bos-and-eos-defaults-of-the-definition), used when
-the file lacks `tokenizer.ggml.add_bos_token` / `add_eos_token`), and `pre_tokenizers` (a `gpt2`
-file's `tokenizer.ggml.pre` value → `{"pattern", "ignore_merges", "add_bos"}`,
+the file lacks `tokenizer.ggml.add_bos_token` / `add_eos_token`), and `pre_tokenizers` (a byte-level
+BPE (`gpt2`) file's `tokenizer.ggml.pre` value → `{"pattern", "ignore_merges", "add_bos"}`,
 [pipelines.md §2.3.8](pipelines.md#238-pre-tokenizer-patterns-of-the-definition)). The patterns are
 compiled when the definition is validated: one outside the language of pipelines.md §2.3.9, or over
 its compile limits, is `invalid_component` naming the entry. They hold the per-family
