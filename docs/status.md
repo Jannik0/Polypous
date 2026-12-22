@@ -254,8 +254,8 @@ graph-ir.md for the transformer ops; runtime.md for sessions and KV caches. M3 s
 
 Open items to keep in mind:
 - #150 is done (PR 232, PR 233) and verified on Windows (2026-12-22; §2's facade and CLI rows,
-  §4's #64 entry). `polyp devices` doesn't print the device ids that `--device` takes, though
-  public-api.md §1.3 says it does; the fix is next (owner decision, 2026-12-22).
+  §4's #64 entry). Its one finding, that `polyp devices` didn't print the device ids that
+  `--device` takes, is fixed: the table's `ID` column shows them (owner decision, 2026-12-22).
 - #64 (CUDA f32 `matmul`): a Burn upgrade task once Burn ships the precision switch. M3's exit
   compares greedy tokens within a documented logit tolerance on CUDA too, so check early which of its
   paths run f32 `matmul` on CUDA.
