@@ -7,6 +7,15 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The M3 exit tests (#151 part B, testing-strategy.md §3.13, §3.16; `#[ignore = "llm"]`, named
+  `llm_*`): Llama-3-8B-Instruct Q4_K_M against llama.cpp and its f64 reference on the CPU and every
+  GPU (`crates/polypous/tests/llama3_8b.rs`, with tokens/s and peak memory), the 8B from its HF
+  safetensors through `polyp::validate` (`POLYPOUS_LLAMA3_8B_HF_DIR`), and Llama-3.2-1B from HF
+  against transformers on every device (`crates/polypous/tests/llama32_1b.rs`,
+  `POLYPOUS_LLAMA32_1B_DIR`). A missing model fails them. The GPU test command and the lavapipe CI
+  job pass `--skip llm`.
+- `.github/workflows/nightly.yml`: the 8B CPU test every day on `main` (release build, the model
+  cached by its SHA-256); not run on PRs.
 - The M3 exit reference (#151 part A, testing-strategy.md §3.16): `tools/reference/gen_llama3_8b_ref.py`
   runs Llama-3-8B-Instruct Q4_K_M in llama.cpp on 12 candidate prompts and an f64 PyTorch reference
   of the same file, measures the gap threshold (0.9) and selects 3 prompts; `fixtures/small/llama3_8b/`

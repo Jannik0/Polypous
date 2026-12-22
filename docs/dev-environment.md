@@ -82,10 +82,10 @@ After `cargo test`, run `cargo build -p polypous-cli --features cuda,vulkan` aga
 One command runs every crate's GPU tests (`#[ignore = "gpu"]`) on the reference machine:
 
 ```bash
-cargo test --workspace --features polypous-cli/cuda,polypous-cli/vulkan -- --include-ignored --skip mnist
+cargo test --workspace --features polypous-cli/cuda,polypous-cli/vulkan -- --include-ignored --skip mnist --skip llm
 ```
 
-`--skip mnist` leaves out the `#[ignore = "mnist"]` training tests (testing-strategy.md §3.8). They
+`--skip llm` leaves out the real-model tests (`#[ignore = "llm"]`, below). `--skip mnist` leaves out the `#[ignore = "mnist"]` training tests (testing-strategy.md §3.8). They
 need the MNIST data and minutes of training per run, and a debug build is about 18 times slower, so
 they run on their own, in a release build, after `python tools/reference/fetch_fixtures.py
 mnist-train mnist-test`:
@@ -100,6 +100,25 @@ testing-strategy.md §3.8) need a GPU feature, which the command above doesn't s
 ```bash
 cargo test --release -p polypous --features polypous/cuda,polypous/vulkan --test mnist -- --ignored mnist_reference_losses_on_gpus
 ```
+
+**Real-model tests** (`#[ignore = "llm"]`, all named `llm_*`, so `-- --ignored llm` runs exactly them
+and `--skip llm` skips them; testing-strategy.md §3.13, §3.16, #151). Unlike the tiny-model tests,
+they **fail** when their model is missing, with a message saying how to get it:
+
+| Test | Model | Needs |
+|---|---|---|
+| `llm_llama3_8b_matches_llama_cpp_on_the_cpu`, `…_on_gpus` (`tests/llama3_8b.rs`, the M3 exit test) | Llama-3-8B-Instruct Q4_K_M, `python tools/reference/fetch_fixtures.py tokenizer-llama3-model.gguf` (4.9 GB) | CPU: 4.5 GiB peak resident (the mapped file included) and about 95 s in a release build on 4 vCPUs. GPU: one device at a time |
+| `llm_llama3_8b_hf_weights_validate` (`tests/llama3_8b.rs`) | `POLYPOUS_LLAMA3_8B_HF_DIR`: a local directory of `meta-llama/Meta-Llama-3-8B-Instruct` (config, the safetensors shards and their index, tokenizer files; gated, about 16 GB) | Reads headers only, computes nothing |
+| `llm_llama32_1b_matches_transformers_on_the_cpu`, `…_on_gpus` (`tests/llama32_1b.rs`) | `POLYPOUS_LLAMA32_1B_DIR`: a local directory of `meta-llama/Llama-3.2-1B` (the one `gen_llama32_ref.py` used; gated) | About 5 GB of RAM or device memory (BF16 widened to f32); on a 6 GB GPU an `OutOfMemory` is reported as `out_of_memory`, not a failure (#151 D5) |
+
+```bash
+cargo test --release -p polypous --test llama3_8b -- --ignored --exact llm_llama3_8b_matches_llama_cpp_on_the_cpu --nocapture
+export POLYPOUS_LLAMA3_8B_HF_DIR=… POLYPOUS_LLAMA32_1B_DIR=…   # PowerShell: $env:POLYPOUS_LLAMA32_1B_DIR = "…"
+cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan -- --ignored llm --nocapture
+```
+
+A test binary runs one model at a time (its tests share a lock), and each device's model is closed
+before the next device opens. `nightly.yml` runs the 8B CPU test every day (testing-strategy.md §5).
 
 Each crate gates its GPU tests on its **own** backend features. They are forwarded down the
 dependency chain, `polypous-cli` → `polypous` → `polypous-runtime` → `polypous-backend`, so naming
