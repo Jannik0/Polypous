@@ -51,6 +51,11 @@
   safetensors header; sidecars in canonical form; no other files. The Llama-3.2-1B reference under
   fixtures/small/llama32_1b/ (§3.13), once committed: one case pair per run of gen_llama32_ref.py,
   keys, run name, and per prompt the token ids, logits, log-sum-exp and tokens with their shapes.
+- The Llama-3-8B exit reference under fixtures/small/llama3_8b/ (§3.16, schema version 1): `suite.json`
+  (keys, the threshold against its rule, every candidate's ids, tokens, gaps and EOG steps, the
+  selection rule of #151 D2 applied to the candidates), and one case pair per selected prompt (keys,
+  text and ids as in the suite, the clear ranks, logits F32 [vocab], tokens I64 and gaps F32 [n_predict]
+  against the header and the suite, every gap at least the threshold); no other files.
 - The tokenizer and chat-template fixtures under fixtures/small/tokenizer/ (§3.14, schema version 1):
   the corpus, each family's tokenizer files (keys and their order, the corpus cases in order, ids
   below n_vocab, the long cases' run-length ids and decoded summary) and chat files (keys, each
@@ -262,6 +267,8 @@ def check(root: str) -> list[str]:
         problems += fixturelib.validate_llm_dir(os.path.join(root, "llm"))
     if any(rel.startswith("llama32_1b/") for rel in files):
         problems += fixturelib.validate_llama32_dir(os.path.join(root, "llama32_1b"))
+    if any(rel.startswith("llama3_8b/") for rel in files):
+        problems += fixturelib.validate_llama3_8b_dir(os.path.join(root, "llama3_8b"))
     if any(rel.startswith("tokenizer/") for rel in files):
         problems += fixturelib.validate_tokenizer_dir(os.path.join(root, "tokenizer"))
         problems += fixturelib.fallback_sources_problems(os.path.join(root, "tokenizer"), SPEC_PIPELINES, CHAT_FALLBACKS)
@@ -278,7 +285,7 @@ def check(root: str) -> list[str]:
     for rel in files:
         stem, ext = os.path.splitext(rel)
         area = rel.split("/", 1)[0]
-        if area in ("gguf", "llm", "llama32_1b", "tokenizer", "sampler"):
+        if area in ("gguf", "llm", "llama32_1b", "llama3_8b", "tokenizer", "sampler"):
             continue
         if area == "quant":
             if ext == ".json":

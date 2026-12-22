@@ -19,8 +19,9 @@ Owner decisions D1-D3 of #151 and D3/D4 of #129. In order:
    top-1 and top-2 ids at a step, against the f64 reference's logits at those ids) over every
    candidate and step, rounded up to 0.1, at least 0.5.
 4. **The prompts** (#151 D2): the first 3 candidates whose 32 steps all have a top-1/top-2 gap at or
-   above the threshold, whose first step's 5th/6th margin is at or above it, and whose 32 tokens hold
-   no end-of-generation id (llama.cpp's EOG set of the file). Fewer than 3: the script fails.
+   above the threshold and whose 32 tokens hold no end-of-generation id (llama.cpp's EOG set of the
+   file). Fewer than 3: the script fails. The first step's margins between ranks k and k + 1
+   (k = 1..5) are recorded: Part B's clear-ranks check compares the top-k sets where they pass.
 
 It writes `suite.json` (the threshold, its measurement, every candidate and why it was or wasn't
 selected, the model, the llama.cpp build, versions) and one case per selected prompt
@@ -28,7 +29,8 @@ selected, the model, the llama.cpp build, versions) and one case per selected pr
 the full first-step logits). The model is the manifest entry `tokenizer-llama3-model.gguf`
 (`fetch_fixtures.py tokenizer-llama3-model.gguf`, about 4.9 GB, SHA-256 checked); the HF tokenizer is
 `tokenizer-llama3-tokenizer.json` (gated: `--skip-hf-tokenizer` runs without it and says so).
-Needs about 5 GB of RAM besides the model file's page cache; about 25 minutes on 4 cores.
+Measured in the cloud (4 vCPU): about 9 minutes, the largest process at 7.9 GiB resident (the model file's
+mapped pages included); see docs/testing-strategy.md §3.16.
 """
 
 from __future__ import annotations
@@ -326,7 +328,7 @@ class Candidate:
     ids: list[int]
     run: LlamaCppRun
     gaps: Any = None  # f32 [N_PREDICT]
-    margin: float = 0.0
+    margins: list[float] = dataclasses.field(default_factory=list)  # first step, ranks k / k + 1, k = 1..TOP_K
     eog_steps: list[int] = dataclasses.field(default_factory=list)
     errors: Any = None  # f64 [N_PREDICT, 2]: |llama.cpp - f64| at llama.cpp's top-1 and top-2 ids
     f64_rows: Any = None  # f64 [N_PREDICT, vocab]
@@ -337,7 +339,7 @@ def measure(c: Candidate, ref: Any, eog: list[int]) -> None:
     n = len(c.ids)
     c.f64_rows = ref[n - 1:]
     c.gaps = np.array([tiny.top2_gap(row) for row in c.run.step_logits], dtype=np.float32)
-    c.margin = tiny.top_k_margin(c.run.step_logits[0], TOP_K)
+    c.margins = [tiny.top_k_margin(c.run.step_logits[0], k) for k in range(1, TOP_K + 1)]
     c.eog_steps = [k for k, t in enumerate(c.run.tokens) if t in eog]
     errs = []
     for k, row in enumerate(c.run.step_logits):
@@ -361,8 +363,6 @@ def reason(c: Candidate, threshold: float) -> str:
     low = [k for k in range(N_PREDICT) if float(c.gaps[k]) < threshold]
     if low:
         why.append(f"gap below the threshold at steps {low}")
-    if c.margin < threshold:
-        why.append("first-step 5th/6th margin below the threshold")
     if c.eog_steps:
         why.append(f"end-of-generation id at steps {c.eog_steps}")
     return "; ".join(why)
@@ -374,6 +374,12 @@ def cosine(a: Any, b: Any) -> float:
 
 def top_k_list(row: Any, k: int) -> list[int]:
     return [int(i) for i in tiny.np.argsort(-row.astype(tiny.np.float64), kind="stable")[:k]]
+
+
+def clear_ranks(margins: list[float], threshold: float) -> list[int]:
+    """The k (1..TOP_K) whose first-step margin between ranks k and k + 1 is at least the threshold:
+    the top-k sets Part B compares (#151 D6)."""
+    return [k for k, m in enumerate(margins, 1) if m >= threshold]
 
 
 def build(llama: str, cache: str, skip_hf: bool, versions: dict[str, str], report: list[str]) -> dict[str, bytes]:
@@ -426,8 +432,11 @@ def build(llama: str, cache: str, skip_hf: bool, versions: dict[str, str], repor
     threshold, worst = threshold_of(cands)
     passing = [c for c in cands if not reason(c, threshold)]
     for c in cands:
-        report.append(f"{c.name:13s} min gap {float(c.gaps.min()):7.3f} (step {int(c.gaps.argmin()):2d})  5/6 margin "
-                      f"{c.margin:6.3f}  max error {float(c.errors.max()):.4f}  {reason(c, threshold) or 'passes'}")
+        f64_equal = sum(int(np.argmax(row)) == t for row, t in zip(c.f64_rows, c.run.tokens))
+        report.append(f"{c.name:13s} min gap {float(c.gaps.min()):7.3f} (step {int(c.gaps.argmin()):2d})  margins k/k+1 "
+                      f"{' '.join(f'{m:6.3f}' for m in c.margins)}  max error {float(c.errors.max()):.4f}  "
+                      f"f64: cosine {cosine(c.run.step_logits[0], c.f64_rows[0]):.6f}, {f64_equal}/{N_PREDICT} tokens  "
+                      f"{reason(c, threshold) or 'passes'}")
     report.append(f"threshold {threshold} (2 x {worst['error']} at {worst['candidate']} step {worst['step']}, "
                   f"top-{worst['rank']} id {worst['token_id']})")
     if len(passing) < SELECT:
@@ -440,9 +449,14 @@ def build(llama: str, cache: str, skip_hf: bool, versions: dict[str, str], repor
         logits0, f64_0 = c.run.step_logits[0], c.f64_rows[0]
         f64_tokens = [int(np.argmax(row)) for row in c.f64_rows]
         cos = cosine(logits0, f64_0)
-        if f64_tokens != c.run.tokens or cos < COSINE_MIN or top_k_list(logits0, TOP_K) != top_k_list(f64_0, TOP_K):
+        ranks = clear_ranks(c.margins, threshold)
+        sets_equal = all(set(top_k_list(logits0, k)) == set(top_k_list(f64_0, k)) for k in ranks)
+        overlap = len(set(top_k_list(logits0, TOP_K)) & set(top_k_list(f64_0, TOP_K)))
+        if f64_tokens != c.run.tokens or cos < COSINE_MIN or not sets_equal:
             raise SystemExit(f"error: {c.name}: the f64 reference fails the exit rule against llama.cpp "
-                             f"(tokens equal: {f64_tokens == c.run.tokens}, cosine {cos})")
+                             f"(tokens equal: {f64_tokens == c.run.tokens}, cosine {cos}, clear-ranks sets equal: {sets_equal}):\n"
+                             + "\n".join(report))
+        report.append(f"{c.name}: f64 vs llama.cpp: tokens equal, cosine {cos:.9f}, clear ranks {ranks}, top-{TOP_K} overlap {overlap}")
         tensors = {"logits": logits0.astype(np.float32), "tokens": np.array(c.run.tokens, dtype=np.int64),
                    "gaps": c.gaps.astype(np.float32)}
         case = {
@@ -459,15 +473,19 @@ def build(llama: str, cache: str, skip_hf: bool, versions: dict[str, str], repor
             "tokens": "tokens",
             "gaps": "gaps",
             "min_gap": round(float(c.gaps.astype(np.float64).min()), 6),
-            "top_k_margin": round(c.margin, 6),
+            "top_k_margins": [round(m, 6) for m in c.margins],
+            "clear_ranks": ranks,
             "f64_reference": {
                 "tokens_equal": True,
                 "cosine": round(cos, 9),
-                "top_k_equal": True,
+                "clear_ranks_equal": True,
+                "top_k_overlap": overlap,
                 "max_error": round(float(c.errors.max()), 6),
             },
             "notes": "gaps[k] is the top-1/top-2 gap of the logits that pick tokens[k]; logits are those of tokens[0] "
                      "(the last prompt position), F32 [vocab]. ids: BOS and llama.cpp's tokenization of text. "
+                     "top_k_margins[k - 1]: the first step's margin between ranks k and k + 1, k = 1..5; clear_ranks: "
+                     "the k whose margin is at least suite.json's threshold, the top-k sets a test compares. "
                      "f64_reference: information only (suite.json), the f64 run's agreement with this case",
             "generator": GENERATOR,
             "versions": versions,
@@ -495,19 +513,19 @@ def build(llama: str, cache: str, skip_hf: bool, versions: dict[str, str], repor
                     f"up to {THRESHOLD_STEP:g}, at least {THRESHOLD_MIN:g}",
             "max_error": worst,
         },
-        "selection": f"the first {SELECT} candidates, in order, whose {N_PREDICT} gaps and first-step "
-                     f"{TOP_K}th/{TOP_K + 1}th margin are all at least the threshold and whose tokens hold no id of "
-                     "tokenizer.eog",
+        "selection": f"the first {SELECT} candidates, in order, whose {N_PREDICT} gaps are all at least the "
+                     "threshold and whose tokens hold no id of tokenizer.eog",
         "candidates": [{
             "name": c.name, "text": c.text, "ids": c.ids, "tokens": c.run.tokens,
             "min_gap": round(float(c.gaps.astype(np.float64).min()), 6), "min_gap_step": int(c.gaps.argmin()),
-            "top_k_margin": round(c.margin, 6), "eog_steps": c.eog_steps,
+            "top_k_margins": [round(m, 6) for m in c.margins], "eog_steps": c.eog_steps,
             "max_error": round(float(c.errors.max()), 6),
             "selected": c in selected,
             "reason": "selected" if c in selected else (reason(c, threshold) or f"passes, after the first {SELECT}"),
         } for c in cands],
         "selected": [c.name for c in selected],
-        "rule": {"tokens": N_PREDICT, "cosine_min": COSINE_MIN, "top_k": TOP_K, "n_ctx": N_CTX, "kv_cache": KV_CACHE},
+        "rule": {"tokens": N_PREDICT, "cosine_min": COSINE_MIN, "top_k": TOP_K, "clear_ranks_margin": threshold,
+                 "n_ctx": N_CTX, "kv_cache": KV_CACHE},
         "f64_reference": "transformers 5.24.1 LlamaDecoderLayer, LlamaRMSNorm and lm_head in f64 on the file's tensors "
                          "dequantized by gguf-py (q/k rows unpermuted), one layer at a time; eager attention, RoPE "
                          "angles in f64, keys (after RoPE) and values rounded to f16; the prompt and llama.cpp's first "

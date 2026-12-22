@@ -294,7 +294,7 @@
       "url": "https://huggingface.co/bartowski/gemma-2-2b-it-GGUF/resolve/855f67caed130e1befc571b52bd181be2e858883/gemma-2-2b-it-Q4_K_M.gguf",
       "sha256": "e0aee85060f168f0f2d8473d7ea41ce2f3230c1bc1374847505ea599288a7787",
       "size": 1708582752,
-      "license": "Test-only download, not redistributed: Test-only download, not redistributed: Gemma Terms of Use (the Gemma 2 tokenizer). Tokenizer fixtures, docs/testing-strategy.md 3.14. Its metadata is the gemma2 GGUF vocabulary of the tokenizer fixtures, docs/testing-strategy.md 3.14",
+      "license": "Test-only download, not redistributed: Gemma Terms of Use (the Gemma 2 tokenizer). Tokenizer fixtures, docs/testing-strategy.md 3.14. Its metadata is the gemma2 GGUF vocabulary of the tokenizer fixtures, docs/testing-strategy.md 3.14",
       "path": "tokenizer/gemma2/gemma-2-2b-it-Q4_K_M.gguf"
     },
     {
@@ -318,7 +318,7 @@
       "url": "https://huggingface.co/bartowski/Meta-Llama-3-8B-Instruct-GGUF/resolve/4ebc4aa83d60a5d6f9e1e1e9272a4d6306d770c1/Meta-Llama-3-8B-Instruct-Q4_K_M.gguf",
       "sha256": "8ba9baf3a7345f705a11878397500fb25174034f0fd784e83aa4a96aaa47735f",
       "size": 4920734272,
-      "license": "Test-only download, not redistributed: Test-only download, not redistributed: Meta Llama 3 Community License (the Llama 3 tokenizer). Tokenizer fixtures, docs/testing-strategy.md 3.14. Its metadata is the llama3 GGUF vocabulary of the tokenizer fixtures, docs/testing-strategy.md 3.14",
+      "license": "Test-only download, not redistributed: Meta Llama 3 Community License (the Llama 3 tokenizer). Tokenizer fixtures, docs/testing-strategy.md 3.14. Its metadata is the llama3 GGUF vocabulary of the tokenizer fixtures, docs/testing-strategy.md 3.14",
       "path": "tokenizer/llama3/Meta-Llama-3-8B-Instruct-Q4_K_M.gguf"
     },
     {
