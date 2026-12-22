@@ -7,6 +7,11 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- The M3 exit reference (#151 part A, testing-strategy.md §3.16): `tools/reference/gen_llama3_8b_ref.py`
+  runs Llama-3-8B-Instruct Q4_K_M in llama.cpp on 12 candidate prompts and an f64 PyTorch reference
+  of the same file, measures the gap threshold (0.9) and selects 3 prompts; `fixtures/small/llama3_8b/`
+  holds their llama.cpp tokens, gaps and first-step logits and the f64 first-step logits.
+  `llamacpp_logits.cpp` takes an optional context size.
 - Text generation in the facade (#150 part B, public-api.md §1.5): `Model::text_generation()`,
   `TextGeneration` (`new_session`, `info`, `tokenize`, `detokenize`, `render_prompt`) and
   `TextSession` (`generate`, `reset`, `info`, `tokens`, `close`). The facade has its own

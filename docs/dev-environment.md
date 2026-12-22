@@ -200,6 +200,7 @@ python tools/reference/gen_quant.py --check  # fixtures/small/quant/ (numpy, saf
 python tools/reference/gen_gguf.py --check   # fixtures/small/gguf/ (needs llama.cpp's vocabulary files: fetch_fixtures.py)
 python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check   # fixtures/small/llm/ and the fixtures-llm-tiny-v1 files
 python tools/reference/gen_tokenizer.py --llama-cpp ../llama.cpp --check  # fixtures/small/tokenizer/ and the fixtures-tokenizer-v1 files
+python tools/reference/gen_llama3_8b_ref.py --llama-cpp ../llama.cpp --check   # fixtures/small/llama3_8b/ (the 8B model, about 10 minutes)
 python tools/reference/gen_sampler.py --check  # fixtures/small/sampler/ (standard library only)
 python -m unittest discover -s tools/reference -v
 ```
@@ -209,6 +210,15 @@ CMake and a C++ compiler; it builds llama.cpp itself (tools/reference/README.md,
 llama.cpp"). It and `gen_llama32_ref.py` pin PyTorch's and MKL's kernel choice and thread count
 themselves (testing-strategy.md §3.13) and refuse to run if the shell sets `ATEN_CPU_CAPABILITY`,
 `MKL_CBWR`, `OMP_NUM_THREADS` or `MKL_NUM_THREADS` to other values.
+
+`gen_llama3_8b_ref.py` (the M3 exit reference, testing-strategy.md §3.16) uses the same llama.cpp
+build and PyTorch configuration, and the model file of the manifest entry
+`tokenizer-llama3-model.gguf` (4.9 GB on disk, `fetch_fixtures.py tokenizer-llama3-model.gguf`).
+Measured in the cloud (4 vCPU, 16 GB): 9 to 12 minutes, llama.cpp 100 to 225 s for the 12 candidate
+prompts and the f64 reference about 11 to 13 s per layer; the largest process, the f64 run, peaks at
+7.9 GiB resident including the memory-mapped model file's pages, so it fits a 16 GB machine with
+other work closed. Without the gated `tokenizer-llama3-tokenizer.json` in `fixtures/cache/`, pass
+`--skip-hf-tokenizer` (the output is the same; the comparison with the HF tokenizer is skipped).
 
 `gen_tokenizer.py` builds llama.cpp the same way and needs network access to the Hugging Face Hub
 (tools/reference/README.md, "Tokenizers and chat templates"). The Llama 3 and Gemma 2 HF files are

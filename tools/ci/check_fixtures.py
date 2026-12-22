@@ -53,9 +53,10 @@
   keys, run name, and per prompt the token ids, logits, log-sum-exp and tokens with their shapes.
 - The Llama-3-8B exit reference under fixtures/small/llama3_8b/ (§3.16, schema version 1): `suite.json`
   (keys, the threshold against its rule, every candidate's ids, tokens, gaps and EOG steps, the
-  selection rule of #151 D2 applied to the candidates), and one case pair per selected prompt (keys,
-  text and ids as in the suite, the clear ranks, logits F32 [vocab], tokens I64 and gaps F32 [n_predict]
-  against the header and the suite, every gap at least the threshold); no other files.
+  selection rule of #151 D2 applied to the candidates), and per selected prompt the llama.cpp case
+  pair (keys, text and ids as in the suite, the clear ranks, logits F32 [vocab], tokens I64 and gaps
+  F32 [n_predict] against the header and the suite, every gap at least the threshold) and the f64
+  case pair `<name>_f64` (keys, logits F32 [vocab], the suite's cosine bound); no other files.
 - The tokenizer and chat-template fixtures under fixtures/small/tokenizer/ (§3.14, schema version 1):
   the corpus, each family's tokenizer files (keys and their order, the corpus cases in order, ids
   below n_vocab, the long cases' run-length ids and decoded summary) and chat files (keys, each

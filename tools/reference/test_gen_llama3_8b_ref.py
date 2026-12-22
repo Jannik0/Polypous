@@ -74,6 +74,7 @@ class StdlibTest(unittest.TestCase):
         for name, text in ref.CANDIDATES:
             self.assertRegex(name, r"^[a-z0-9_]+$")
             self.assertNotEqual(name, os.path.splitext(ref.SUITE)[0])
+            self.assertFalse(name.endswith(ref.F64_SUFFIX))
             self.assertEqual(text, text.strip())
             self.assertTrue(text.isascii())
 

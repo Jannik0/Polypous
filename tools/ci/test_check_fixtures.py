@@ -30,6 +30,7 @@ TRAIN = os.path.join(REPO, "fixtures", "small", "train")
 QUANT = os.path.join(REPO, "fixtures", "small", "quant")
 GGUF = os.path.join(REPO, "fixtures", "small", "gguf")
 LLM = os.path.join(REPO, "fixtures", "small", "llm")
+LLAMA3_8B = os.path.join(REPO, "fixtures", "small", "llama3_8b")
 
 
 def write(path: str, data: bytes) -> None:
@@ -1297,6 +1298,79 @@ class LlmValidationTest(unittest.TestCase):
     def test_prompt_ids_in_vocabulary(self) -> None:
         self.edit(self.suite, lambda d: d["prompts"][0]["ids"].append(512))
         self.assert_problem("ids in the vocabulary")
+
+
+@unittest.skipUnless(os.path.isdir(LLAMA3_8B), "committed Llama-3-8B exit reference not present")
+class Llama3ExitReferenceTest(unittest.TestCase):
+    """Copies the committed fixtures/small/llama3_8b/ (testing-strategy.md §3.16) and breaks it."""
+
+    def setUp(self) -> None:
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root)
+        self.dir = os.path.join(self.root, "llama3_8b")
+        shutil.copytree(LLAMA3_8B, self.dir)
+        self.suite = os.path.join(self.dir, "suite.json")
+        with open(self.suite, encoding="utf-8") as f:
+            self.first = json.load(f)["selected"][0]
+
+    def edit(self, path: str, change) -> None:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        change(doc)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(fixturelib.canonical_json(doc))
+
+    def problems(self) -> list[str]:
+        return fixturelib.validate_llama3_8b_dir(self.dir)
+
+    def assert_problem(self, text: str) -> None:
+        problems = self.problems()
+        self.assertTrue(any(text in p for p in problems), problems)
+
+    def test_copy_is_clean(self) -> None:
+        self.assertEqual(self.problems(), [])
+
+    def test_threshold_follows_its_rule(self) -> None:
+        self.edit(self.suite, lambda d: d["threshold"].update(value=0.8))
+        self.assert_problem("is not 2 x")
+
+    def test_selection_follows_the_rule(self) -> None:
+        def swap(d):
+            d["selected"] = list(reversed(d["selected"]))
+        self.edit(self.suite, swap)
+        self.assert_problem("selected must be the first 3 passing candidates")
+
+    def test_a_failing_candidate_cannot_be_selected(self) -> None:
+        def lower(d):
+            for c in d["candidates"]:
+                if c["name"] == self.first:
+                    c["min_gap"] = 0.1
+        self.edit(self.suite, lower)
+        self.assert_problem("2 candidates pass the selection rule, 3 are needed")
+
+    def test_eog_steps_follow_the_tokens(self) -> None:
+        self.edit(self.suite, lambda d: d["candidates"][0].update(eog_steps=[3]))
+        self.assert_problem("eog_steps do not match")
+
+    def test_case_ids_must_be_the_suites(self) -> None:
+        self.edit(os.path.join(self.dir, self.first + ".json"), lambda d: d.update(ids=d["ids"][:-1]))
+        self.assert_problem("text, ids and n_prompt must be the suite's")
+
+    def test_clear_ranks_follow_the_margins(self) -> None:
+        self.edit(os.path.join(self.dir, self.first + ".json"), lambda d: d.update(clear_ranks=[1, 2, 3, 4, 5]))
+        self.assert_problem("clear_ranks must be")
+
+    def test_f64_case_needs_the_suites_bound(self) -> None:
+        self.edit(os.path.join(self.dir, self.first + "_f64.json"), lambda d: d.update(cosine_min=0.99))
+        self.assert_problem("cosine_min must be the suite's")
+
+    def test_missing_f64_case(self) -> None:
+        os.remove(os.path.join(self.dir, self.first + "_f64.safetensors"))
+        self.assert_problem("the selected prompt needs")
+
+    def test_unexpected_file(self) -> None:
+        write(os.path.join(self.dir, "extra.json"), b"{}\n")
+        self.assert_problem("extra.json: only suite.json")
 
 
 if __name__ == "__main__":

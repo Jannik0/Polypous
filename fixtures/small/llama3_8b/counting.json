@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "model": "llama3_8b",
+  "case": "counting",
+  "description": "llama.cpp reference of Meta-Llama-3-8B-Instruct Q4_K_M for the prompt 'counting': 32 greedy tokens, the top-1/top-2 gap at every step, the first step's logits",
+  "text": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10,",
+  "ids": [
+    128000,
+    16,
+    11,
+    220,
+    17,
+    11,
+    220,
+    18,
+    11,
+    220,
+    19,
+    11,
+    220,
+    20,
+    11,
+    220,
+    21,
+    11,
+    220,
+    22,
+    11,
+    220,
+    23,
+    11,
+    220,
+    24,
+    11,
+    220,
+    605,
+    11
+  ],
+  "n_prompt": 30,
+  "tensors": [
+    {
+      "name": "logits",
+      "dtype": "f32",
+      "shape": [
+        128256
+      ]
+    },
+    {
+      "name": "tokens",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "gaps",
+      "dtype": "f32",
+      "shape": [
+        32
+      ]
+    }
+  ],
+  "logits": "logits",
+  "tokens": "tokens",
+  "gaps": "gaps",
+  "min_gap": 2.154785,
+  "top_k_margins": [
+    4.597394,
+    0.795844,
+    0.597456,
+    0.360795,
+    0.645926
+  ],
+  "clear_ranks": [
+    1
+  ],
+  "f64_reference": {
+    "tokens_equal": true,
+    "cosine": 0.999112045,
+    "clear_ranks_equal": true,
+    "top_k_overlap": 5,
+    "max_error": 0.24811
+  },
+  "notes": "gaps[k] is the top-1/top-2 gap of the logits that pick tokens[k]; logits are those of tokens[0] (the last prompt position), F32 [vocab]. ids: BOS and llama.cpp's tokenization of text. top_k_margins[k - 1]: the first step's margin between ranks k and k + 1, k = 1..5; clear_ranks: the k whose margin is at least suite.json's threshold, the top-k sets a test compares. f64_reference: the f64 run's agreement with this case (information; its first-step logits are the case <name>_f64)",
+  "generator": "tools/reference/gen_llama3_8b_ref.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

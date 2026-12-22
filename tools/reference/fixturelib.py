@@ -1454,8 +1454,13 @@ LLAMA3_8B_SUITE_KEYS = (
     "selection", "candidates", "selected", "rule", "f64_reference", "llama_cpp", "torch_config", "generator", "versions",
 )
 LLAMA3_8B_CANDIDATE_KEYS = (
-    "name", "text", "ids", "tokens", "min_gap", "min_gap_step", "top_k_margins", "eog_steps", "max_error", "selected",
-    "reason",
+    "name", "text", "ids", "tokens", "min_gap", "min_gap_step", "top_k_margins", "eog_steps", "max_error", "f64_cosine",
+    "selected", "reason",
+)
+LLAMA3_8B_F64_SUFFIX = "_f64"
+LLAMA3_8B_F64_KEYS = (
+    "schema_version", "model", "case", "prompt", "description", "tensors", "logits", "cosine_min", "reference", "notes",
+    "generator", "versions",
 )
 LLAMA3_8B_CASE_KEYS = (
     "schema_version", "model", "case", "description", "text", "ids", "n_prompt", "tensors", "logits", "tokens", "gaps",
@@ -1472,7 +1477,8 @@ def _int_list(v: Any, below: int | None = None) -> bool:
 
 
 def validate_llama3_8b_dir(path: str) -> list[str]:
-    """Every file under fixtures/small/llama3_8b/: the suite, the selected prompts' case pairs, nothing else."""
+    """Every file under fixtures/small/llama3_8b/: the suite, the selected prompts' llama.cpp and f64 case
+    pairs, nothing else."""
     files = list_files(path)
     suite_path = os.path.join(path, LLAMA3_8B_SUITE)
     if LLAMA3_8B_SUITE not in files:
@@ -1484,17 +1490,39 @@ def validate_llama3_8b_dir(path: str) -> list[str]:
     problems += more
     if selected is None:
         return problems
-    wanted = {LLAMA3_8B_SUITE} | {f"{n}{e}" for n in selected for e in (".json", ".safetensors")}
+    stems = [s for n in selected for s in (n, n + LLAMA3_8B_F64_SUFFIX)]
+    wanted = {LLAMA3_8B_SUITE} | {f"{s}{e}" for s in stems for e in (".json", ".safetensors")}
     for rel in files:
         if rel not in wanted:
             problems.append(f"{os.path.join(path, rel)}: only {LLAMA3_8B_SUITE} and the selected prompts' "
-                            "<name>.json and <name>.safetensors belong here")
+                            "<name> and <name>_f64 case pairs (.json, .safetensors) belong here")
     by_name = {c["name"]: c for c in suite["candidates"]}
     for name in selected:
-        if f"{name}.json" not in files or f"{name}.safetensors" not in files:
-            problems.append(f"{os.path.join(path, name)}: the selected prompt needs <name>.json and <name>.safetensors")
-        else:
-            problems += _llama3_8b_case(os.path.join(path, f"{name}.json"), by_name[name], suite)
+        for stem in (name, name + LLAMA3_8B_F64_SUFFIX):
+            if f"{stem}.json" not in files or f"{stem}.safetensors" not in files:
+                problems.append(f"{os.path.join(path, stem)}: the selected prompt needs {stem}.json and {stem}.safetensors")
+            elif stem == name:
+                problems += _llama3_8b_case(os.path.join(path, f"{stem}.json"), by_name[name], suite)
+            else:
+                problems += _llama3_8b_f64_case(os.path.join(path, f"{stem}.json"), name, suite)
+    return problems
+
+
+def _llama3_8b_f64_case(path: str, name: str, suite: dict[str, Any]) -> list[str]:
+    doc, problems = _llm_json(path, LLAMA3_8B_F64_KEYS)
+    if doc is None:
+        return problems
+    if doc["model"] != "llama3_8b" or doc["case"] != name + LLAMA3_8B_F64_SUFFIX or doc["prompt"] != name:
+        problems.append(f"{path}: model, case and prompt must be 'llama3_8b', {name + LLAMA3_8B_F64_SUFFIX!r} and {name!r}")
+    if doc["cosine_min"] != suite["rule"].get("cosine_min_f64"):
+        problems.append(f"{path}: cosine_min must be the suite's rule.cosine_min_f64")
+    header, more = _llm_tensors(path, os.path.splitext(path)[0] + ".safetensors", doc)
+    problems += more
+    if header is None:
+        return problems
+    vocab = suite["model"]["vocab_size"]
+    if set(header) != {doc["logits"]} or header[doc["logits"]]["dtype"] != "F32" or header[doc["logits"]]["shape"] != [vocab]:
+        problems.append(f"{path}: logits must name the file's only tensor, F32 [{vocab}]")
     return problems
 
 
@@ -1522,8 +1550,10 @@ def _llama3_8b_suite(path: str, suite: dict[str, Any]) -> tuple[list[str], list[
     if not (isinstance(cands, list) and cands and all(isinstance(c, dict) and tuple(c) == LLAMA3_8B_CANDIDATE_KEYS for c in cands)):
         return problems + [f"{path}: candidates must be a non-empty list with the keys {list(LLAMA3_8B_CANDIDATE_KEYS)}"], None
     names = [c["name"] for c in cands]
-    if len(set(names)) != len(names) or not all(isinstance(n, str) and LLM_NAME_RE.match(n) and n != "suite" for n in names):
-        return problems + [f"{path}: candidate names must be unique [a-z0-9_] names other than 'suite'"], None
+    if len(set(names)) != len(names) or not all(isinstance(n, str) and LLM_NAME_RE.match(n) and n != "suite"
+                                                 and not n.endswith(LLAMA3_8B_F64_SUFFIX) for n in names):
+        return problems + [f"{path}: candidate names must be unique [a-z0-9_] names other than 'suite', not ending in "
+                           f"{LLAMA3_8B_F64_SUFFIX!r}"], None
     if worst.get("candidate") not in names:
         problems.append(f"{path}: threshold.max_error.candidate must name a candidate")
     passing = []
@@ -1533,7 +1563,7 @@ def _llama3_8b_suite(path: str, suite: dict[str, Any]) -> tuple[list[str], list[
                 and len(c["tokens"]) == n_predict and isinstance(c["text"], str)):
             problems.append(f"{where}: ids must start with BOS, and tokens must be {n_predict} ids of the vocabulary")
             continue
-        if not (_is_num(c["min_gap"]) and _is_num(c["max_error"]) and isinstance(c["top_k_margins"], list)
+        if not (_is_num(c["min_gap"]) and _is_num(c["max_error"]) and _is_num(c["f64_cosine"]) and isinstance(c["top_k_margins"], list)
                 and len(c["top_k_margins"]) == LLAMA3_8B_TOP_K and all(_is_num(m) for m in c["top_k_margins"])
                 and _int_list(c["eog_steps"], n_predict) and isinstance(c["selected"], bool) and isinstance(c["reason"], str)):
             problems.append(f"{where}: min_gap, max_error, top_k_margins ({LLAMA3_8B_TOP_K}), eog_steps, selected and reason are malformed")
@@ -1551,9 +1581,10 @@ def _llama3_8b_suite(path: str, suite: dict[str, Any]) -> tuple[list[str], list[
         problems.append(f"{path}: selected must be the first {LLAMA3_8B_SELECT} passing candidates {selected}")
     rule = suite["rule"]
     if not (isinstance(rule, dict) and rule.get("tokens") == n_predict and rule.get("top_k") == LLAMA3_8B_TOP_K
-            and rule.get("clear_ranks_margin") == value and _is_num(rule.get("cosine_min"))
+            and rule.get("clear_ranks_margin") == value and _is_num(rule.get("cosine_min_llamacpp"))
+            and _is_num(rule.get("cosine_min_f64"))
             and rule.get("n_ctx") == suite["n_ctx"] and rule.get("kv_cache") == suite["kv_cache"]):
-        problems.append(f"{path}: rule must give tokens, cosine_min, top_k {LLAMA3_8B_TOP_K}, the threshold as "
+        problems.append(f"{path}: rule must give tokens, cosine_min_llamacpp, cosine_min_f64, top_k {LLAMA3_8B_TOP_K}, the threshold as "
                         "clear_ranks_margin, n_ctx and kv_cache")
     return problems, selected
 

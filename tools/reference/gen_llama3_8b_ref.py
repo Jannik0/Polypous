@@ -29,7 +29,7 @@ selected, the model, the llama.cpp build, versions) and one case per selected pr
 the full first-step logits). The model is the manifest entry `tokenizer-llama3-model.gguf`
 (`fetch_fixtures.py tokenizer-llama3-model.gguf`, about 4.9 GB, SHA-256 checked); the HF tokenizer is
 `tokenizer-llama3-tokenizer.json` (gated: `--skip-hf-tokenizer` runs without it and says so).
-Measured in the cloud (4 vCPU): about 9 minutes, the largest process at 7.9 GiB resident (the model file's
+Measured in the cloud (4 vCPU): 9 to 12 minutes, the largest process at 7.9 GiB resident (the model file's
 mapped pages included); see docs/testing-strategy.md §3.16.
 """
 
@@ -78,7 +78,9 @@ THRESHOLD_FACTOR = 2.0
 THRESHOLD_STEP = 0.1
 THRESHOLD_MIN = 0.5
 TOP_K = 5
-COSINE_MIN = 0.999
+COSINE_MIN_LLAMACPP = 0.995  # #151 D6: against llama.cpp, as §3.13 for the tiny models' quantized formats
+COSINE_MIN_F64 = 0.999  # #151 D6: against the f64 reference's first-step logits
+F64_SUFFIX = "_f64"  # a selected prompt's f64 case: <name>_f64.{json,safetensors}
 LM_HEAD_ROWS = 8192  # output rows dequantized at a time (a full Q6_K output matrix in f64 is 4.2 GB)
 
 # The candidates, in the order the rule takes them (#151 D2): plain English text completions with
@@ -452,11 +454,38 @@ def build(llama: str, cache: str, skip_hf: bool, versions: dict[str, str], repor
         ranks = clear_ranks(c.margins, threshold)
         sets_equal = all(set(top_k_list(logits0, k)) == set(top_k_list(f64_0, k)) for k in ranks)
         overlap = len(set(top_k_list(logits0, TOP_K)) & set(top_k_list(f64_0, TOP_K)))
-        if f64_tokens != c.run.tokens or cos < COSINE_MIN or not sets_equal:
+        if f64_tokens != c.run.tokens or cos < COSINE_MIN_LLAMACPP or not sets_equal:
             raise SystemExit(f"error: {c.name}: the f64 reference fails the exit rule against llama.cpp "
                              f"(tokens equal: {f64_tokens == c.run.tokens}, cosine {cos}, clear-ranks sets equal: {sets_equal}):\n"
                              + "\n".join(report))
-        report.append(f"{c.name}: f64 vs llama.cpp: tokens equal, cosine {cos:.9f}, clear ranks {ranks}, top-{TOP_K} overlap {overlap}")
+        f64_32 = f64_0.astype(np.float32)
+        cos32 = cosine(f64_32, f64_0)
+        if cos32 < 1 - 1e-12:
+            raise SystemExit(f"error: {c.name}: the f64 logits rounded to f32 have cosine {cos32} with themselves")
+        report.append(f"{c.name}: f64 vs llama.cpp: tokens equal, cosine {cos:.9f} (1 - cos = {1 - cos:.3e}, "
+                      f"{(1 - cos) / (1 - COSINE_MIN_LLAMACPP):.3f} of the allowed {1 - COSINE_MIN_LLAMACPP:g}), clear ranks "
+                      f"{ranks} (smallest margin used {min((c.margins[k - 1] for k in ranks), default=float('nan')):.3f}), "
+                      f"top-{TOP_K} overlap {overlap}")
+        f64_tensors = {"logits": f64_32}
+        f64_case = {
+            "schema_version": SCHEMA_VERSION,
+            "model": MODEL_NAME,
+            "case": c.name + F64_SUFFIX,
+            "prompt": c.name,
+            "description": f"f64 reference of Meta-Llama-3-8B-Instruct Q4_K_M for the prompt {c.name!r}: the first "
+                           "step's logits (the last prompt position), rounded once to f32",
+            "tensors": tiny.tensor_entries(f64_tensors),
+            "logits": "logits",
+            "cosine_min": COSINE_MIN_F64,
+            "reference": "suite.json's f64_reference (one teacher-forced pass of the prompt and llama.cpp's tokens; "
+                         "row n_prompt - 1)",
+            "notes": "A test's first-step logits must have cosine similarity at least cosine_min with logits (#151 D6). "
+                     "The llama.cpp case <prompt>.json holds the tokens and llama.cpp's own logits",
+            "generator": GENERATOR,
+            "versions": versions,
+        }
+        out[c.name + F64_SUFFIX + ".json"] = fixturelib.canonical_json(f64_case).encode()
+        out[c.name + F64_SUFFIX + ".safetensors"] = tiny.serialize(f64_tensors)
         tensors = {"logits": logits0.astype(np.float32), "tokens": np.array(c.run.tokens, dtype=np.int64),
                    "gaps": c.gaps.astype(np.float32)}
         case = {
@@ -486,7 +515,8 @@ def build(llama: str, cache: str, skip_hf: bool, versions: dict[str, str], repor
                      "(the last prompt position), F32 [vocab]. ids: BOS and llama.cpp's tokenization of text. "
                      "top_k_margins[k - 1]: the first step's margin between ranks k and k + 1, k = 1..5; clear_ranks: "
                      "the k whose margin is at least suite.json's threshold, the top-k sets a test compares. "
-                     "f64_reference: information only (suite.json), the f64 run's agreement with this case",
+                     "f64_reference: the f64 run's agreement with this case (information; its first-step logits "
+                     "are the case <name>_f64)",
             "generator": GENERATOR,
             "versions": versions,
         }
@@ -520,11 +550,13 @@ def build(llama: str, cache: str, skip_hf: bool, versions: dict[str, str], repor
             "min_gap": round(float(c.gaps.astype(np.float64).min()), 6), "min_gap_step": int(c.gaps.argmin()),
             "top_k_margins": [round(m, 6) for m in c.margins], "eog_steps": c.eog_steps,
             "max_error": round(float(c.errors.max()), 6),
+            "f64_cosine": round(cosine(c.run.step_logits[0], c.f64_rows[0]), 6),
             "selected": c in selected,
             "reason": "selected" if c in selected else (reason(c, threshold) or f"passes, after the first {SELECT}"),
         } for c in cands],
         "selected": [c.name for c in selected],
-        "rule": {"tokens": N_PREDICT, "cosine_min": COSINE_MIN, "top_k": TOP_K, "clear_ranks_margin": threshold,
+        "rule": {"tokens": N_PREDICT, "cosine_min_llamacpp": COSINE_MIN_LLAMACPP, "cosine_min_f64": COSINE_MIN_F64,
+                 "top_k": TOP_K, "clear_ranks_margin": threshold,
                  "n_ctx": N_CTX, "kv_cache": KV_CACHE},
         "f64_reference": "transformers 5.24.1 LlamaDecoderLayer, LlamaRMSNorm and lm_head in f64 on the file's tensors "
                          "dequantized by gguf-py (q/k rows unpermuted), one layer at a time; eager attention, RoPE "
