@@ -367,8 +367,15 @@ fn run_case(
     if worst.failures == 0 && worst.argmax_failures.is_empty() {
         Ok(format!("ok {line}"))
     } else {
+        // The same attribution as the `llm` tests (tests/common/llm.rs): `cuda:0`'s f32 matmuls
+        // run on TF32 (#64).
+        let attribution = if device.backend == polypous::BackendKind::Cuda {
+            " (cuda: f32 matmuls on TF32, #64)"
+        } else {
+            ""
+        };
         Err(format!(
-            "FAILED {line}\n  {}",
+            "FAILED {line}{attribution}\n  {}",
             worst.argmax_failures.join("\n  ")
         ))
     }

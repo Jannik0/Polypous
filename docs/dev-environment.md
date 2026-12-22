@@ -82,10 +82,10 @@ After `cargo test`, run `cargo build -p polypous-cli --features cuda,vulkan` aga
 One command runs every crate's GPU tests (`#[ignore = "gpu"]`) on the reference machine:
 
 ```bash
-cargo test --workspace --features polypous-cli/cuda,polypous-cli/vulkan -- --include-ignored --skip mnist --skip llm
+cargo test --workspace --features polypous-cli/cuda,polypous-cli/vulkan --no-fail-fast -- --include-ignored --skip mnist --skip llm
 ```
 
-`--skip llm` leaves out the real-model tests (`#[ignore = "llm"]`, below). `--skip mnist` leaves out the `#[ignore = "mnist"]` training tests (testing-strategy.md §3.8). They
+`--no-fail-fast` runs every test binary: without it, cargo stops after the first one that fails (on `cuda:0` that is `llm_tiny`'s known #64 cases), and most crates' GPU tests don't run. `--skip llm` leaves out the real-model tests (`#[ignore = "llm"]`, below). `--skip mnist` leaves out the `#[ignore = "mnist"]` training tests (testing-strategy.md §3.8). They
 need the MNIST data and minutes of training per run, and a debug build is about 18 times slower, so
 they run on their own, in a release build, after `python tools/reference/fetch_fixtures.py
 mnist-train mnist-test`:
