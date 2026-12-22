@@ -1781,8 +1781,13 @@ python tools/reference/gen_llama3_8b_ref.py --llama-cpp ../llama.cpp            
 python tools/reference/gen_llama3_8b_ref.py --llama-cpp ../llama.cpp --check    # regenerates, compares byte for byte
 ```
 
-The fixtures were generated in the cloud (4 vCPU, AVX-512, `--skip-hf-tokenizer`) and are reproduced
-with `--check` on the Debian reference machine (AVX2, with the HF tokenizer), as §3.13's are.
+The fixtures were generated in the cloud (4 vCPU, AVX-512, `--skip-hf-tokenizer`) and reproduced
+byte for byte with `--check` on the Debian reference machine (16 GB, AVX2, g++ 14.2.0, Python 3.14),
+with the HF tokenizer comparison: llama.cpp's tokenization equals `tokenizer-llama3-tokenizer.json` on
+all 12 candidates, the threshold is again 0.9 (2 × 0.447739 at `genesis` step 9), and all 13 files
+match. The run took 386.9 s there (llama.cpp 130 s, the f64 reference 254 s), with a peak of 8074 MiB
+in the generator's process. `gen_llm_tiny.py --check` and `test_gen_llama3_8b_ref.py` (5 tests, none
+skipped) passed there too.
 
 ## 4. Backends in tests
 
