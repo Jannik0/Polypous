@@ -7,7 +7,9 @@
 // Sampling is a separate API (`llama_sampler_*`) that this program never calls: the greedy token
 // is the argmax of those rows, computed here (ties to the lowest id).
 //
-// Usage: llamacpp_logits MODEL.gguf THREADS N_PREDICT PROMPTS.txt OUT.bin
+// Usage: llamacpp_logits MODEL.gguf THREADS N_PREDICT PROMPTS.txt OUT.bin [N_CTX]
+//   N_CTX: the context size of every prompt's context (default: the prompt's length + N_PREDICT,
+//     what gen_llm_tiny.py uses; gen_llama3_8b_ref.py passes the exit check's 512, §3.16).
 //   PROMPTS.txt: one prompt per line, `<text as UTF-8 hex> <id> <id> ...` (the ids include BOS).
 //   OUT.bin (little-endian), per prompt in input order:
 //     i32 n_prompt, i32 n_vocab, i32 n_tokenized, i32 tokenized[n_tokenized]
@@ -86,14 +88,15 @@ static bool decode(llama_context * ctx, llama_batch_ext * batch, const std::vect
 
 int main(int argc, char ** argv) {
     std::setlocale(LC_NUMERIC, "C");
-    if (argc != 6) {
-        fprintf(stderr, "usage: %s MODEL.gguf THREADS N_PREDICT PROMPTS.txt OUT.bin\n", argv[0]);
+    if (argc != 6 && argc != 7) {
+        fprintf(stderr, "usage: %s MODEL.gguf THREADS N_PREDICT PROMPTS.txt OUT.bin [N_CTX]\n", argv[0]);
         return 2;
     }
     const int n_threads = atoi(argv[2]);
     const int n_predict = atoi(argv[3]);
-    if (n_threads < 1 || n_predict < 1) {
-        fprintf(stderr, "THREADS and N_PREDICT must be positive\n");
+    const int n_ctx_arg = argc == 7 ? atoi(argv[6]) : 0;  // 0: the prompt's length + N_PREDICT
+    if (n_threads < 1 || n_predict < 1 || (argc == 7 && n_ctx_arg < 1)) {
+        fprintf(stderr, "THREADS, N_PREDICT and N_CTX must be positive\n");
         return 2;
     }
     llama_log_set(quiet_log, nullptr);
@@ -149,7 +152,11 @@ int main(int argc, char ** argv) {
         // One context per prompt: an empty KV cache, f16 K and V (llama.cpp's default, set
         // explicitly), no flash attention, the whole prompt in one ubatch.
         llama_context_params cparams = llama_context_default_params();
-        cparams.n_ctx = static_cast<uint32_t>(n_prompt + n_predict);
+        if (n_ctx_arg != 0 && n_ctx_arg < n_prompt + n_predict) {
+            fprintf(stderr, "N_CTX %d is smaller than the prompt (%d) and N_PREDICT\n", n_ctx_arg, n_prompt);
+            return 1;
+        }
+        cparams.n_ctx = static_cast<uint32_t>(n_ctx_arg != 0 ? n_ctx_arg : n_prompt + n_predict);
         cparams.n_batch = static_cast<uint32_t>(n_prompt);
         cparams.n_ubatch = static_cast<uint32_t>(n_prompt);
         cparams.n_seq_max = 1;
