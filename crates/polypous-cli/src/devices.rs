@@ -15,8 +15,9 @@ pub(crate) fn format_memory(bytes: Option<u64>) -> String {
 }
 
 /// The table `polyp devices` prints: one row per device, the primary GPU marked with `*`, the
-/// physical GPU number in the `GPU` column (rows with the same number are one card), and a line
-/// naming the primary GPU (or saying that only the CPU is used).
+/// physical GPU number in the `GPU` column (rows with the same number are one card), the device id
+/// that `--device` takes in the `ID` column (public-api.md §1.2), and a line naming the primary
+/// GPU (or saying that only the CPU is used).
 pub(crate) fn render_table(devices: &[DeviceInfo]) -> String {
     if devices.is_empty() {
         return "No devices found.\n".to_string();
@@ -24,7 +25,7 @@ pub(crate) fn render_table(devices: &[DeviceInfo]) -> String {
     let header = [
         "",
         "GPU",
-        "BACKEND",
+        "ID",
         "NAME",
         "KIND",
         "DEDICATED",
@@ -40,7 +41,8 @@ pub(crate) fn render_table(devices: &[DeviceInfo]) -> String {
                 device
                     .physical_gpu
                     .map_or_else(|| "-".to_string(), |gpu| gpu.to_string()),
-                device.backend.to_string(),
+                // The id `--device` takes (`cuda:0`, `vulkan:discrete_gpu:0`, `cpu`).
+                device.id.to_string(),
                 device.name.clone(),
                 device.kind.to_string(),
                 format_memory(device.dedicated_memory),
@@ -206,12 +208,12 @@ mod tests {
     fn table_snapshot() {
         let table = render_table(&reference_machine());
         // (The first line starts with spaces, so it is not continued with `\`.)
-        let expected = "   GPU  BACKEND  NAME                                  KIND        DEDICATED  UNIFIED  STATUS
-*  0    cuda     NVIDIA GeForce RTX 3060 Laptop GPU    discrete    6.00 GiB   no       available, not isolated
-   0    vulkan   NVIDIA GeForce RTX 3060 Laptop GPU    discrete    6.00 GiB   no       available, not isolated
-   1    vulkan   Intel(R) Iris(R) Xe Graphics          integrated  512 MiB    yes      unavailable: crashed during probe
-   -    vulkan   vulkan:cpu:0                          cpu         -          yes      unavailable: software rasterizer skipped (set software_rasterizers to probe it)
-   -    cpu      12th Gen Intel(R) Core(TM) i7-12800H  cpu         -          yes      available, not isolated
+        let expected = "   GPU  ID                       NAME                                  KIND        DEDICATED  UNIFIED  STATUS
+*  0    cuda:0                   NVIDIA GeForce RTX 3060 Laptop GPU    discrete    6.00 GiB   no       available, not isolated
+   0    vulkan:discrete_gpu:0    NVIDIA GeForce RTX 3060 Laptop GPU    discrete    6.00 GiB   no       available, not isolated
+   1    vulkan:integrated_gpu:0  Intel(R) Iris(R) Xe Graphics          integrated  512 MiB    yes      unavailable: crashed during probe
+   -    vulkan:cpu:0             vulkan:cpu:0                          cpu         -          yes      unavailable: software rasterizer skipped (set software_rasterizers to probe it)
+   -    cpu                      12th Gen Intel(R) Core(TM) i7-12800H  cpu         -          yes      available, not isolated
 
 * primary GPU: NVIDIA GeForce RTX 3060 Laptop GPU (cuda:0)
 ";
@@ -223,8 +225,8 @@ mod tests {
         let devices: Vec<DeviceInfo> = reference_machine().into_iter().skip(4).collect();
         let table = render_table(&devices);
         let expected =
-            "   GPU  BACKEND  NAME                                  KIND  DEDICATED  UNIFIED  STATUS
-   -    cpu      12th Gen Intel(R) Core(TM) i7-12800H  cpu   -          yes      available, not isolated
+            "   GPU  ID   NAME                                  KIND  DEDICATED  UNIFIED  STATUS
+   -    cpu  12th Gen Intel(R) Core(TM) i7-12800H  cpu   -          yes      available, not isolated
 
 No usable GPU: Polypous runs on the CPU only.
 ";

@@ -112,7 +112,7 @@ fn devices_table_lists_the_cpu() {
     let header = lines.next().expect("a header line");
     for column in [
         "GPU",
-        "BACKEND",
+        "ID",
         "NAME",
         "KIND",
         "DEDICATED",
@@ -123,7 +123,7 @@ fn devices_table_lists_the_cpu() {
     }
     assert!(
         table.lines().any(|line| {
-            // The CPU row: no primary marker, no physical GPU (`-`), backend `cpu`.
+            // The CPU row: no primary marker, no physical GPU (`-`), id `cpu`.
             let cells: Vec<&str> = line.split_whitespace().collect();
             cells.starts_with(&["-", "cpu"]) && line.contains("available")
         }),

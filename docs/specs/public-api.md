@@ -138,7 +138,9 @@ Implemented so far: `Engine::new`, `Engine::devices`, `Engine::primary_gpu`, `En
 `Engine::probe_report`, `Engine::refresh_devices`, `EngineConfig` (with `from_json`/`to_json`), the
 device types below, the probe API of §1.1 and `Error`. The CLI's
 `polyp devices --json` prints exactly `Engine::devices()` as JSON (`--json --report`:
-`Engine::probe_report()`); `polyp devices` options `--software-rasterizers`, `--isolation`,
+`Engine::probe_report()`); without `--json` it prints a table with one row per device, whose `ID`
+column is the device id that `--device` takes (`cuda:0`, `vulkan:discrete_gpu:0`, `cpu`; the id
+syntax below); `polyp devices` options `--software-rasterizers`, `--isolation`,
 `--probe-cache-dir`, `--prober-path`, `--timeout-per-device-ms` set the `EngineConfig` fields.
 
 | Item | Behavior |

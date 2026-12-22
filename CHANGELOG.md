@@ -733,6 +733,10 @@ All notable changes to Polypous are documented here. The format follows
   (parsing a `Value` from untrusted input can overflow the stack). Same license (MIT OR Apache-2.0).
 
 ### Fixed
+- `polyp devices` prints the device id that `--device` takes, in a new `ID` column in place of
+  `BACKEND` (`cuda:0`, `vulkan:discrete_gpu:0`, `vulkan:integrated_gpu:0`, `cpu`), as public-api.md
+  §1.2 says. Before, the table showed only the backend, so the ids had to be guessed (found in the
+  Windows verification of #150). The JSON is unchanged.
 - A `polypous.` definition whose built-in a registered file had replaced could no longer be
   registered again (`reserved_id`, "there is no built-in"): the registry now remembers the built-in
   ids (polyp-format.md §4.1).
