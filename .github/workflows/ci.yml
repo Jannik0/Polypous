@@ -202,12 +202,14 @@ jobs:
       # leaves out `polypous-polyp`'s `#[ignore = "long fuzz run"]` test, which takes minutes and
       # runs by hand (its short version runs in every job); it also leaves out polypous-pipelines'
       # `long_fuzz_*` tokenizer loops. `--skip long_limit_` leaves out its largest limit test, which
-      # builds a tokenizer with 4,194,304 merges.
+      # builds a tokenizer with 4,194,304 merges. `--skip llm` leaves out the `#[ignore = "llm"]`
+      # tests of real models (testing-strategy.md §2, #151): Llama-3-8B (4.9 GB) and the gated
+      # Llama-3.2-1B and 8B HF directories; the 8B CPU test runs in nightly.yml.
       - name: cargo test --features polypous-cli/vulkan
         if: steps.features.outputs.available == 'true'
         env:
           POLYPOUS_TEST_SOFTWARE_VULKAN: "1"
-        run: cargo test --workspace --locked ${{ steps.features.outputs.args }} -- --include-ignored --skip mnist --skip long_fuzz --skip long_limit_ --nocapture
+        run: cargo test --workspace --locked ${{ steps.features.outputs.args }} -- --include-ignored --skip mnist --skip llm --skip long_fuzz --skip long_limit_ --nocapture
 
       - name: Disk usage
         if: always()

@@ -1148,7 +1148,20 @@ each full row (F32 `[n_prompt + 31]`). Sidecar keys: `schema_version`, `model` (
 `n_predict`, `prompts` (`name`, `text`, `ids`, `token_ids`, `logits`, `lse`, `tokens`), `tensors`,
 `reference`, `notes`, `generator`, `versions`. A consumer compares like a PyTorch case above (rows at
 the stored ids, and the log-sum-exp of its full rows with the same tolerance) with the tolerances
-above: the f32-cache one for `f64_kvf32`, the f16-cache one for `f64_kvf16`. Measured for the f32
+above: the f32-cache one for `f64_kvf32`, the f16-cache one for `f64_kvf16`. Implemented in
+`crates/polypous/tests/llama32_1b.rs` (#151 part B, `#[ignore = "llm"]`): the directory comes from
+`POLYPOUS_LLAMA32_1B_DIR` (a missing variable or directory fails the test, #151 D4), loaded with
+`Engine::load` (compute dtype `f32`, the run's cache dtype); the prompt's tokens must equal the run's
+`ids`; the rows as above (prefill, 31 teacher-forced decode steps, the prompt token by token); the
+greedy tokens through the argmax rule above, with the reference's top-1/top-2 gap and
+`max|expected|` taken over the stored ids (they hold the reference's top-8 of every row). It runs
+on `cpu` and, with the `cuda` or `vulkan` feature, on every available GPU device, one model at a
+time; an integrated GPU is information only (#129 D3). **On a GPU where the load or a run fails with
+`ErrorKind::OutOfMemory`** (BF16 widened to f32 is about 4.9 GB, #151 D5) the run prints an
+`OUT_OF_MEMORY` line and the device's `SUMMARY` line counts it as `out_of_memory`, neither passed nor
+failed: a known limitation until M4's placement, the tolerances and compute dtype unchanged. Any
+other error fails. `cuda:0`'s f32-cache run is expected to miss through TF32 (#64): it prints its
+worst error and fails. Measured for the f32
 cache (the runs of #139 on the Debian reference machine, reproduced with `--check`): transformers in
 f32 misses the f64 reference by at most 5.3e-5 on logits up to 28, 0.086 of the tolerance, with all
 3 × 32 greedy tokens identical. The f64 runs need about 11 GB of RAM (about 8 minutes for all three
@@ -1735,7 +1748,7 @@ EOG steps against `tokenizer.eog`, the selection rule applied to the recorded ca
 text, ids, margins and clear ranks against the suite, every tensor's dtype and shape against the
 header, the tokens and every gap (≥ the threshold) from the data, no subnormals, no other files.
 
-**How Part B's test compares** (#151 D6; the tests come with Part B). The model file is loaded with
+**How the test compares** (#151 D6; `crates/polypous/tests/llama3_8b.rs`, #151 part B). The model file is loaded with
 compute dtype `f32`, **context 512 and an f16 KV cache on every device** (`cpu`, `cuda:0`, Vulkan on
 the RTX 3060; the Iris Xe as information). For each selected prompt: greedy decoding from the
 case's `ids` (32 tokens, through `TextSession::generate` with `temperature: 0`, as §3.13's llama.cpp
@@ -1751,6 +1764,34 @@ logits (the last prompt position):
 - **against the f64 reference** (`<prompt>_f64`): cosine similarity with `logits` ≥ `cosine_min`
   (0.999).
 - Tokens/s and peak memory are printed and recorded in `docs/status.md`.
+
+The test reads every number from the fixtures (`suite.json`'s `rule`, each case's `clear_ranks`,
+each f64 case's `cosine_min`). A missing model file fails it with the fetch command (#151 D4: the
+`llm` tests never pass silently, unlike the tiny models' `SKIPPED`). `cpu` runs in
+`llm_llama3_8b_matches_llama_cpp_on_the_cpu`; with the `cuda` or `vulkan` feature,
+`llm_llama3_8b_matches_llama_cpp_on_gpus` runs every available CUDA and Vulkan device one at a time
+(each model is closed before the next device opens: one 8B model in memory), `cuda:0` with the same
+checks (a failure prints its values, is attributed to #64 and fails the test) and an integrated GPU
+as information only (#129 D3). Each prompt prints a line with its tokens, both cosines (and
+1 − cos), the clear-ranks sets and the top-5 overlap; each device a `PERF` line (the load's wall
+time; prefill and decode tokens/s summed over the prompts from `TextResult`'s `timings`, pipelines.md
+§2.7; on the CPU the process's peak resident memory, Linux `VmHWM` after resetting it through
+`/proc/self/clear_refs`, the memory-mapped model file's pages included, not measured on Windows; on
+a GPU the device memory in use, the largest sample after the load and each prompt, through the
+backend's test-only `test-memory-queries`) and a `SUMMARY` line. **Measured** on the CPU of a cloud
+machine (4 vCPU with AVX-512, 16 GB, release build, 2026-12-22): all 32 tokens of the three prompts
+identical; cosine with llama.cpp 0.999112 (`counting`), 0.998795 (`alphabet`), 0.999513
+(`constitution`), the f64 reference's values within 2e-6; with the f64 reference 1 − cos = 8.3e-9,
+2.5e-8 and 4.2e-9; the clear ranks equal and the top-5 overlap 5 on all three. The whole test takes
+91 to 94 s there (two runs; PERF line: load 0.5 s, prefill 4.4 tokens/s, decode 1.6 to 1.7 tokens/s,
+peak resident memory 4.52 GiB). `nightly.yml` runs it every day (§5).
+
+The 8B from the publisher's HF safetensors (#129 D2, #151 D4) is `llm_llama3_8b_hf_weights_validate`
+in the same file: `polypous::polyp::validate` of `polyps/llama.polyp` against the directory
+`POLYPOUS_LLAMA3_8B_HF_DIR` names (`meta-llama/Meta-Llama-3-8B-Instruct`, gated, never fetched by
+the repository). It must be valid, matched, every model tensor mapped (validate checks every
+param's shape and dtype against the file, polyp-format.md §13); nothing is computed or uploaded.
+Without the variable or its directory it fails with a message naming it.
 
 | Comparison | Rule | Measured with the f64 reference in place of the test |
 |---|---|---|
@@ -1811,7 +1852,8 @@ helper scripts in [`tools/ci/`](../tools/ci/). The toolchain is always the one i
 | `Lint & test (Windows)` | `ci.yml` | every PR, push to `main` | same on Windows |
 | `cargo-deny (licenses, advisories)` | `ci.yml` | every PR, push to `main` | `cargo deny check` with [`deny.toml`](../deny.toml): MIT-compatible licenses only ([ADR-0010](adr/0010-mit-license.md)), RustSec advisories, crates.io only |
 | `Dependency boundary` | `ci.yml` | every PR, push to `main` | `tools/ci/check_dependency_boundary.py` (and its tests): Burn/CubeCL only in `polypous-backend`/`polypous-quant` ([ADR-0007](adr/0007-burn-version-pinning.md)); no GPU dependency, direct or transitive, in `polypous-ir`/`-formats`/`-polyp`. Also the fixture checks (§3.3): `tools/ci/check_fixtures.py`, `tools/reference/gen_sampler.py --check` (§3.15) and the standard-library tests of `tools/reference/` |
-| `Vulkan tests (Linux, lavapipe)` | `ci.yml` | every PR, push to `main` | `cargo test --workspace --features polypous-cli/vulkan -- --include-ignored --skip mnist --nocapture` on Mesa lavapipe (software Vulkan): the GPU tests of `polypous-backend`, `polypous-runtime`, `polypous` and `polypous-cli` |
+| `Vulkan tests (Linux, lavapipe)` | `ci.yml` | every PR, push to `main` | `cargo test --workspace --features polypous-cli/vulkan -- --include-ignored --skip mnist --skip llm --nocapture` on Mesa lavapipe (software Vulkan): the GPU tests of `polypous-backend`, `polypous-runtime`, `polypous` and `polypous-cli` (`--skip llm`: the real-model tests below are no lavapipe target) |
+| `Llama-3-8B exit test (CPU, release)` | `nightly.yml` | daily at 02:37 UTC and manual dispatch, `main` only; not on PRs, not a required check | `llm_llama3_8b_matches_llama_cpp_on_the_cpu` (§3.16) in a release build; the model fetched by `fetch_fixtures.py` and cached with `actions/cache` under its SHA-256 (#151 D7) |
 | `Build (macOS, Metal)` | `macos.yml` | push to `main`, manual dispatch, PRs touching `crates/polypous-backend/**`, `crates/polypous-quant/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | `cargo build --workspace --all-targets --features polypous-cli/metal` (build only, no Mac hardware; compiles the Metal-gated test code of the backend, runtime, facade and CLI) |
 
 - **Minutes budget.** The macOS job runs only on PRs that touch the backend crates or the dependency
@@ -1826,6 +1868,14 @@ helper scripts in [`tools/ci/`](../tools/ci/). The toolchain is always the one i
   facade's, the runtime's and the backend's, [dev-environment.md](dev-environment.md#gpu-tests))
   when they exist, and falls back to the default features with a warning annotation otherwise.
 - **Actions** are pinned to full commit SHAs with a version comment. Update them deliberately.
+- **Nightly** (`nightly.yml`, #151 D7): the 8B CPU test only; the other `llm` tests need gated HF
+  directories or a GPU. Timeout 45 minutes: in a 4-vCPU cloud session (the size of ubuntu-latest)
+  a cold release build of the test took 3.6 minutes, fetching the model about 5 minutes (with the
+  SHA-256 check) and the test 91 to 94 s, about 11 minutes in all; 45 leaves 4× that for a slower
+  runner, a slower download or a cold cache. Disk: the model (4.9 GB) and its cache archive while
+  it's restored or saved (about the same again), the release target directory (0.7 GB) and the
+  toolchain; the job first removes SDKs of the runner image it doesn't use and prints `df` before
+  and after.
 - Nightly on T1 (self-hosted runner, optional, later): GPU and model reference tests.
 
 ## 6. Writing a reference test (checklist)

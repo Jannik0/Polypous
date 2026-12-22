@@ -1,0 +1,100 @@
+# Nightly run of the M3 exit test on the CPU (docs/testing-strategy.md §5; #151 D7).
+#
+# `llm_llama3_8b_matches_llama_cpp_on_the_cpu` (crates/polypous/tests/llama3_8b.rs, §3.16):
+# Meta-Llama-3-8B-Instruct Q4_K_M (4.9 GB, fetched by fetch_fixtures.py from its source and
+# checked by SHA-256) against its llama.cpp and f64 references, in a release build. Daily on a
+# schedule and by manual dispatch, on `main` only. Not a required check, and PRs don't run it.
+# GPU runs of the `llm` tests stay on the reference machine (§5, "Nightly on T1 … later").
+#
+# Timeout (#151 D7), measured in a cloud session with 4 vCPUs and 16 GB (the size of
+# ubuntu-latest): a cold release build of the test 3.6 minutes, fetching the model about 5 minutes
+# with its SHA-256 check, the test 91 to 94 s: about 11 minutes. 45 minutes leaves 4x that for a
+# slower runner, download or cold cache. Disk: see the "Free disk space" step.
+
+name: Nightly
+
+on:
+  schedule:
+    # 02:37 UTC every day: outside 06:00–09:00 UTC, a jittered minute.
+    - cron: "37 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One nightly run at a time; a manual run doesn't cancel a scheduled one.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  llama3-8b-cpu:
+    name: Llama-3-8B exit test (CPU, release)
+    # A manual dispatch can pick any branch: this job runs only on `main`.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The runner image's preinstalled SDKs that this job never uses. The model (4.9 GB), its
+      # cache archive while it's restored or saved (about the same again), and the release build
+      # (0.7 GB of target/release) need more than the image leaves free on some runners. Fixed paths only.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          rustc --version && cargo --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # The cache key is the model's SHA-256 from the manifest, so a new model is a new entry.
+      - name: Model SHA-256
+        id: model
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json
+          entries = json.load(open("fixtures/manifest.json"))["entries"]
+          e = next(e for e in entries if e["name"] == "tokenizer-llama3-model.gguf")
+          print(f"sha256={e['sha256']}")
+          print(f"path=fixtures/cache/{e['path']}")
+          EOF
+
+      - name: Restore the model
+        id: restore
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ steps.model.outputs.path }}
+          key: llama3-8b-q4_k_m-${{ steps.model.outputs.sha256 }}
+
+      # Checks the SHA-256 of a restored file and downloads it again if it differs.
+      - name: Fetch the model
+        run: python3 tools/reference/fetch_fixtures.py tokenizer-llama3-model.gguf
+
+      # Saved right after the fetch, so a failing test doesn't lose the download.
+      - name: Save the model
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ${{ steps.model.outputs.path }}
+          key: llama3-8b-q4_k_m-${{ steps.model.outputs.sha256 }}
+
+      - name: Build
+        run: cargo test --release --locked -p polypous --test llama3_8b --no-run
+
+      - name: Llama-3-8B on the CPU
+        run: cargo test --release --locked -p polypous --test llama3_8b -- --ignored --exact llm_llama3_8b_matches_llama_cpp_on_the_cpu --nocapture
+
+      - name: Disk usage
+        if: always()
+        run: df -h /; du -sh target fixtures/cache 2>/dev/null || true
