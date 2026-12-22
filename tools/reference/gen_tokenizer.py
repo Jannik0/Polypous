@@ -1084,7 +1084,7 @@ def model_file_entry(f: Family) -> dict[str, Any]:
     m = f.gguf.model
     assert m is not None
     return {"name": model_entry_name(f.name), "url": m.url, "sha256": m.sha256, "size": m.size,
-            "license": f"Test-only download, not redistributed: {m.license}. Its metadata is the {f.name} GGUF "
+            "license": f"{m.license}. Its metadata is the {f.name} GGUF "
                        "vocabulary of the tokenizer fixtures, docs/testing-strategy.md 3.14",
             "path": f"tokenizer/{f.name}/{m.file}"}
 

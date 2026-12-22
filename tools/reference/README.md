@@ -27,7 +27,8 @@ Setup: [docs/dev-environment.md](../../docs/dev-environment.md#python-reference-
 | `ggmllib.py` | Standard library only: the ggml type table (formats.md §2.2), a byte-level GGUF writer, `read_gguf` (a GGUF reader written from formats.md §2.1–§2.4 that reports the first violated rule's error kind and context), and the checks of both §3.12 schemas used by `tools/ci/check_fixtures.py` |
 | `crosscheck_ggml.py` | The one-time cross-check of gguf-py against ggml's C `dequantize_row_*` (owner decision D4): not a CI step, see "C cross-check" below |
 | `gen_llm_tiny.py` | The tiny LLM test models and their references (testing-strategy.md §3.13): a BPE tokenizer trained on public-domain text, three random-weight models (`llama_mha`, `llama_gqa`, `mistral_swa`) as HF files and as GGUF through the pinned llama.cpp (F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K) into `fixtures/cache/llm-tiny/` (hosted on the release `fixtures-llm-tiny-v1`, `llm-tiny-*` manifest entries), and `fixtures/small/llm/`: PyTorch f64 references on each file (dequantized by gguf-py) and llama.cpp references (first-step logits, greedy tokens, top-1/top-2 gaps). Needs llama.cpp at the reference commit, CMake and a C++ compiler, or `--check --torch-only` without them |
-| `llamacpp_logits.cpp` | The llama.cpp side of `gen_llm_tiny.py`: raw logits and greedy tokens through `llama.h` (built by the generator against the static libraries) |
+| `llamacpp_logits.cpp` | The llama.cpp side of `gen_llm_tiny.py` and `gen_llama3_8b_ref.py`: raw logits and greedy tokens through `llama.h` (built by the generator against the static libraries); an optional last argument sets the context size (`gen_llama3_8b_ref.py`: 512) |
+| `gen_llama3_8b_ref.py` | The M3 exit reference (testing-strategy.md §3.16, #151): Llama-3-8B-Instruct Q4_K_M (manifest entry `tokenizer-llama3-model.gguf`) in llama.cpp on 12 candidate prompts, an f64 PyTorch reference of the same file one layer at a time, the gap threshold measured from them, and the 3 prompts it selects, into `fixtures/small/llama3_8b/`. Needs llama.cpp at the reference commit (as `gen_llm_tiny.py`), the model (4.9 GB) and about 8 GB of RAM |
 | `gen_llama32_ref.py` | The Llama-3.2-1B reference of owner decision D2 into `fixtures/small/llama32_1b/` (§3.13): transformers in f64 and f32 on a downloaded `meta-llama/Llama-3.2-1B` directory (gated, never hosted) |
 | `gen_tokenizer.py` | Tokenizer and chat-template fixtures in `fixtures/small/tokenizer/` (testing-strategy.md §3.14): a documented corpus with llama.cpp's tokenizer test inputs; for Llama 3, Mistral v0.3, Qwen2.5, Gemma 2, Phi-3 and the tiny tokenizer the ids of Python `tokenizers` (`tokenizer.json`) and of llama.cpp at the reference commit (GGUF, where the family has a GGUF source), with and without `add_special`, and the decoded texts (transformers' for `hf`, llama.cpp's pieces token by token for `gguf`); a long case (`long_whitespace`, 1,000,000 spaces then `x yz`: the text as a construction, the ids run-length encoded) checked against the pieces of pipelines.md §2.3.9; rendered chat templates (HF and GGUF) and prompt tokens in both content modes of pipelines.md §2.2.1; the definitions' fallback templates (taken from pipelines.md §2.4) against the model templates they stand in for (`fallbacks.json`). Writes the `tokenizer-*` manifest entries and the vocabulary-only GGUF files of the release `fixtures-tokenizer-v1`. Needs llama.cpp, a C++ compiler, network access (Hugging Face) and, for the gated Llama 3 and Gemma 2 files, `HF_TOKEN` |
 | `llamacpp_tokenize.cpp` | The llama.cpp side of `gen_tokenizer.py`: `llama_tokenize` with per-call `add_special`/`parse_special`, `llama_detokenize` and `llama_token_to_piece`, and the vocabulary's special tokens and attributes, on a vocabulary-only load (built by the generator against the static libraries) |
@@ -70,6 +71,9 @@ python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --report   # lla
 python tools/reference/fetch_fixtures.py 'llm-tiny-*'
 python tools/reference/gen_llm_tiny.py --check --torch-only                # without llama.cpp
 python tools/reference/gen_llama32_ref.py --model <Llama-3.2-1B dir>       # writes fixtures/small/llama32_1b/
+python tools/reference/fetch_fixtures.py tokenizer-llama3-model.gguf tokenizer-llama3-tokenizer.json
+python tools/reference/gen_llama3_8b_ref.py --llama-cpp ../llama.cpp       # writes fixtures/small/llama3_8b/ (about 10 minutes)
+python tools/reference/gen_llama3_8b_ref.py --llama-cpp ../llama.cpp --check
 python tools/reference/gen_sampler.py         # rewrites fixtures/small/sampler/
 python tools/reference/gen_sampler.py --check # what CI runs
 python tools/reference/crosscheck_sampler.py --llama-cpp ../llama.cpp   # llama.cpp cross-check (local)
@@ -242,6 +246,12 @@ python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check
   computation; they refuse to run if the environment sets other values. Without it the references
   differed between AVX-512 and AVX2 machines. Importing them (the unit tests) changes nothing, so
   the other generators keep their numerics; tests that compare their bytes run them as programs.
+- **The M3 exit reference.** `gen_llama3_8b_ref.py` uses the same llama.cpp build and the same
+  PyTorch configuration ([testing-strategy.md §3.16](../../docs/testing-strategy.md)). Its f64 loop
+  is proven by `test_gen_llama3_8b_ref.py` on the tiny models' GGUF files (bit for bit against their
+  PyTorch cases; needs `fetch_fixtures.py 'llm-tiny-*'`). It compares llama.cpp's tokenization with
+  the gated `tokenizer-llama3-tokenizer.json`; `--skip-hf-tokenizer` runs without that comparison
+  (the output doesn't change).
 - **Release.** The model files live on the release `fixtures-llm-tiny-v1`: after a regeneration,
   upload every file of `fixtures/cache/llm-tiny/<model>/` under the last part of its manifest `url`:
   the GGUF files under their own names (`llama_gqa-q4_k_m.gguf`), the HF files with the model as a

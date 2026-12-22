@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "model": "llama3_8b",
+  "case": "constitution",
+  "description": "llama.cpp reference of Meta-Llama-3-8B-Instruct Q4_K_M for the prompt 'constitution': 32 greedy tokens, the top-1/top-2 gap at every step, the first step's logits",
+  "text": "We the People of the United States, in Order to form a more perfect Union,",
+  "ids": [
+    128000,
+    1687,
+    279,
+    9029,
+    315,
+    279,
+    3723,
+    4273,
+    11,
+    304,
+    7365,
+    311,
+    1376,
+    264,
+    810,
+    4832,
+    9323,
+    11
+  ],
+  "n_prompt": 18,
+  "tensors": [
+    {
+      "name": "logits",
+      "dtype": "f32",
+      "shape": [
+        128256
+      ]
+    },
+    {
+      "name": "tokens",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "gaps",
+      "dtype": "f32",
+      "shape": [
+        32
+      ]
+    }
+  ],
+  "logits": "logits",
+  "tokens": "tokens",
+  "gaps": "gaps",
+  "min_gap": 2.364862,
+  "top_k_margins": [
+    7.400274,
+    0.059989,
+    0.139016,
+    0.044293,
+    0.121441
+  ],
+  "clear_ranks": [
+    1
+  ],
+  "f64_reference": {
+    "tokens_equal": true,
+    "cosine": 0.99951314,
+    "clear_ranks_equal": true,
+    "top_k_overlap": 5,
+    "max_error": 0.399977
+  },
+  "notes": "gaps[k] is the top-1/top-2 gap of the logits that pick tokens[k]; logits are those of tokens[0] (the last prompt position), F32 [vocab]. ids: BOS and llama.cpp's tokenization of text. top_k_margins[k - 1]: the first step's margin between ranks k and k + 1, k = 1..5; clear_ranks: the k whose margin is at least suite.json's threshold, the top-k sets a test compares. f64_reference: the f64 run's agreement with this case (information; its first-step logits are the case <name>_f64)",
+  "generator": "tools/reference/gen_llama3_8b_ref.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

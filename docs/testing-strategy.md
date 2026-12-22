@@ -43,7 +43,7 @@ numerical result is checked against an established reference implementation.
 | Model end-to-end, f32 compute (MLP, small CNN; §3.5) | `atol = 1e-5`, `rtol = 1e-3` |
 | Model end-to-end, f16 compute | `atol = 2e-3`, `rtol = 1e-2` |
 | Model end-to-end, bf16 compute | `atol = 2e-2`, `rtol = 1e-2` |
-| LLM end-to-end | Greedy decoding: first 32 tokens identical to the reference for fixture prompts; logits of the first step: cosine similarity ≥ 0.999 and top-5 overlap = 5 |
+| LLM end-to-end | Greedy decoding: first 32 tokens identical to the reference for fixture prompts; logits of the first step: cosine similarity ≥ 0.999 and top-5 overlap = 5. **The M3 exit model** (Llama-3-8B-Instruct Q4_K_M, §3.16): against llama.cpp, the 32 tokens identical, cosine ≥ 0.995 and the clear-ranks top-k check; against the f64 reference, cosine ≥ 0.999. The reason: llama.cpp's first-step logits miss the exact f64 result by 1 − cos = 4.1e-4 to 1.7e-3 on the 12 candidate prompts (cosine 0.99832 to 0.99959), so no exact implementation could meet 0.999 against llama.cpp |
 | Tiny LLMs vs PyTorch f64, compute f32 (§3.13) | every logit of every row: f32 KV cache `atol = 3e-4`, `rtol = 1e-4`; f16 KV cache `atol = 2e-2`, `rtol = 1e-3` |
 | Tiny LLMs vs llama.cpp (§3.13) | the LLM end-to-end row with D4's gap rule per format family: F16 all 32 tokens, cosine ≥ 0.999; quantized formats only the tokens before the first gap below 4.0, cosine ≥ 0.995 |
 | Whisper | Greedy transcript text identical on fixture clips |
@@ -189,6 +189,9 @@ fixtures/
     llm/<model>/model.json               a tiny LLM's config, hosted files and GGUF tensor types (§3.13)
     llm/<model>/<case>.{json,safetensors}  its PyTorch and llama.cpp references (§3.13)
     llama32_1b/<run>.{json,safetensors}  the Llama-3.2-1B reference runs (§3.13)
+    llama3_8b/suite.json                 the M3 exit reference: threshold, candidates, selection, build (§3.16)
+    llama3_8b/<prompt>.{json,safetensors}      a selected prompt's llama.cpp reference (§3.16)
+    llama3_8b/<prompt>_f64.{json,safetensors}  its f64 first-step logits (§3.16)
     tokenizer/corpus.json                the tokenizer corpus (§3.14)
     tokenizer/<family>/{hf,gguf}.json    a tokenizer's ids and decoded texts per source (§3.14)
     tokenizer/<family>/chat_{hf,gguf}.json  its chat template: rendered texts, prompt tokens in both content modes (§3.14)
@@ -1020,7 +1023,15 @@ steps 1–2 and `cos`/`sin` of the angles, all in f64 (transformers' own module 
 f32 whatever the model's dtype). With an f16 cache, the keys (after RoPE) and values are rounded to
 f16 before attention, as graph-ir.md §3.4.2 stores them (the new tokens' own keys and values too).
 Logits are stored rounded once to f32. Greedy: argmax, ties to the lowest id; `<|end_of_text|>` is
-not special. Cross-checks: `llama_mha`'s `hf` and `f16` references are bit-identical, `llama_gqa`'s
+not special. **f32 inside the f64 model:** transformers 5.24.1 computes `LlamaRMSNorm`'s
+normalization (`hidden_states.to(torch.float32)`) and eager attention's softmax
+(`softmax(…, dtype=torch.float32)`) in f32 whatever the model's dtype, so these references, the
+Llama-3.2-1B runs and §3.16's are f64 with those two steps rounded to f32 (unit roundoff 6e-8).
+Measured on the three tiny models (the `hf` references against the same code with both steps in
+f64): the logits move by at most 6.8e-6 with an f32 cache (2.7e-7 of the row's largest logit,
+0.023 of the tolerance) and 1.1e-3 with an f16 cache (some keys and values round to the other f16
+neighbour; 0.056 of the tolerance). That is far below every tolerance that uses these references,
+so the generators and fixtures keep transformers' own computation. Cross-checks: `llama_mha`'s `hf` and `f16` references are bit-identical, `llama_gqa`'s
 differ by at most 6.7e-6 (the `ntk_by_parts` frequencies in f64 against the file's f32 `rope_freqs`,
 the difference graph-ir.md §3.4.1 attributes to the file), and `mistral_swa`'s differ from position
 16 on (the window).
@@ -1142,7 +1153,8 @@ cache (the runs of #139 on the Debian reference machine, reproduced with `--chec
 f32 misses the f64 reference by at most 5.3e-5 on logits up to 28, 0.086 of the tolerance, with all
 3 × 32 greedy tokens identical. The f64 runs need about 11 GB of RAM (about 8 minutes for all three
 runs on the reference machine's CPU). On a tiny model (`test_gen_llama32_ref.py`) the script reproduces the
-tiny model's PyTorch case bit for bit.
+tiny model's PyTorch case bit for bit. Its f64 runs have RMSNorm and softmax in f32 too, as the
+PyTorch references above say (transformers' own code, far below the tolerances).
 
 ### 3.14 Tokenizer and chat-template fixtures (schema version 1, M3)
 
@@ -1485,7 +1497,7 @@ transformers in CI, llama.cpp's build and the downloads take minutes).
 | Special tokens in contents, the default | the references with special parsing off for the contents' fragments (above): `plain`; noncharacters: `InvalidInput`; both modes equal without special-token text | #149 |
 | Sampler | A Python reference of pipelines.md §2.5 in `f64` with `polyrng.py`'s generator: `fixtures/small/sampler/` (§3.15), logits, session tokens, parameters, seed and step → the chosen id, including the tie rules, each step's boundary (`top_p` reached exactly, `min_p` at 1) and `temperature = 0`; and the request validation of the sampler fields | #149 (fixtures: the follow-up of #140) |
 | Generation loop | Unit tests with a stub graph, no fixtures: stop strings across tokens, UTF-8 hold-back, prefix reuse, chunked prefill, `context_full`, `truncate_oldest`, cancellation before and during prefill and decoding, a failure in the middle, a busy session | the pipeline task |
-| End to end | The M3 exit check (owner decisions D1–D4; §3.13 for the tiny models) | the exit task |
+| End to end | The M3 exit check (owner decisions D1–D4): llama.cpp and the f64 reference of Llama-3-8B-Instruct Q4_K_M, `fixtures/small/llama3_8b/` (§3.16); §3.13 for the tiny models | #151 |
 
 ### 3.15 Sampler fixtures (schema version 1, M3)
 
@@ -1591,6 +1603,191 @@ python tools/reference/gen_sampler.py            # rewrites fixtures/small/sampl
 python tools/reference/gen_sampler.py --check    # regenerates and compares byte for byte (CI runs this)
 python tools/reference/crosscheck_sampler.py --llama-cpp ../llama.cpp   # the llama.cpp cross-check (local)
 ```
+
+### 3.16 The M3 exit reference: Llama-3-8B-Instruct Q4_K_M (schema version 1, M3)
+
+The reference of the M3 exit check (roadmap.md; owner decisions D1–D4 of #129 and D1–D3, D6 of
+#151): Meta-Llama-3-8B-Instruct in `Q4_K_M` from llama.cpp on the CPU, a gap threshold measured
+against an f64 reference, and the prompts that threshold selects, all fixed before any Polypous
+result for the model exists (#129 D4). Written by
+[`tools/reference/gen_llama3_8b_ref.py`](../tools/reference/gen_llama3_8b_ref.py) with the rules of
+§3.3. A section of its own rather than the end of §3.13: a real model, a selection rule and a
+measured threshold, where §3.13 is about random-weight models with fixed prompts.
+
+**The model** is the manifest entry `tokenizer-llama3-model.gguf` (#151 D3; a community conversion
+of the publisher's weights, pinned by SHA-256, 4,920,734,272 bytes, never hosted: `python
+tools/reference/fetch_fixtures.py tokenizer-llama3-model.gguf`). The tokenizer fixtures (§3.14) use
+the same file's vocabulary. Its tensors are `Q4_K` (193), `Q6_K` (33) and `F32` (65); it has no
+`rope_freqs.weight` (Llama 3, not 3.1), RoPE base 500000, RMSNorm eps 1e-5 as f32.
+
+**The generator, in order:**
+1. **Tokenization.** Every candidate's text, with BOS (`add_special = true`,
+   `parse_special = false`), through llama.cpp's `llama_tokenize` (§3.14's `llamacpp_tokenize.cpp`,
+   a vocabulary-only load, which also gives llama.cpp's EOG set of the file: `<|end_of_text|>` 128001
+   and `<|eot_id|>` 128009, the ids of `llama.polyp`'s nine `eog_tokens` texts that the vocabulary
+   has, which the generator checks). The ids must equal those of the publisher's HF `tokenizer.json`
+   (manifest entry `tokenizer-llama3-tokenizer.json`, gated); `--skip-hf-tokenizer` runs without that
+   comparison and says so. It changes no output. In the cloud, where the file is gated, the ids were
+   compared once with Polypous's own GGUF tokenizer (`llama.polyp`'s token lists, which §3.14's
+   fixtures check against `tokenizer.json`): equal on all 12 candidates.
+2. **llama.cpp.** `llamacpp_logits.cpp` (§3.13's program, with its optional context argument):
+   BOS + the ids, then 32 greedy tokens (argmax, ties to the lowest id; EOG ids not special), one
+   context per prompt with **512 positions** (the exit check's context, #129 D3), an **f16 KV cache**,
+   no flash attention, the prompt in one ubatch, **4 threads**, at the reference commit with §3.13's
+   CMake flags (CPU only, AVX2/FMA, no AVX-512, no native tuning). The generator keeps the logits of
+   the 32 steps.
+3. **The f64 reference** (#151 D1). transformers 5.24.1's own `LlamaDecoderLayer`, `LlamaRMSNorm` and
+   `lm_head` (`nn.functional.linear`) in f64 on the file's tensors, dequantized by gguf-py 0.19.0
+   (bit-exact, quantization.md §2.5), with §3.13's interpretation of a GGUF file (the `q`/`k` rows
+   unpermuted, `rope_freqs.weight` dividing the frequencies if present, tied embeddings without
+   `output.weight`), eager attention, RoPE angles in f64 (`F64Rotary`), keys after RoPE and values
+   rounded to f16 (§3.13's f16-cache references), RMSNorm and softmax in f32 as transformers computes
+   them (§3.13). `LlamaModel.forward` is taken apart so that the 32 layers are built one at a time:
+   each layer's tensors are dequantized, the layer is applied to every candidate's hidden states,
+   and it is freed before the next (an f64 layer is 1.75 GB); the embedding rows are dequantized
+   for the sequence's ids only, and the output matrix 8,192 rows at a time. The sequence is the
+   prompt and llama.cpp's first 31 greedy tokens, teacher-forced in one pass; row `n_prompt − 1 + k`
+   gives step `k`. **The proof:** `test_gen_llama3_8b_ref.py` runs the same loop on the tiny models'
+   GGUF files and reproduces their PyTorch cases of §3.13 bit for bit (`llama_gqa` `q4_k_m` with an
+   f16 cache and `f16` with an f32 cache, tied embeddings and `rope_freqs.weight`; `llama_mha`
+   `q4_k_m` f16 cache and `q6_k` f32 cache, untied; the output matrix in chunks of 96 rows). The
+   test needs the pinned PyTorch environment and the tiny models in `fixtures/cache/`, so it runs
+   where the generator runs, not in CI.
+4. **The threshold** (#151 D1): 2 × llama.cpp's largest absolute error on a top-1 or top-2 logit
+   (llama.cpp's own top-1 and top-2 ids at a step, against the f64 reference's logits at those ids),
+   over every candidate and step, rounded up to 0.1, at least 0.5. **Measured: 0.447739** (candidate
+   `genesis`, step 9, the top-2 id 12580), so the **threshold is 0.9**. The f64 run only sets the
+   threshold and the f64 cases below; it is no tolerance on llama.cpp.
+5. **The prompts** (#151 D2): the generator takes, in order, the first 3 candidates whose 32 steps
+   all have a top-1/top-2 gap ≥ the threshold and whose 32 tokens hold no EOG id; fewer than 3 is
+   an error. (The first step's 5th/6th margin was a condition too until Part A's measurement: only 1
+   of 12 candidates reached 0.9 there. The owner dropped it on 2026-12-22, and the clear-ranks check
+   below replaced the full top-5 comparison.)
+6. **Self-check.** On every selected prompt the f64 reference must pass the llama.cpp comparison
+   below (the same tokens, cosine ≥ 0.995, the clear-ranks sets): an exact implementation of the
+   file must be able to pass the test.
+
+**Candidates** (in the script's order: plain English text completions without a chat template,
+public domain or written for the list), with llama.cpp's smallest gap over the 32 steps, its worst
+top-1/top-2 error against the f64 reference, and the first-step cosine between llama.cpp and the f64
+reference (`suite.json` has every value, the tokens and the first-step margins between ranks k and
+k + 1 for k = 1..5):
+
+| Name | Text | Tokens | Smallest gap (step) | Worst error | Cosine | Selected |
+|---|---|---|---|---|---|---|
+| `gettysburg` | `Four score and seven years ago our fathers brought forth on this continent` (Lincoln, 1863) | 14 | 0.745 (7) | 0.411 | 0.999222 | no: gap |
+| `genesis` | `In the beginning God created the heaven and the earth. And the earth was without form` (KJV) | 18 | 0.592 (26) | 0.448 | 0.998317 | no: gap |
+| `counting` | `1, 2, 3, 4, 5, 6, 7, 8, 9, 10,` | 30 | 2.155 (29) | 0.248 | 0.999112 | **yes** |
+| `weekdays` | `The days of the week are Monday, Tuesday, Wednesday,` | 13 | 0.113 (23) | 0.220 | 0.999317 | no: gaps |
+| `months` | `The twelve months of the year are January, February, March,` | 14 | 0.046 (27) | 0.324 | 0.999337 | no: gaps |
+| `alphabet` | `The letters of the English alphabet are A, B, C, D, E, F,` | 20 | 4.148 (6) | 0.302 | 0.998793 | **yes** |
+| `constitution` | `We the People of the United States, in Order to form a more perfect Union,` (1787) | 18 | 2.365 (13) | 0.400 | 0.999513 | **yes** |
+| `declaration` | `We hold these truths to be self-evident, that all men are created equal,` (1776) | 19 | 0.776 (29) | 0.249 | 0.999425 | no: gaps |
+| `twinkle` | `Twinkle, twinkle, little star, how I wonder what you are! Up above the world so high,` (J. Taylor, 1806) | 24 | 0.040 (6) | 0.445 | 0.999589 | no: gaps |
+| `hamlet` | `To be, or not to be, that is the question: Whether 'tis nobler in the mind to suffer` (Shakespeare) | 25 | 0.087 (25) | 0.367 | 0.999359 | no: gaps |
+| `lamb` | `Mary had a little lamb, its fleece was white as snow; and everywhere that Mary went,` (S. J. Hale, 1830) | 20 | 0.040 (24) | 0.201 | 0.999330 | no: gaps |
+| `planets` | `The planets of the solar system, in order from the Sun, are Mercury, Venus, Earth,` | 21 | 0.066 (19) | 0.304 | 0.999199 | no: gaps |
+
+"Tokens" counts the prompt's ids with BOS. No candidate generates an EOG id. The continuations of the
+selected prompts: `counting` ` 11, 12, …, 21`, `alphabet` ` G, H, I, …, V,`, `constitution` ` establish
+Justice, insure domestic Tranquility, …`. On all 12 candidates the f64 reference's greedy tokens equal
+llama.cpp's at every step.
+
+**Committed fixtures** (`fixtures/small/llama3_8b/`, sidecars in the canonical JSON of §3.2):
+
+```text
+llama3_8b/
+  suite.json                       the threshold and its measurement, every candidate, the selection, the rules, the build
+  <prompt>.json                    a selected prompt's llama.cpp reference
+  <prompt>.safetensors             logits F32 [128256], tokens I64 [32], gaps F32 [32]
+  <prompt>_f64.json                its f64 reference's first-step logits
+  <prompt>_f64.safetensors         logits F32 [128256]
+```
+
+The shared record is a sidecar of its own (`suite.json`, as `llm/tiny.json`), not a copy in each
+case: §3.2 counts a case's JSON and safetensors as one fixture, and three copies of the candidate
+list could disagree. The f64 logits are a case of their own because a case holding both F32
+`[128256]` vectors (1,026,048 bytes of data) would exceed §3.2's 1 MiB. Each fixture is about
+515 KB. Keys, in order:
+- `suite.json`: `schema_version` (1), `description`, `model` (`entry`, `file`, `sha256`, `size`,
+  `vocab_size`), `tokenizer` (`bos`, `eog`, `hf_entry`, `hf_sha256`, `add_bos`, `parse_special`),
+  `n_predict` (32), `n_ctx` (512), `kv_cache` (`f16`), `threads` (4), `threshold` (`value`, `rule`,
+  `max_error`: `candidate`, `step`, `rank`, `token_id`, `error`), `selection`, `candidates` (per
+  candidate: `name`, `text`, `ids`, `tokens`, `min_gap`, `min_gap_step`, `top_k_margins`,
+  `eog_steps`, `max_error`, `f64_cosine`, `selected`, `reason`), `selected`, `rule` (`tokens`,
+  `cosine_min_llamacpp`, `cosine_min_f64`, `top_k`, `clear_ranks_margin`, `n_ctx`, `kv_cache`),
+  `f64_reference`, `llama_cpp` (§3.13's record with `n_ctx`, `threads`, `kv_cache` and the tokenize
+  program), `torch_config` (§3.13), `generator`, `versions` (§3.13's).
+- `<prompt>.json`: `schema_version`, `model` (`llama3_8b`), `case`, `description`, `text`, `ids`,
+  `n_prompt`, `tensors`, `logits`, `tokens`, `gaps` (tensor names), `min_gap`, `top_k_margins`
+  (the first step's margins between ranks k and k + 1, k = 1..5), `clear_ranks` (the k whose margin
+  is at least the threshold), `f64_reference` (information: `tokens_equal`, `cosine`,
+  `clear_ranks_equal`, `top_k_overlap`, `max_error`), `notes`, `generator`, `versions`. `gaps[k]` is
+  the top-1/top-2 gap of the logits that pick `tokens[k]`; `logits` are the first step's (the last
+  prompt position).
+- `<prompt>_f64.json`: `schema_version`, `model`, `case`, `prompt`, `description`, `tensors`, `logits`,
+  `cosine_min` (0.999), `reference`, `notes`, `generator`, `versions`. `logits` is the f64
+  reference's row `n_prompt − 1`, rounded once to f32.
+
+`tools/ci/check_fixtures.py` checks all of it: keys and order, the threshold against its rule
+(`max_error.error` doubled, rounded up, at least 0.5), each candidate's ids (BOS first), tokens and
+EOG steps against `tokenizer.eog`, the selection rule applied to the recorded candidates, each case's
+text, ids, margins and clear ranks against the suite, every tensor's dtype and shape against the
+header, the tokens and every gap (≥ the threshold) from the data, no subnormals, no other files.
+
+**How Part B's test compares** (#151 D6; the tests come with Part B). The model file is loaded with
+compute dtype `f32`, **context 512 and an f16 KV cache on every device** (`cpu`, `cuda:0`, Vulkan on
+the RTX 3060; the Iris Xe as information). For each selected prompt: greedy decoding from the
+case's `ids` (32 tokens, through `TextSession::generate` with `temperature: 0`, as §3.13's llama.cpp
+test, continuing through `Model::run` if a token were an EOG id; none is), and the first step's
+logits (the last prompt position):
+- **against llama.cpp** (`<prompt>`): all 32 tokens identical to `tokens`; cosine similarity with
+  `logits` ≥ 0.995; and the **clear-ranks check**: for every k in `clear_ranks` (the first step's
+  margin between ranks k and k + 1 of llama.cpp's logits at least the threshold), the test's top-k
+  set equals llama.cpp's. The full top-5 overlap is printed as information. This follows §3.13's rule
+  for the tiny models' quantized formats (cosine ≥ 0.995; top-k only where the margin passes the
+  threshold) for the same reason: llama.cpp quantizes the activations to 8 bits for k-quant dot
+  products (#129 D4).
+- **against the f64 reference** (`<prompt>_f64`): cosine similarity with `logits` ≥ `cosine_min`
+  (0.999).
+- Tokens/s and peak memory are printed and recorded in `docs/status.md`.
+
+| Comparison | Rule | Measured with the f64 reference in place of the test |
+|---|---|---|
+| llama.cpp: tokens | all 32 identical | identical on all 12 candidates (every selected gap ≥ 2.155, 2.4× the threshold) |
+| llama.cpp: first-step cosine | ≥ 0.995 | `counting` 0.999112, `alphabet` 0.998793, `constitution` 0.999513: 1 − cos at most 0.241 of the allowed 0.005 |
+| llama.cpp: clear ranks | top-k sets equal for every k in `clear_ranks` | `counting` [1], `alphabet` [1, 2], `constitution` [1] (smallest margin used 4.385); top-5 overlap 5 on all three |
+| f64: first-step cosine | ≥ 0.999 | 1 (the stored f32 rounding: 1 − cos < 1e-12) |
+
+Why: **0.999 against llama.cpp would fail an exact implementation.** llama.cpp's first-step logits
+miss the f64 reference by 1 − cos = 4.1e-4 to 1.7e-3 on the 12 candidates (cosine 0.99832 to
+0.99959; `genesis` and `alphabet` below 0.999), from the activation quantization that also gives the
+top-1/top-2 errors of up to 0.45. Polypous computes the dequantized weights in f32, and an f32
+computation stays within about 2e-6 of the largest logit of the f64 one (§3.13's f32 runs, the
+Llama-3.2-1B run included), so its cosine with llama.cpp is the f64 reference's within far less than
+the margin, and its cosine with the f64 reference stays far above 0.999. 0.999 against the f64
+reference is the strict numerical check, 0.995 against llama.cpp the end-to-end one.
+**`cuda:0`** keeps the same checks: with f32 matmuls on TF32 (#64, #129 D11) it may miss the f64
+bound, and a failure there is traced to #64.
+
+**Regenerating and checking** (about 9 to 12 minutes on 4 cores: llama.cpp 100 to 225 s for the 12
+candidates with the SHA-256 check and the incremental build, the f64 loop about 11 to 13 s per layer; the largest process is the f64 run at 7.9 GiB
+resident, the memory-mapped model file's pages included):
+
+```bash
+python tools/reference/fetch_fixtures.py tokenizer-llama3-model.gguf tokenizer-llama3-tokenizer.json   # the second is gated
+python tools/reference/fetch_fixtures.py 'llm-tiny-*'                                                  # for test_gen_llama3_8b_ref.py
+python tools/reference/gen_llama3_8b_ref.py --llama-cpp ../llama.cpp            # writes fixtures/small/llama3_8b/
+python tools/reference/gen_llama3_8b_ref.py --llama-cpp ../llama.cpp --check    # regenerates, compares byte for byte
+```
+
+The fixtures were generated in the cloud (4 vCPU, AVX-512, `--skip-hf-tokenizer`) and reproduced
+byte for byte with `--check` on the Debian reference machine (16 GB, AVX2, g++ 14.2.0, Python 3.14),
+with the HF tokenizer comparison: llama.cpp's tokenization equals `tokenizer-llama3-tokenizer.json` on
+all 12 candidates, the threshold is again 0.9 (2 × 0.447739 at `genesis` step 9), and all 13 files
+match. The run took 386.9 s there (llama.cpp 130 s, the f64 reference 254 s), with a peak of 8074 MiB
+in the generator's process. `gen_llm_tiny.py --check` and `test_gen_llama3_8b_ref.py` (5 tests, none
+skipped) passed there too.
 
 ## 4. Backends in tests
 

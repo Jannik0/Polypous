@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "model": "llama3_8b",
+  "case": "constitution_f64",
+  "prompt": "constitution",
+  "description": "f64 reference of Meta-Llama-3-8B-Instruct Q4_K_M for the prompt 'constitution': the first step's logits (the last prompt position), rounded once to f32",
+  "tensors": [
+    {
+      "name": "logits",
+      "dtype": "f32",
+      "shape": [
+        128256
+      ]
+    }
+  ],
+  "logits": "logits",
+  "cosine_min": 0.999,
+  "reference": "suite.json's f64_reference (one teacher-forced pass of the prompt and llama.cpp's tokens; row n_prompt - 1)",
+  "notes": "A test's first-step logits must have cosine similarity at least cosine_min with logits (#151 D6). The llama.cpp case <prompt>.json holds the tokens and llama.cpp's own logits",
+  "generator": "tools/reference/gen_llama3_8b_ref.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}
