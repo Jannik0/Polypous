@@ -1,11 +1,12 @@
 //! The tiny LLM test models against their PyTorch f64 references (testing-strategy.md §3.13,
-//! "Against a PyTorch case"; issue #150): every model (`llama_mha`, `llama_gqa`, `mistral_swa`),
-//! every PyTorch case (GGUF F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K and HF, with the f32 and f16 KV
-//! caches the fixtures have), loaded with `Engine::load` (compute dtype `f32`, the case's cache
-//! dtype) through the built-in definitions. `mistral_swa`'s GGUF files are loaded twice: through
-//! `llama.polyp` (by `match`) and through `mistral.polyp` (chosen by id), both full attention
-//! (polyp-format.md §9.6). `llama_gqa`'s GGUF files carry `rope_freqs.weight`, so they test the
-//! `freq_factors` path (PR 157); its HF checkpoint tests `ntk_by_parts`.
+//! "Against a PyTorch case"; issue #150): every model (`llama_mha`, `llama_gqa`, `mistral_swa`,
+//! `phi3_fused`), every PyTorch case (GGUF F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K and HF, with the f32 and
+//! f16 KV caches the fixtures have), loaded with `Engine::load` (compute dtype `f32`, the case's
+//! cache dtype) through the built-in definitions. `mistral_swa`'s GGUF files are loaded twice:
+//! through `llama.polyp` (by `match`) and through `mistral.polyp` (chosen by id), both full
+//! attention (polyp-format.md §9.6). `llama_gqa`'s GGUF files carry `rope_freqs.weight`, so they
+//! test the `freq_factors` path (PR 157); its HF checkpoint tests `ntk_by_parts`. `phi3_fused`
+//! (#154) loads through `phi3.polyp`, and its long-context RoPE configs fail as `UnsupportedModel`.
 //!
 //! Per prompt, through `Model::run` with the KV caches given as values:
 //! - the prompt as one prefill, then the reference's tokens fed one at a time (31 teacher-forced
@@ -20,9 +21,10 @@
 //! f32-cache cases are expected to fail through TF32 (#64, docs/status.md §4); the tolerance is
 //! not loosened for it.
 //!
-//! The model files: `python tools/reference/fetch_fixtures.py 'llm-tiny-*'`; without them the
-//! tests print `SKIPPED` and pass. GPU devices run in a `#[ignore = "gpu"]` test with the `vulkan`
-//! or `cuda` feature; software rasterizers (lavapipe) only with `POLYPOUS_TEST_SOFTWARE_VULKAN=1`.
+//! The model files: `python tools/reference/fetch_fixtures.py 'llm-tiny-*'`; a model without
+//! them prints `SKIPPED` and is left out (all missing: the tests pass). GPU devices run in a
+//! `#[ignore = "gpu"]` test with the `vulkan` or `cuda` feature; software rasterizers (lavapipe)
+//! only with `POLYPOUS_TEST_SOFTWARE_VULKAN=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
 #![allow(clippy::result_large_err)] // `polypous::Error` is large by design (public-api.md §2 rule 7).
@@ -36,7 +38,7 @@ use polypous::{
 };
 use serde_json::{Value, json};
 
-const MODELS: [&str; 3] = ["llama_mha", "llama_gqa", "mistral_swa"];
+const MODELS: [&str; 4] = ["llama_mha", "llama_gqa", "mistral_swa", "phi3_fused"];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -68,13 +70,46 @@ struct Case {
     prompts: Vec<Prompt>,
 }
 
-/// Every PyTorch case of every model, or `None` (with a `SKIPPED` line) if a model file is not
-/// fetched.
+/// The ids of prompt `name` for `model`: its own tokenizer's (`tiny.json`'s `tokenizers`, the v2
+/// models), else the suite tokenizer's.
+fn prompt_ids(suite: &Value, model: &str, name: &str) -> Vec<i64> {
+    let own = suite["tokenizers"].as_object().and_then(|t| {
+        t.values()
+            .find(|t| t["models"].as_array().unwrap().iter().any(|m| m == model))
+    });
+    let ids = match own {
+        Some(t) => &t["prompt_ids"][name],
+        None => &suite["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["name"] == name)
+            .unwrap()["ids"],
+    };
+    ids.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect()
+}
+
+/// The definition `match` selects for a model's file or HF directory (polyp-format.md §9.6).
+fn matched_definition(model: &str, hf: bool) -> &'static str {
+    match model {
+        "mistral_swa" if hf => "polypous.mistral",
+        "phi3_fused" => "polypous.phi3",
+        _ => "polypous.llama",
+    }
+}
+
+/// Every PyTorch case of every model; a model whose files aren't fetched prints a `SKIPPED`
+/// line and is left out. `None` if no model is left.
 fn cases(models: &[&str]) -> Option<Vec<Case>> {
     let llm = root().join("fixtures/small/llm");
     let suite = read_json(&llm.join("tiny.json"));
     let mut out = Vec::new();
-    for &model in models {
+    'models: for &model in models {
+        let first = out.len();
         let dir = llm.join(model);
         let mut names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
@@ -100,7 +135,8 @@ fn cases(models: &[&str]) -> Option<Vec<Case>> {
                     "SKIPPED: {} is not fetched (python tools/reference/fetch_fixtures.py 'llm-tiny-*')",
                     file.display()
                 );
-                return None;
+                out.truncate(first);
+                continue 'models;
             }
             let tensors = tensor_file::read(dir.join(n.replace(".json", ".safetensors"))).unwrap();
             let get = |name: &str| -> &TensorData {
@@ -109,17 +145,7 @@ fn cases(models: &[&str]) -> Option<Vec<Case>> {
             let mut prompts = Vec::new();
             for p in sidecar["prompts"].as_array().unwrap() {
                 let name = p["name"].as_str().unwrap().to_string();
-                let ids: Vec<i64> = suite["prompts"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|q| q["name"] == name.as_str())
-                    .unwrap()["ids"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_i64().unwrap())
-                    .collect();
+                let ids = prompt_ids(&suite, model, &name);
                 assert_eq!(ids.len() as u64, p["n_prompt"].as_u64().unwrap());
                 let l = get(p["logits"].as_str().unwrap());
                 assert_eq!(l.dtype, Dtype::F32);
@@ -155,7 +181,7 @@ fn cases(models: &[&str]) -> Option<Vec<Case>> {
             });
         }
     }
-    Some(out)
+    (!out.is_empty()).then_some(out)
 }
 
 fn f32s(bytes: &[u8]) -> Vec<f32> {
@@ -331,11 +357,7 @@ fn run_case(
         )
         .map_err(|e| format!("FAILED {label}: the load failed: {}", e.message))?;
     let info = model.info();
-    let want = if case.model == "mistral_swa" && case.file.is_dir() {
-        "polypous.mistral"
-    } else {
-        definition.unwrap_or("polypous.llama")
-    };
+    let want = definition.unwrap_or(matched_definition(&case.model, case.file.is_dir()));
     assert_eq!(info.definition.as_ref().unwrap().id, want, "{label}");
     let mut worst = Worst::default();
     for prompt in &case.prompts {
@@ -456,6 +478,70 @@ fn llama_gqa_matches_pytorch_on_the_cpu() {
 fn mistral_swa_matches_pytorch_on_the_cpu() {
     let engine = cpu_engine();
     run_all(&engine, &engine.devices(), &MODELS[2..3]);
+}
+
+#[test]
+fn phi3_fused_matches_pytorch_on_the_cpu() {
+    let engine = cpu_engine();
+    run_all(&engine, &engine.devices(), &MODELS[3..4]);
+}
+
+/// #129 D7: `phi3_fused`'s HF directory with `config_longrope.json` or `config_su.json`
+/// (long-context RoPE, testing-strategy.md §3.13) as its `config.json` fails to load as
+/// `UnsupportedModel`, with a message that names the RoPE scaling type (`phi3.polyp`'s `checks`,
+/// polyp-format.md §9.6).
+#[test]
+fn phi3_long_rope_configs_are_unsupported() {
+    let src = root().join("fixtures/cache/llm-tiny/phi3_fused");
+    if !src.join("model.safetensors").exists() {
+        eprintln!(
+            "SKIPPED: {} is not fetched (python tools/reference/fetch_fixtures.py 'llm-tiny-*')",
+            src.display()
+        );
+        return;
+    }
+    let engine = cpu_engine();
+    for (config, kind) in [
+        ("config_longrope.json", "longrope"),
+        ("config_su.json", "su"),
+    ] {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("llm-tiny-phi3-{kind}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in [
+            "model.safetensors",
+            "tokenizer.json",
+            "tokenizer_config.json",
+        ] {
+            std::fs::copy(src.join(f), dir.join(f)).unwrap();
+        }
+        std::fs::copy(
+            root().join("fixtures/small/llm/phi3_fused").join(config),
+            dir.join("config.json"),
+        )
+        .unwrap();
+        let e = engine
+            .load(
+                ModelSource::path(&dir),
+                LoadOptions::default(),
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(
+            e.kind,
+            polypous::ErrorKind::UnsupportedModel,
+            "{config}: {}",
+            e.message
+        );
+        assert!(
+            e.message.contains(&format!("RoPE scaling type '{kind}'")),
+            "{config}: {}",
+            e.message
+        );
+        eprintln!("{config}: {}", e.message);
+    }
 }
 
 /// Every case on every available GPU device. Software rasterizers are probed only with

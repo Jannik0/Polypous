@@ -152,12 +152,15 @@ fn options_and_events_json() {
 
 // ---- the registry ----
 
+/// The built-in definitions, in id order (`polyps/`).
+const BUILTIN_IDS: [&str; 3] = ["polypous.llama", "polypous.mistral", "polypous.phi3"];
+
 #[test]
 fn the_builtins_are_registered() {
     let engine = cpu_engine();
     let polyps = engine.polyps();
     let ids: Vec<&str> = polyps.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["polypous.llama", "polypous.mistral"]);
+    assert_eq!(ids, BUILTIN_IDS);
     assert!(
         polyps
             .iter()
@@ -212,7 +215,7 @@ fn registration_replaces_skips_and_reports() {
     let b = listed.iter().find(|p| p.id == "test.b").unwrap();
     assert_eq!(b.file.as_deref(), Some(dir.join("b.polyp").as_path()));
     // Another engine has only the built-ins (no global state).
-    assert_eq!(cpu_engine().polyps().len(), 2);
+    assert_eq!(cpu_engine().polyps().len(), BUILTIN_IDS.len());
 }
 
 #[test]
@@ -242,7 +245,7 @@ fn registration_errors() {
     );
     assert_eq!(e.context.pointer.as_deref(), Some(""));
     assert!(e.context.details.is_some());
-    assert_eq!(engine.polyps().len(), 2);
+    assert_eq!(engine.polyps().len(), BUILTIN_IDS.len());
     // The reserved prefix.
     let e = engine
         .register_polyp_json(&test_def("polypous.other", "1.0.0").to_string())
@@ -283,7 +286,7 @@ fn a_template_that_does_not_compile_is_refused_at_registration() {
         e.context.pointer.as_deref(),
         Some("/pipeline/components/chat_template/template")
     );
-    assert_eq!(engine.polyps().len(), 2);
+    assert_eq!(engine.polyps().len(), BUILTIN_IDS.len());
     // The same definition with a valid template registers.
     v["pipeline"]["components"]["chat_template"] =
         json!({"kind": "inline", "template": "{{ messages[0]['content'] }}"});
@@ -485,7 +488,7 @@ fn definitions_by_request() {
             ..
         }
     )));
-    assert_eq!(engine.polyps().len(), 2);
+    assert_eq!(engine.polyps().len(), BUILTIN_IDS.len());
 }
 
 /// `Model::run` without a session: the pipeline's graph with the KV caches given as values.

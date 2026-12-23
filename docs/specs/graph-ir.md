@@ -1517,7 +1517,7 @@ Informative, for `.polyp` authors (polyp-format.md) and tests; every op used her
   `down(silu(gate(x)) · up(x))` is `nn.linear` ×2, `nn.silu`, `core.mul`, `nn.linear`; Phi-3's
   fused `gate_up_proj` adds a `core.split`; Gemma 2's `gelu_pytorch_tanh` is `nn.gelu_tanh`. No
   weight layout needs a fused op (a fused weight is split by `core.split`; GGUF stores `gate` and
-  `up` separately), and the fused op would only save one intermediate tensor per layer, which is
+  `up` separately, except Phi-3's, whose `ffn_up` is the fused `gate_up_proj`), and the fused op would only save one intermediate tensor per layer, which is
   performance work for later.
 - **Last-position logits.** For generation only the last position's logits are needed: `core.slice`
   (`dim: 1`, `start: -1`) on the hidden states `[batch, seq, hidden]` gives `[batch, 1, hidden]` for

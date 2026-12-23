@@ -10,6 +10,7 @@ created, and are also valid standalone files (`polyp validate polyps/llama.polyp
 |---|---|---|---|---|
 | `llama.polyp` | `polypous.llama` | Llama 2, 3, 3.1 and 3.2; also Mistral GGUF files, which the converter writes as `llama` (loaded as full attention, as llama.cpp does) | GGUF `general.architecture` `llama`, HF `model_type` `llama` | M3 (#150) |
 | `mistral.polyp` | `polypous.mistral` | Mistral (HF, with its sliding window; GGUF when chosen explicitly, full attention) | HF `model_type` `mistral` | M3 (#150) |
+| `phi3.polyp` | `polypous.phi3` | Phi-3 without long-context RoPE (`longrope`/`su` models fail as `UnsupportedModel`); HF with its sliding window, GGUF as full attention | GGUF `general.architecture` `phi3`, HF `model_type` `phi3` | M3 (#154) |
 
 Planned (see [roadmap](../docs/roadmap.md)):
 
@@ -17,7 +18,6 @@ Planned (see [roadmap](../docs/roadmap.md)):
 |---|---|---|
 | `qwen2.polyp` | Qwen2 / Qwen2.5 | M3 |
 | `gemma2.polyp` | Gemma 2 | M3 |
-| `phi3.polyp` | Phi-3 | M3 |
 | `whisper.polyp` | Whisper | M5 |
 | `sd15.polyp` | Stable Diffusion 1.5 | M6 |
 | `sdxl.polyp` | Stable Diffusion XL | M6 |
@@ -25,7 +25,8 @@ Planned (see [roadmap](../docs/roadmap.md)):
 Rules:
 - Every definition here must have a model reference test ([testing strategy](../docs/testing-strategy.md)):
   `llama.polyp` and `mistral.polyp` against the tiny LLM models of §3.13
-  (`crates/polypous/tests/llm_tiny.rs`, `crates/polypous-polyp/tests/models.rs`).
+  (`crates/polypous/tests/llm_tiny.rs`, `crates/polypous-polyp/tests/models.rs`), `phi3.polyp`
+  against `phi3_fused` (the same `llm_tiny` tests, `crates/polypous-polyp/tests/phi3.rs`).
 - A new file must be added to `BUILTINS` (`crates/polypous-polyp/src/builtins.rs`); a test checks
   that every file here is there and validates.
 - Their tokenizer and chat-template components are checked against

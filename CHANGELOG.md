@@ -7,6 +7,13 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `polyps/phi3.polyp` (#154, step 2): Phi-3 from GGUF (`general.architecture` `phi3`) and HF
+  (`model_type` `phi3`) by `match`, a built-in. The fused `qkv_proj`/`gate_up_proj` are one
+  `nn.linear` each and a `core.split`, partial rotary from `partial_rotary_factor` or
+  `rope.dimension_count`, the HF sliding window, the padded vocabulary, Phi-3's tokenizer lists and
+  fallback chat template. Long-context RoPE (`longrope`, `su`, or a GGUF file's RoPE factor
+  tensors) fails as `UnsupportedModel` naming the scaling type (#129 D7). Tested against the tiny
+  `phi3_fused` model's PyTorch and llama.cpp references.
 - Tiny Qwen2, Phi-3 and Gemma 2 test models (#152, #153, #154, step 1; testing-strategy.md §3.13):
   `gen_llm_tiny.py` adds `qwen2_gqa` (grouped-query attention, q/k/v biases, tied embeddings, the
   suite's BPE vocabulary with Qwen2's pre-tokenizer), `phi3_fused` (fused `qkv_proj` and
