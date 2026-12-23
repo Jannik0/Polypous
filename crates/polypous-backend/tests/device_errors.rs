@@ -14,6 +14,9 @@
 //! (`crates/polypous/tests/device_oom.rs`) gives that variant, and the 8B on the RTX 3060 gives
 //! the real one (#239, Windows).
 //!
+//! The persistent pool (`kernel_access::upload_words`) accepts such an upload and its read panics
+//! in a CubeCL thread (upstream register M3-12), so only the dynamic pool is tested here.
+//!
 //! The upload needs host memory of the device's largest buffer: devices whose largest buffer is
 //! above 2 GiB (the RTX 3060 through Vulkan, about 5.9 GiB) are skipped.
 //!
