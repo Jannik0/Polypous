@@ -281,6 +281,16 @@ Open items to keep in mind:
   (#242, M4). Not run yet: the Debian CPU run, the 8B HF validation (gated, Debian), and the
   regular GPU command with `--no-fail-fast` (the first run stopped after the first failing test
   binary, the known #64 cases of `llm_tiny`). #239, #240 and #241 block #155.
+- #239 step 1 and #240 (cloud, CPU and lavapipe): an out-of-memory while the weights upload now
+  ends `Engine::load` with `OutOfMemory` naming the param's tensor and the device, after a buffer
+  check per param (runtime.md §2 step 9), and frees what was uploaded; a device out-of-memory in a
+  call, a session's state allocation or a read is `OutOfMemory`, classified by CubeCL's variant or
+  message (runtime.md §5). Tested with a test-only device memory limit on the CPU and lavapipe
+  (`device_oom.rs`) and with a real CubeCL `BufferTooBig` on lavapipe (`device_errors.rs`). The GPU
+  `llm` tests run each device in its own child process with a timeout (testing-strategy.md §3.16).
+  The memory diagnostic (`llm_llama3_8b_memory_diagnostic_on_gpus`, `MEMORY` lines) is ready for
+  the Windows measurement of #239; the fix (step 2) follows from its numbers. Not run on a real GPU
+  yet: the diagnostic, the RTX 3060's `OutOfMemory` at load, and the GPU cost of the per-param check.
 - #64 (CUDA f32 `matmul`): a Burn upgrade task once Burn ships the precision switch. M3's exit
   compares greedy tokens within a documented logit tolerance on CUDA too, so check early which of its
   paths run f32 `matmul` on CUDA.

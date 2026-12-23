@@ -326,6 +326,7 @@ pub(crate) fn load_line(event: &LoadEvent, last_percent: &mut Option<u64>) -> Op
             bytes_total,
             params_done,
             params_total,
+            ..
         } => {
             let percent = if *bytes_total > 0 {
                 bytes_done.saturating_mul(100) / bytes_total
@@ -623,6 +624,8 @@ mod tests {
         let progress = |done: u64, last: &mut Option<u64>| {
             load_line(
                 &LoadEvent::WeightsProgress {
+                    param: format!("p{done}"),
+                    tensor: None,
                     params_done: done,
                     params_total: 10,
                     bytes_done: done * 100,

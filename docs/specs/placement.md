@@ -353,8 +353,10 @@ for). Without a cache directory there is no journal (a warning says so).
 
 **Testing the prober** (CI, Linux and Windows). The cargo feature `test-fault-injection` of
 `polypous-backend` (forwarded as `polypous/test-fault-injection`) compiles a fault-injection module.
-Only `polypous-cli`'s dev-dependency enables it, so `cargo build`, `cargo run` and `cargo install` of
-`polyp`, and every app, don't contain it; without the feature the variables below are never read.
+Only dev-dependencies enable it (`polypous-cli`'s, and `polypous`'s for its device-memory test), so
+`cargo build`, `cargo run` and `cargo install` of `polyp`, and every app, don't contain it; without
+the feature the variables below are never read. The same feature has the test-only device memory
+limit `POLYPOUS_TEST_DEVICE_MEMORY_LIMIT_MIB` (runtime.md §2 step 9, "Testing it").
 `POLYPOUS_TEST_PROBER_FAULTS` (prober and in-process path) replaces the real devices by fakes
 (`fake_devices=cuda:0,…`, `fake_driver=…`) and injects `crash=<id>` (abort), `hang=<id>`,
 `fail=<id>`, `worker_panic=<id>` (a spawned thread panics, then the calling thread fails with a

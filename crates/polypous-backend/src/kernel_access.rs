@@ -152,20 +152,11 @@ pub fn from_cube_handle(
     Ok(DynTensor::from_parts(inner, dtype, device))
 }
 
-/// The CubeCL client of `device` (the test-only memory query).
-#[cfg(all(
-    feature = "test-memory-queries",
-    any(feature = "cuda", feature = "vulkan", feature = "metal")
-))]
-pub(crate) fn cube_client_for(device: DeviceId) -> Result<cubecl::client::Client> {
-    cube_client(device)
-}
-
 /// The compute client of `device`, a CubeCL device, after the normal device resolution
 /// (enumeration check, Vulkan open set). It is the client Burn's tensors on that device use:
 /// CubeCL keeps one per device and process.
 #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
-fn cube_client(device: DeviceId) -> Result<cubecl::client::Client> {
+pub(crate) fn cube_client(device: DeviceId) -> Result<cubecl::client::Client> {
     let burn_device = crate::tensor::resolve(device)?;
     match burn_device.as_dispatch() {
         burn::backend::DispatchDevice::Cube(cube) => Ok(cube.client()),
@@ -297,6 +288,8 @@ pub fn upload_words(mut bytes: Vec<u8>, device: DeviceId) -> Result<DynTensor> {
         });
     }
     let words = bytes.len() / 4;
+    #[cfg(feature = "test-fault-injection")]
+    crate::tensor::memory_limit::charge(device, bytes.len())?;
     if cfg!(target_endian = "big") {
         for word in bytes.as_chunks_mut::<4>().0 {
             word.reverse();

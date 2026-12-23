@@ -216,6 +216,15 @@ pub enum SessionProblem {
         /// The backend's error.
         reason: String,
     },
+    /// The device failed while allocating a state entry, with an error that is not out of
+    /// memory (§5, "Device out of memory"): `Backend`.
+    #[error("the device failed while allocating state entry `{entry}`: {reason}")]
+    StateDevice {
+        /// The expanded entry name.
+        entry: String,
+        /// The backend's message.
+        reason: String,
+    },
     /// A call on a session gives a value for a state entry (§7.2).
     #[error("`{entry}` is a state entry: a call on a session gives the graph inputs only")]
     StateGiven {
@@ -535,6 +544,7 @@ impl RuntimeError {
                     ErrorKind::OutOfMemory
                 }
                 SessionProblem::NotTruncatable { .. } => ErrorKind::UnsupportedOperation,
+                SessionProblem::StateDevice { .. } => ErrorKind::Backend,
                 _ => ErrorKind::InvalidInput,
             },
             RuntimeError::Bind(BindError::Unbound { .. }) => ErrorKind::Internal,
@@ -619,6 +629,7 @@ fn tensor_error_kind(err: &TensorError) -> ErrorKind {
         | TensorError::InferenceOnly { .. } => ErrorKind::UnsupportedOperation,
         TensorError::DeviceUnavailable { .. } => ErrorKind::BackendUnavailable,
         TensorError::Backend { .. } => ErrorKind::Backend,
+        TensorError::OutOfMemory { .. } => ErrorKind::OutOfMemory,
         _ => ErrorKind::Internal,
     }
 }

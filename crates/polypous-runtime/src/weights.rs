@@ -10,7 +10,9 @@
 //!    before and the progress callback after each: a quantized tensor kept quantized (ADR-0015:
 //!    row chunks of `i32` words on a GPU, the file's bytes in place on the CPU), a dequantized one
 //!    (another use, a host transform or a fallback type), a float one cast once; `freq_factors`
-//!    read and checked before its upload.
+//!    read and checked before its upload;
+//! 9. after each param's upload, one device sync that reports an error CubeCL deferred (a failed
+//!    allocation: `OutOfMemory` naming the param), before the progress callback.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -32,7 +34,9 @@ use polypous_polyp::source::{StorageDtype, WeightClass};
 use polypous_polyp::weights::{
     HOST_TRANSFORM_ALLOCATION_FAILED, ResolvedTransform, ResolvedWeightMap, apply_host_transform,
 };
-use polypous_quant::{BlockType, HostBlocks, QTensor, QuantFormat, dequantize_host};
+use polypous_quant::{
+    BlockType, HostBlocks, QChunk, QStorage, QTensor, QuantFormat, dequantize_host,
+};
 
 use crate::cancel::CancellationToken;
 use crate::error::{Result, RuntimeError, WeightProblem};
@@ -896,6 +900,10 @@ fn load_entries(
             }
             Form::Quant(format) => {
                 let q = upload_quant(plan, &p.entry, format)?;
+                if let QStorage::Device(chunks) = q.storage() {
+                    let words: Vec<&DynTensor> = chunks.iter().map(QChunk::words).collect();
+                    check_upload(name, &words)?;
+                }
                 loaded
                     .params
                     .insert(name.to_owned(), ParamValue::Quant(Arc::new(q)));
@@ -908,12 +916,14 @@ fn load_entries(
                     )));
                 };
                 let t = upload_float(plan, name, &p.entry.shape, stored, data, compute)?;
+                check_upload(name, &[&t])?;
                 loaded
                     .params
                     .insert(name.to_owned(), ParamValue::Float(Box::new(t)));
             }
             Form::Values => {
                 let (t, factors) = upload_values(plan, &p, compute)?;
+                check_upload(name, &[&t])?;
                 if let Some(values) = factors {
                     loaded.freq_factors.insert(name.to_owned(), values);
                 }
@@ -940,6 +950,16 @@ fn load_entries(
         "loaded weights"
     );
     Ok(loaded)
+}
+
+/// Step 9: the device has written param `name`'s buffers (`tensors`, its upload): one device
+/// sync that returns an error CubeCL deferred, such as a failed allocation (M3-4), as
+/// [`RuntimeError::WeightUpload`] naming the param. A no-op on the CPU.
+fn check_upload(name: &str, tensors: &[&DynTensor]) -> Result<()> {
+    DynTensor::check_buffers(tensors).map_err(|source| RuntimeError::WeightUpload {
+        tensor: name.to_owned(),
+        source,
+    })
 }
 
 /// A tensor's bytes in a GGUF file, shared with the file (no copy): host storage of a quantized

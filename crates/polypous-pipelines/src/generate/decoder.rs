@@ -99,25 +99,36 @@ impl RuntimeDecoder {
         TensorData::new(dt, shape, bytes)
             .and_then(|d| DynTensor::from_data(&d, device))
             .map_err(|e| {
-                PipelineError::new(
-                    PipelineErrorKind::Backend,
-                    format!("could not upload the inputs: {e}"),
-                )
-                .with_details(e.to_string())
+                PipelineError::from_device("could not upload the inputs", &e, self.device())
             })
     }
 }
 
+/// Why [`last_logits`] failed: the device read (classified as runtime.md §5 says), or a shape or
+/// dtype the logits can't have.
+enum LogitsError {
+    Read(polypous_backend::TensorError),
+    Other(String),
+}
+
+impl From<String> for LogitsError {
+    fn from(m: String) -> Self {
+        LogitsError::Other(m)
+    }
+}
+
 /// The logits of the last position, as `f32`.
-fn last_logits(t: DynTensor) -> Result<Vec<f32>, String> {
+fn last_logits(t: DynTensor) -> Result<Vec<f32>, LogitsError> {
     let shape = t.shape();
     // [b, 1, V] or [b, s, V] (polyp-format.md §11.2); b is 1.
     let t = match shape.as_slice() {
         [_, s, _] if *s > 1 => t.slice(1, s - 1, *s, 1).map_err(|e| e.to_string())?,
         [_, _, _] => t,
-        other => return Err(format!("the logits have shape {other:?}, not [b, s, V]")),
+        other => {
+            return Err(format!("the logits have shape {other:?}, not [b, s, V]").into());
+        }
     };
-    let data = t.into_data().map_err(|e| e.to_string())?;
+    let data = t.into_data().map_err(LogitsError::Read)?;
     let v = match data.dtype {
         DType::F32 => data
             .bytes
@@ -141,10 +152,9 @@ fn last_logits(t: DynTensor) -> Result<Vec<f32>, String> {
             .map(|b| bf16_to_f32(u16::from_le_bytes(*b)))
             .collect(),
         other => {
-            return Err(format!(
-                "the logits have dtype {}, not a float dtype",
-                other.name()
-            ));
+            return Err(
+                format!("the logits have dtype {}, not a float dtype", other.name()).into(),
+            );
         }
     };
     Ok(v)
@@ -189,12 +199,15 @@ impl Decoder for RuntimeDecoder {
                     self.io.logits
                 ))
             })?;
-        last_logits(logits).map_err(|m| {
-            PipelineError::new(
+        last_logits(logits).map_err(|e| match e {
+            LogitsError::Read(e) => {
+                PipelineError::from_device("could not read the logits", &e, self.device())
+            }
+            LogitsError::Other(m) => PipelineError::new(
                 PipelineErrorKind::Backend,
                 format!("could not read the logits: {m}"),
             )
-            .with_details(m)
+            .with_details(m),
         })
     }
 

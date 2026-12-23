@@ -159,6 +159,23 @@ impl PipelineError {
         err
     }
 
+    /// A device operation outside a session call that failed (`what`: "could not read the
+    /// logits"), with `device` (§2.8): `OutOfMemory` for a device out-of-memory (runtime.md §5,
+    /// "Device out of memory"), else `Backend`.
+    pub(crate) fn from_device(
+        what: &str,
+        e: &polypous_backend::TensorError,
+        device: impl Into<String>,
+    ) -> Self {
+        let kind = match e {
+            polypous_backend::TensorError::OutOfMemory { .. } => PipelineErrorKind::OutOfMemory,
+            _ => PipelineErrorKind::Backend,
+        };
+        let mut err = Self::new(kind, format!("{what}: {e}")).with_details(e.to_string());
+        err.0.device = Some(device.into());
+        err
+    }
+
     /// A draw that failed (§2.5 step 1): `Internal` with the id and the step in `details`
     /// (§2.8).
     pub fn from_sample(e: SampleError, step: u64) -> Self {
