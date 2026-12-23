@@ -1049,7 +1049,9 @@ converter writes at the reference commit, recorded for step 2:
   `gemma2.polyp` can take the scale from the GGUF metadata as data (`block_count`,
   `embedding_length`, `head_count`, `key_length`), with no branch on the model in code
   (ADR-0016). The tiny model has 4 layers: **its GGUF files can't test the 27B rule**, only the
-  `1/sqrt(key_length)` branch. The window and the alternation survive: llama.cpp makes even layers sliding (swa pattern
+  `1/sqrt(key_length)` branch. `gemma2.polyp` (#153) does this; the 46-layer branch is checked
+  only on a copy of the F16 file with `block_count` patched to 46 (`crates/polypous-polyp/tests/models.rs`:
+  the hyperparameter, not a run). The window and the alternation survive: llama.cpp makes even layers sliding (swa pattern
   2), as transformers does, with the same window rule (the last 8 positions, the query's own
   included), so `gemma2_swa`'s GGUF files are the first windowed GGUF files of the suite.
 - `Q4_K_M` and `Q5_K_M` raise the same tensors as for the v1 models to `Q6_K` (Gemma 2's four layers:
@@ -1200,6 +1202,9 @@ calls), argmax in the program for the greedy token. It also tokenizes the prompt
   reference's token, and the greedy decoding continues from there through `Model::run` (f16
   caches as values) for the remaining tokens. The top-5 ids are compared in order (ties to the
   lowest id).
+- **The v2 models** (#152–#154 step 2) are compared the same way, each prompt with its tokenizer's
+  `prompt_ids` of `tiny.json`. Their files are on another release than the v1 models', so the GPU
+  tests skip a model whose files aren't fetched on its own (a `SKIPPED` line) and run the others.
 
 | Comparison | Rule |
 |---|---|
@@ -1581,7 +1586,7 @@ file's `templates`, so the spec, the copy and the expected values can't drift ap
   `{"definitions": {file name: its components.tokenizer object}, "families": {fixture family: file
   name, or {"gguf": file name, "hf": file name} where the family's sources load through different
   definitions (`mistral_v03`)}}`), each component parsed as the `.polyp`'s tokenizer component is. For every definition
-  that exists in `polyps/` (`llama.polyp` and `mistral.polyp` since #150), a test checks that its
+  that exists in `polyps/` (`llama.polyp` and `mistral.polyp` since #150, `gemma2.polyp` since #153), a test checks that its
   tokenizer component equals the copy, so the two can't drift; a family's fixture then tests its
   definition's lists against llama.cpp. A vocabulary built without lists (no definition) has only
   its metadata's EOG ids and token types.

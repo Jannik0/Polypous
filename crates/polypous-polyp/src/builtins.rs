@@ -8,6 +8,10 @@ use crate::registry::{RegisterError, Registry};
 
 /// Every file of `polyps/`: `(file name, contents)`, sorted by name.
 pub const BUILTINS: &[(&str, &[u8])] = &[
+    (
+        "gemma2.polyp",
+        include_bytes!("../../../polyps/gemma2.polyp"),
+    ),
     ("llama.polyp", include_bytes!("../../../polyps/llama.polyp")),
     (
         "mistral.polyp",
