@@ -7,6 +7,13 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `polyps/gemma2.polyp` (`polypous.gemma2`, #153): Gemma 2 from transformers checkpoints and GGUF
+  files, by `match`. A `repeat` body of two layers (sliding window, then full attention), the
+  attention softcap and `scale` (`query_pre_attn_scalar^-0.5` from `config.json`, llama.cpp's rule
+  from GGUF metadata), the final-logit softcap, four RMSNorms per layer with `1 + w` weights, the
+  embeddings × √hidden and `nn.gelu_tanh`; Gemma 2's tokenizer lists and fallback chat template.
+  Tested against `gemma2_swa`'s PyTorch and llama.cpp references (`llm_tiny.rs`,
+  `llm_tiny_llamacpp.rs`) and with `polyp validate`. An odd layer count is `UnsupportedModel`.
 - Tiny Qwen2, Phi-3 and Gemma 2 test models (#152, #153, #154, step 1; testing-strategy.md §3.13):
   `gen_llm_tiny.py` adds `qwen2_gqa` (grouped-query attention, q/k/v biases, tied embeddings, the
   suite's BPE vocabulary with Qwen2's pre-tokenizer), `phi3_fused` (fused `qkv_proj` and

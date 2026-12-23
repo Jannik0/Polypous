@@ -1,11 +1,13 @@
 //! The tiny LLM test models against their PyTorch f64 references (testing-strategy.md §3.13,
-//! "Against a PyTorch case"; issue #150): every model (`llama_mha`, `llama_gqa`, `mistral_swa`),
+//! "Against a PyTorch case"; issues #150, #153): every model (`llama_mha`, `llama_gqa`,
+//! `mistral_swa`, `gemma2_swa`),
 //! every PyTorch case (GGUF F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K and HF, with the f32 and f16 KV
 //! caches the fixtures have), loaded with `Engine::load` (compute dtype `f32`, the case's cache
 //! dtype) through the built-in definitions. `mistral_swa`'s GGUF files are loaded twice: through
 //! `llama.polyp` (by `match`) and through `mistral.polyp` (chosen by id), both full attention
 //! (polyp-format.md §9.6). `llama_gqa`'s GGUF files carry `rope_freqs.weight`, so they test the
-//! `freq_factors` path (PR 157); its HF checkpoint tests `ntk_by_parts`.
+//! `freq_factors` path (PR 157); its HF checkpoint tests `ntk_by_parts`. `gemma2_swa` loads through
+//! `gemma2.polyp` from both sources (its GGUF files with llama.cpp's attention scale, §3.13).
 //!
 //! Per prompt, through `Model::run` with the KV caches given as values:
 //! - the prompt as one prefill, then the reference's tokens fed one at a time (31 teacher-forced
@@ -36,7 +38,44 @@ use polypous::{
 };
 use serde_json::{Value, json};
 
-const MODELS: [&str; 3] = ["llama_mha", "llama_gqa", "mistral_swa"];
+const MODELS: [&str; 4] = ["llama_mha", "llama_gqa", "mistral_swa", "gemma2_swa"];
+
+/// The definition `match` selects for a model's file: `mistral.polyp` for Mistral's HF checkpoint
+/// (its GGUF files are architecture `llama`, polyp-format.md §9.6), `gemma2.polyp` for both of
+/// Gemma 2's sources, `llama.polyp` otherwise.
+fn matched_definition(model: &str, hf: bool) -> &'static str {
+    match model {
+        "mistral_swa" if hf => "polypous.mistral",
+        "gemma2_swa" => "polypous.gemma2",
+        _ => "polypous.llama",
+    }
+}
+
+/// A prompt's ids for a model: its tokenizer's `prompt_ids` in `tiny.json` (the v2 tokenizers), or
+/// the suite tokenizer's ids of `prompts`.
+fn prompt_ids(suite: &Value, model: &str, name: &str) -> Vec<i64> {
+    let family = suite["tokenizers"].as_object().and_then(|t| {
+        t.values().find(|f| {
+            f["models"]
+                .as_array()
+                .is_some_and(|m| m.iter().any(|x| x == model))
+        })
+    });
+    let ids = match family {
+        Some(f) => &f["prompt_ids"][name],
+        None => &suite["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["name"] == name)
+            .unwrap()["ids"],
+    };
+    ids.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect()
+}
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -109,17 +148,7 @@ fn cases(models: &[&str]) -> Option<Vec<Case>> {
             let mut prompts = Vec::new();
             for p in sidecar["prompts"].as_array().unwrap() {
                 let name = p["name"].as_str().unwrap().to_string();
-                let ids: Vec<i64> = suite["prompts"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|q| q["name"] == name.as_str())
-                    .unwrap()["ids"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_i64().unwrap())
-                    .collect();
+                let ids = prompt_ids(&suite, model, &name);
                 assert_eq!(ids.len() as u64, p["n_prompt"].as_u64().unwrap());
                 let l = get(p["logits"].as_str().unwrap());
                 assert_eq!(l.dtype, Dtype::F32);
@@ -331,11 +360,7 @@ fn run_case(
         )
         .map_err(|e| format!("FAILED {label}: the load failed: {}", e.message))?;
     let info = model.info();
-    let want = if case.model == "mistral_swa" && case.file.is_dir() {
-        "polypous.mistral"
-    } else {
-        definition.unwrap_or("polypous.llama")
-    };
+    let want = definition.unwrap_or(matched_definition(&case.model, case.file.is_dir()));
     assert_eq!(info.definition.as_ref().unwrap().id, want, "{label}");
     let mut worst = Worst::default();
     for prompt in &case.prompts {
@@ -458,13 +483,26 @@ fn mistral_swa_matches_pytorch_on_the_cpu() {
     run_all(&engine, &engine.devices(), &MODELS[2..3]);
 }
 
+#[test]
+fn gemma2_swa_matches_pytorch_on_the_cpu() {
+    let engine = cpu_engine();
+    run_all(&engine, &engine.devices(), &MODELS[3..4]);
+}
+
 /// Every case on every available GPU device. Software rasterizers are probed only with
 /// `POLYPOUS_TEST_SOFTWARE_VULKAN=1` (the CI lavapipe job sets it).
 #[cfg(any(feature = "vulkan", feature = "cuda", feature = "metal"))]
 #[test]
 #[ignore = "gpu"]
 fn tiny_models_match_pytorch_on_gpus() {
-    if cases(&MODELS).is_none() {
+    // The models' files are on two releases (v1, v2): a model whose files aren't fetched is
+    // skipped on its own (`SKIPPED` line), so the others still run.
+    let models: Vec<&str> = MODELS
+        .iter()
+        .copied()
+        .filter(|m| cases(&[*m]).is_some())
+        .collect();
+    if models.is_empty() {
         return;
     }
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("llm-tiny-gpu");
@@ -487,5 +525,5 @@ fn tiny_models_match_pytorch_on_gpus() {
         })
         .collect();
     assert!(!devices.is_empty(), "no available GPU device");
-    run_all(&engine, &devices, &MODELS);
+    run_all(&engine, &devices, &models);
 }

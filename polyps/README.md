@@ -10,13 +10,13 @@ created, and are also valid standalone files (`polyp validate polyps/llama.polyp
 |---|---|---|---|---|
 | `llama.polyp` | `polypous.llama` | Llama 2, 3, 3.1 and 3.2; also Mistral GGUF files, which the converter writes as `llama` (loaded as full attention, as llama.cpp does) | GGUF `general.architecture` `llama`, HF `model_type` `llama` | M3 (#150) |
 | `mistral.polyp` | `polypous.mistral` | Mistral (HF, with its sliding window; GGUF when chosen explicitly, full attention) | HF `model_type` `mistral` | M3 (#150) |
+| `gemma2.polyp` | `polypous.gemma2` | Gemma 2 (alternating sliding and full layers, both softcaps, the post-norms, `1 + w` norms; the GGUF attention scale by llama.cpp's rule) | GGUF `general.architecture` `gemma2`, HF `model_type` `gemma2` | M3 (#153) |
 
 Planned (see [roadmap](../docs/roadmap.md)):
 
 | File | Families | Milestone |
 |---|---|---|
 | `qwen2.polyp` | Qwen2 / Qwen2.5 | M3 |
-| `gemma2.polyp` | Gemma 2 | M3 |
 | `phi3.polyp` | Phi-3 | M3 |
 | `whisper.polyp` | Whisper | M5 |
 | `sd15.polyp` | Stable Diffusion 1.5 | M6 |
@@ -25,7 +25,8 @@ Planned (see [roadmap](../docs/roadmap.md)):
 Rules:
 - Every definition here must have a model reference test ([testing strategy](../docs/testing-strategy.md)):
   `llama.polyp` and `mistral.polyp` against the tiny LLM models of §3.13
-  (`crates/polypous/tests/llm_tiny.rs`, `crates/polypous-polyp/tests/models.rs`).
+  (`crates/polypous/tests/llm_tiny.rs`, `crates/polypous-polyp/tests/models.rs`); `gemma2.polyp`
+  against `gemma2_swa` in the same files.
 - A new file must be added to `BUILTINS` (`crates/polypous-polyp/src/builtins.rs`); a test checks
   that every file here is there and validates.
 - Their tokenizer and chat-template components are checked against

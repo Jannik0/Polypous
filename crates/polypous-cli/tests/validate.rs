@@ -318,3 +318,54 @@ fn both_definitions_validate_on_the_tiny_models() {
         assert_eq!(report["model"]["matched"], *matched, "{}", model.display());
     }
 }
+
+/// `polyps/gemma2.polyp` passes `polyp validate` without `--weights`, and with `--weights` on
+/// `gemma2_swa`'s HF checkpoint and every GGUF file (all matched), with the attention scale's
+/// `query_pre_attn_scalar` per source: 96 from `config.json`, `key_length` 128 for GGUF (llama.cpp's
+/// rule, polyp-format.md §9.6). Skipped on its own when its files (release `fixtures-llm-tiny-v2`)
+/// are missing.
+#[test]
+fn gemma2_validates_on_its_tiny_model() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let def = root.join("polyps/gemma2.polyp");
+    let out = polyp(&["validate", def.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let dir = root.join("fixtures/cache/llm-tiny/gemma2_swa");
+    let mut models: Vec<PathBuf> = ["f16", "q8_0", "q4_k_m", "q5_k_m", "q6_k"]
+        .iter()
+        .map(|t| dir.join(format!("gemma2_swa-{t}.gguf")))
+        .collect();
+    models.push(dir.clone());
+    if !models[..5].iter().all(|p| p.is_file()) || !dir.join("model.safetensors").exists() {
+        eprintln!(
+            "SKIPPED: gemma2_swa not fetched (python tools/reference/fetch_fixtures.py 'llm-tiny-*')"
+        );
+        return;
+    }
+    for model in &models {
+        let args = [
+            "validate",
+            def.to_str().unwrap(),
+            "--weights",
+            model.to_str().unwrap(),
+        ];
+        let out = polyp(&[&args[..], &["--json"]].concat());
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}: {}",
+            model.display(),
+            stdout(&out)
+        );
+        let report: Value = serde_json::from_str(&stdout(&out)).unwrap();
+        assert_eq!(report["valid"], true);
+        assert_eq!(report["model"]["matched"], true, "{}", model.display());
+        let text = stdout(&polyp(&args));
+        let scalar = if model.is_dir() { "96" } else { "128" };
+        assert!(
+            text.contains(&format!("query_pre_attn_scalar = {scalar}")),
+            "{}: {text}",
+            model.display()
+        );
+    }
+}

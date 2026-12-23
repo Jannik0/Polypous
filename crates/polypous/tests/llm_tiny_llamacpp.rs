@@ -1,6 +1,6 @@
 //! The tiny LLM test models against their llama.cpp references (testing-strategy.md §3.13,
-//! "Against a llama.cpp case"; issue #150 part B): every model (`llama_mha`, `llama_gqa`,
-//! `mistral_swa`) and every llama.cpp case (GGUF F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K), loaded with
+//! "Against a llama.cpp case"; issues #150 part B, #153): every model (`llama_mha`, `llama_gqa`,
+//! `mistral_swa`, `gemma2_swa`) and every llama.cpp case (GGUF F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K), loaded with
 //! `Engine::load` (compute dtype `f32`, f16 KV cache, the definition by `match`). The references
 //! are committed (`fixtures/small/llm/<model>/llamacpp_<format>.*`); llama.cpp doesn't run here.
 //!
@@ -38,7 +38,28 @@ use polypous::{
 };
 use serde_json::{Value, json};
 
-const MODELS: [&str; 3] = ["llama_mha", "llama_gqa", "mistral_swa"];
+const MODELS: [&str; 4] = ["llama_mha", "llama_gqa", "mistral_swa", "gemma2_swa"];
+
+/// A prompt's ids for a model: its tokenizer's `prompt_ids` in `tiny.json` (the v2 tokenizers), or
+/// the suite tokenizer's ids of `prompts`.
+fn prompt_ids(suite: &Value, model: &str, prompt: &Value) -> Vec<u32> {
+    let family = suite["tokenizers"].as_object().and_then(|t| {
+        t.values().find(|f| {
+            f["models"]
+                .as_array()
+                .is_some_and(|m| m.iter().any(|x| x == model))
+        })
+    });
+    let ids = match family {
+        Some(f) => &f["prompt_ids"][prompt["name"].as_str().unwrap()],
+        None => &prompt["ids"],
+    };
+    ids.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| u32::try_from(v.as_u64().unwrap()).unwrap())
+        .collect()
+}
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -126,12 +147,7 @@ fn cases(models: &[&str]) -> Option<Vec<Case>> {
                     .iter()
                     .find(|q| q["name"] == name.as_str())
                     .unwrap();
-                let ids: Vec<u32> = q["ids"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| u32::try_from(v.as_u64().unwrap()).unwrap())
-                    .collect();
+                let ids = prompt_ids(&suite, model, q);
                 assert_eq!(ids.len() as u64, p["n_prompt"].as_u64().unwrap());
                 let l = get(p["logits"].as_str().unwrap());
                 assert_eq!((l.dtype, l.shape.len()), (Dtype::F32, 1));
@@ -475,13 +491,26 @@ fn mistral_swa_matches_llama_cpp_on_the_cpu() {
     run_all(&engine, &engine.devices(), &MODELS[2..3]);
 }
 
+#[test]
+fn gemma2_swa_matches_llama_cpp_on_the_cpu() {
+    let engine = cpu_engine();
+    run_all(&engine, &engine.devices(), &MODELS[3..4]);
+}
+
 /// Every case on every available GPU device. Software rasterizers are probed only with
 /// `POLYPOUS_TEST_SOFTWARE_VULKAN=1` (the CI lavapipe job sets it).
 #[cfg(any(feature = "vulkan", feature = "cuda", feature = "metal"))]
 #[test]
 #[ignore = "gpu"]
 fn tiny_models_match_llama_cpp_on_gpus() {
-    if cases(&MODELS).is_none() {
+    // The models' files are on two releases (v1, v2): a model whose files aren't fetched is
+    // skipped on its own (`SKIPPED` line), so the others still run.
+    let models: Vec<&str> = MODELS
+        .iter()
+        .copied()
+        .filter(|m| cases(&[*m]).is_some())
+        .collect();
+    if models.is_empty() {
         return;
     }
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("llm-tiny-llamacpp-gpu");
@@ -504,5 +533,5 @@ fn tiny_models_match_llama_cpp_on_gpus() {
         })
         .collect();
     assert!(!devices.is_empty(), "no available GPU device");
-    run_all(&engine, &devices, &MODELS);
+    run_all(&engine, &devices, &models);
 }

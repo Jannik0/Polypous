@@ -19,6 +19,9 @@ use polypous::{
 };
 use serde_json::{Value, json};
 
+/// The number of built-in definitions (the files of `polyps/`).
+const BUILTINS: usize = 3;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -157,14 +160,21 @@ fn the_builtins_are_registered() {
     let engine = cpu_engine();
     let polyps = engine.polyps();
     let ids: Vec<&str> = polyps.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["polypous.llama", "polypous.mistral"]);
+    assert_eq!(
+        ids,
+        ["polypous.gemma2", "polypous.llama", "polypous.mistral"]
+    );
     assert!(
         polyps
             .iter()
             .all(|p| p.origin == PolypOrigin::Builtin && p.file.is_none())
     );
     assert_eq!(
-        polyps[0].to_json(),
+        polyps
+            .iter()
+            .find(|p| p.id == "polypous.llama")
+            .unwrap()
+            .to_json(),
         r#"{"id":"polypous.llama","version":"1.0.0","name":"Llama-style decoder-only transformer","origin":"builtin","file":null}"#
     );
 }
@@ -212,7 +222,7 @@ fn registration_replaces_skips_and_reports() {
     let b = listed.iter().find(|p| p.id == "test.b").unwrap();
     assert_eq!(b.file.as_deref(), Some(dir.join("b.polyp").as_path()));
     // Another engine has only the built-ins (no global state).
-    assert_eq!(cpu_engine().polyps().len(), 2);
+    assert_eq!(cpu_engine().polyps().len(), BUILTINS);
 }
 
 #[test]
@@ -242,7 +252,7 @@ fn registration_errors() {
     );
     assert_eq!(e.context.pointer.as_deref(), Some(""));
     assert!(e.context.details.is_some());
-    assert_eq!(engine.polyps().len(), 2);
+    assert_eq!(engine.polyps().len(), BUILTINS);
     // The reserved prefix.
     let e = engine
         .register_polyp_json(&test_def("polypous.other", "1.0.0").to_string())
@@ -283,7 +293,7 @@ fn a_template_that_does_not_compile_is_refused_at_registration() {
         e.context.pointer.as_deref(),
         Some("/pipeline/components/chat_template/template")
     );
-    assert_eq!(engine.polyps().len(), 2);
+    assert_eq!(engine.polyps().len(), BUILTINS);
     // The same definition with a valid template registers.
     v["pipeline"]["components"]["chat_template"] =
         json!({"kind": "inline", "template": "{{ messages[0]['content'] }}"});
@@ -485,7 +495,7 @@ fn definitions_by_request() {
             ..
         }
     )));
-    assert_eq!(engine.polyps().len(), 2);
+    assert_eq!(engine.polyps().len(), BUILTINS);
 }
 
 /// `Model::run` without a session: the pipeline's graph with the KV caches given as values.
