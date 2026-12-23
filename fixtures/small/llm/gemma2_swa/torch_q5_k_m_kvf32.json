@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "model": "gemma2_swa",
+  "case": "torch_q5_k_m_kvf32",
+  "description": "PyTorch f64 reference of gemma2_swa (q5_k_m) with an f32 KV cache: logits at every prompt position and every greedy step, 32 greedy tokens per prompt",
+  "format": "q5_k_m",
+  "file": "llm-tiny/gemma2_swa/gemma2_swa-q5_k_m.gguf",
+  "file_sha256": "13d68ed020e408b5a2ec573f4ec1fab9952aeb31a784595c4fc429a98b65bdc7",
+  "kv_cache": "f32",
+  "compute_dtype": "f32",
+  "sliding_window": 8,
+  "prompts": [
+    {
+      "name": "short",
+      "n_prompt": 17,
+      "logits": "logits_short",
+      "tokens": "tokens_short",
+      "min_gap": 0.008322,
+      "distinct_tokens": 20
+    },
+    {
+      "name": "medium",
+      "n_prompt": 35,
+      "logits": "logits_medium",
+      "tokens": "tokens_medium",
+      "min_gap": 0.00167,
+      "distinct_tokens": 10
+    },
+    {
+      "name": "long",
+      "n_prompt": 42,
+      "logits": "logits_long",
+      "tokens": "tokens_long",
+      "min_gap": 0.038525,
+      "distinct_tokens": 14
+    }
+  ],
+  "tensors": [
+    {
+      "name": "logits_short",
+      "dtype": "f32",
+      "shape": [
+        48,
+        512
+      ]
+    },
+    {
+      "name": "tokens_short",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_medium",
+      "dtype": "f32",
+      "shape": [
+        66,
+        512
+      ]
+    },
+    {
+      "name": "tokens_medium",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_long",
+      "dtype": "f32",
+      "shape": [
+        73,
+        512
+      ]
+    },
+    {
+      "name": "tokens_long",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 0.0003,
+    "rtol": 0.0001
+  },
+  "reference": "transformers Gemma2ForCausalLM built from the GGUF metadata and its tensors dequantized by gguf-py; norms are stored as 1 + w; query_pre_attn_scalar 128 (llama.cpp's rule, not in the file); RoPE base 10000 (llama.cpp's default, not in the file); in f64 with eager attention and f64 RoPE angles",
+  "notes": "logits_<prompt> row i < n_prompt is prompt position i; row n_prompt - 1 + k gives token k (row n_prompt - 1 + k for k > 0 is the step that fed token k - 1). Stored as f32 (rounded once). Greedy: argmax, ties to the lowest id; end-of-text is not special; the GGUF file has no query_pre_attn_scalar (llama.cpp's converter doesn't write it): the reference scales the queries by 1/sqrt(head_dim) as llama.cpp does for every Gemma 2 model but the 46-layer one (graph-ir.md 3.4, scale)",
+  "generator": "tools/reference/gen_llm_tiny.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

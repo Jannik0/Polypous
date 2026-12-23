@@ -1,0 +1,212 @@
+{
+  "schema_version": 1,
+  "model": "phi3_fused",
+  "description": "Phi-3: fused qkv_proj and gate_up_proj, grouped-query attention (4 query heads, 2 key/value heads of 64), partial rotary (partial_rotary_factor 0.75: rotary_dim 48 of head_dim 64), RoPE theta 10000, separate lm_head; a SentencePiece tokenizer (512 pieces) with Phi-3's 11 added tokens, the vocabulary padded to 576 as Phi-3's is to a multiple of 64",
+  "architecture": "Phi3ForCausalLM",
+  "config": {
+    "vocab_size": 576,
+    "hidden_size": 256,
+    "intermediate_size": 512,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "rms_norm_eps": 1e-05,
+    "rope_parameters": {
+      "partial_rotary_factor": 0.75,
+      "rope_theta": 10000.0,
+      "rope_type": "default"
+    },
+    "tie_word_embeddings": false,
+    "sliding_window": null,
+    "original_max_position_embeddings": 512,
+    "bos_token_id": 1,
+    "eos_token_id": 512,
+    "pad_token_id": 512
+  },
+  "init": {
+    "seed": 1015,
+    "rule": "per tensor a PCG64 stream seeded with the first 8 bytes (little-endian) of sha256('<model>/<seed>/<tensor name>'); norms uniform [0.5, 1.5], embedding normal * 0.3, matrices normal * gain / sqrt(fan_in) with the gains {'q_proj': 0.7, 'k_proj': 0.7, 'v_proj': 1.5, 'o_proj': 1.5, 'gate_proj': 2.0, 'up_proj': 2.0, 'down_proj': 2.0, 'lm_head': 6.0}; rounded to f16, |w| < 2^-14 set to 0; qkv_proj and gate_up_proj: each part's rows with its own gain (q, k, v; gate, up)"
+  },
+  "files": {
+    "config.json": {
+      "sha256": "7431f04a63a81bcd6257a268907d8dcfc4256d1cf601cc0bda02b9819136ef1d",
+      "size": 1087
+    },
+    "model.safetensors": {
+      "sha256": "468419160921ef1cbc13facf10d71031618113e17ba2f6b187e92e3ecc805722",
+      "size": 2953264
+    },
+    "tokenizer.json": {
+      "sha256": "f3adad1b46fa77ee458b228bf0eaa5bb1f7b20834930267068c8abddf49772fc",
+      "size": 23150
+    },
+    "tokenizer_config.json": {
+      "sha256": "0871b07ffda8261a5f9d8693af9e3180ba7c81b901c698b8e10393b78c7cd278",
+      "size": 2825
+    },
+    "tokenizer.model": {
+      "sha256": "58a4133b8375a820b5ba596d51959929a13eafa3d5f29f81a5b6c94d00c02f94",
+      "size": 7534
+    },
+    "phi3_fused-f16.gguf": {
+      "sha256": "805d65b96f9bc6feb6302cc60773f1ff4a82cbb1db7f3c6efec5ac4d731bcd14",
+      "size": 2968448
+    },
+    "phi3_fused-q8_0.gguf": {
+      "sha256": "74856cd53a1cd4dbe8bf5c0bec29df8909a3f77b5b3dea8c0e4e6382d68d2ec7",
+      "size": 1586048
+    },
+    "phi3_fused-q4_k_m.gguf": {
+      "sha256": "ab977fd232fcb92c2dea93533c74680118b6f875a36914acc261b00599dfb6f7",
+      "size": 954368
+    },
+    "phi3_fused-q5_k_m.gguf": {
+      "sha256": "ff2e7f94b0f1eb3fc606c12cae10d6e5257ce1bc035f066d00e052938ee7180a",
+      "size": 1087488
+    },
+    "phi3_fused-q6_k.gguf": {
+      "sha256": "e93f709de231991e4d14cec7ea2d3d0fdb82c5d7a0ef3fe05aa975290554ab52",
+      "size": 1228928
+    }
+  },
+  "gguf": {
+    "f16": {
+      "file": "phi3_fused-f16.gguf",
+      "command": "python <llama.cpp>/convert_hf_to_gguf.py <hf dir> --outfile phi3_fused-f16.gguf --outtype f16 (tokenizer.ggml.model = llama, from tokenizer.model)",
+      "type_counts": {
+        "F16": 10,
+        "F32": 5
+      },
+      "tensor_types": {
+        "blk.0.attn_norm.weight": "F32",
+        "blk.0.attn_output.weight": "F16",
+        "blk.0.attn_qkv.weight": "F16",
+        "blk.0.ffn_down.weight": "F16",
+        "blk.0.ffn_norm.weight": "F32",
+        "blk.0.ffn_up.weight": "F16",
+        "blk.1.attn_norm.weight": "F32",
+        "blk.1.attn_output.weight": "F16",
+        "blk.1.attn_qkv.weight": "F16",
+        "blk.1.ffn_down.weight": "F16",
+        "blk.1.ffn_norm.weight": "F32",
+        "blk.1.ffn_up.weight": "F16",
+        "output.weight": "F16",
+        "output_norm.weight": "F32",
+        "token_embd.weight": "F16"
+      }
+    },
+    "q8_0": {
+      "file": "phi3_fused-q8_0.gguf",
+      "command": "llama-quantize phi3_fused-f16.gguf phi3_fused-q8_0.gguf Q8_0 4",
+      "type_counts": {
+        "F32": 5,
+        "Q8_0": 10
+      },
+      "tensor_types": {
+        "blk.0.attn_norm.weight": "F32",
+        "blk.0.attn_output.weight": "Q8_0",
+        "blk.0.attn_qkv.weight": "Q8_0",
+        "blk.0.ffn_down.weight": "Q8_0",
+        "blk.0.ffn_norm.weight": "F32",
+        "blk.0.ffn_up.weight": "Q8_0",
+        "blk.1.attn_norm.weight": "F32",
+        "blk.1.attn_output.weight": "Q8_0",
+        "blk.1.attn_qkv.weight": "Q8_0",
+        "blk.1.ffn_down.weight": "Q8_0",
+        "blk.1.ffn_norm.weight": "F32",
+        "blk.1.ffn_up.weight": "Q8_0",
+        "output.weight": "Q8_0",
+        "output_norm.weight": "F32",
+        "token_embd.weight": "Q8_0"
+      }
+    },
+    "q4_k_m": {
+      "file": "phi3_fused-q4_k_m.gguf",
+      "command": "llama-quantize phi3_fused-f16.gguf phi3_fused-q4_k_m.gguf Q4_K_M 4",
+      "type_counts": {
+        "F32": 5,
+        "Q4_K": 7,
+        "Q6_K": 3
+      },
+      "tensor_types": {
+        "blk.0.attn_norm.weight": "F32",
+        "blk.0.attn_output.weight": "Q4_K",
+        "blk.0.attn_qkv.weight": "Q4_K",
+        "blk.0.ffn_down.weight": "Q4_K",
+        "blk.0.ffn_norm.weight": "F32",
+        "blk.0.ffn_up.weight": "Q4_K",
+        "blk.1.attn_norm.weight": "F32",
+        "blk.1.attn_output.weight": "Q4_K",
+        "blk.1.attn_qkv.weight": "Q6_K",
+        "blk.1.ffn_down.weight": "Q6_K",
+        "blk.1.ffn_norm.weight": "F32",
+        "blk.1.ffn_up.weight": "Q4_K",
+        "output.weight": "Q6_K",
+        "output_norm.weight": "F32",
+        "token_embd.weight": "Q4_K"
+      }
+    },
+    "q5_k_m": {
+      "file": "phi3_fused-q5_k_m.gguf",
+      "command": "llama-quantize phi3_fused-f16.gguf phi3_fused-q5_k_m.gguf Q5_K_M 4",
+      "type_counts": {
+        "F32": 5,
+        "Q5_K": 7,
+        "Q6_K": 3
+      },
+      "tensor_types": {
+        "blk.0.attn_norm.weight": "F32",
+        "blk.0.attn_output.weight": "Q5_K",
+        "blk.0.attn_qkv.weight": "Q5_K",
+        "blk.0.ffn_down.weight": "Q5_K",
+        "blk.0.ffn_norm.weight": "F32",
+        "blk.0.ffn_up.weight": "Q5_K",
+        "blk.1.attn_norm.weight": "F32",
+        "blk.1.attn_output.weight": "Q5_K",
+        "blk.1.attn_qkv.weight": "Q6_K",
+        "blk.1.ffn_down.weight": "Q6_K",
+        "blk.1.ffn_norm.weight": "F32",
+        "blk.1.ffn_up.weight": "Q5_K",
+        "output.weight": "Q6_K",
+        "output_norm.weight": "F32",
+        "token_embd.weight": "Q5_K"
+      }
+    },
+    "q6_k": {
+      "file": "phi3_fused-q6_k.gguf",
+      "command": "llama-quantize phi3_fused-f16.gguf phi3_fused-q6_k.gguf Q6_K 4",
+      "type_counts": {
+        "F32": 5,
+        "Q6_K": 10
+      },
+      "tensor_types": {
+        "blk.0.attn_norm.weight": "F32",
+        "blk.0.attn_output.weight": "Q6_K",
+        "blk.0.attn_qkv.weight": "Q6_K",
+        "blk.0.ffn_down.weight": "Q6_K",
+        "blk.0.ffn_norm.weight": "F32",
+        "blk.0.ffn_up.weight": "Q6_K",
+        "blk.1.attn_norm.weight": "F32",
+        "blk.1.attn_output.weight": "Q6_K",
+        "blk.1.attn_qkv.weight": "Q6_K",
+        "blk.1.ffn_down.weight": "Q6_K",
+        "blk.1.ffn_norm.weight": "F32",
+        "blk.1.ffn_up.weight": "Q6_K",
+        "output.weight": "Q6_K",
+        "output_norm.weight": "F32",
+        "token_embd.weight": "Q6_K"
+      }
+    }
+  },
+  "release": "fixtures-llm-tiny-v2",
+  "generator": "tools/reference/gen_llm_tiny.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

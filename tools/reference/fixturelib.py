@@ -1194,8 +1194,15 @@ LLM_SUITE = "tiny.json"
 LLM_MODEL = "model.json"
 LLM_SUITE_KEYS = (
     "schema_version", "description", "models", "formats", "tokenizer", "prompts", "n_predict",
-    "torch_tolerances", "llamacpp_rules", "llama_cpp", "torch_config", "generator", "versions",
+    "torch_tolerances", "llamacpp_rules", "llama_cpp", "torch_config", "generator", "versions", "tokenizers",
 )
+# A tokenizer of `tokenizers` (the models of fixtures-llm-tiny-v2 that don't use the suite's).
+LLM_TOKENIZER_KEYS = (
+    "models", "files", "vocab_size", "bos", "eos", "add_bos", "special_tokens", "gguf_model", "gguf_pre", "training",
+    "prompt_ids",
+)
+# An HF config.json variant of a model (`config_<variant>.json`, e.g. Phi-3's long-context RoPE).
+LLM_CONFIG_VARIANT_RE = re.compile(r"^config_[a-z0-9_]+\.json$")
 LLM_MODEL_KEYS = (
     "schema_version", "model", "description", "architecture", "config", "init", "files", "gguf", "release",
     "generator", "versions",
@@ -1255,6 +1262,7 @@ def _llm_suite(path: str) -> tuple[dict[str, Any] | None, list[str]]:
             ok = False
     if not ok:
         problems.append(f"{path}: prompts must be a non-empty list of {{name, text, ids}} with ids in the vocabulary")
+    problems += _llm_tokenizers(path, suite)
     tols = suite["torch_tolerances"]
     if not (isinstance(tols, dict) and list(tols) == list(LLM_KV_CACHES)):
         problems.append(f"{path}: torch_tolerances must have the keys {list(LLM_KV_CACHES)}")
@@ -1262,6 +1270,44 @@ def _llm_suite(path: str) -> tuple[dict[str, Any] | None, list[str]]:
         for tol in tols.values():
             problems += tolerance_problems(path, tol)
     return (suite if not problems else None), problems
+
+
+def _llm_tokenizers(path: str, suite: dict[str, Any]) -> list[str]:
+    """`tokenizers`: each entry's keys, models of the suite (each in at most one entry), the
+    prompts' ids in the entry's vocabulary and in tiny.json's prompt order."""
+    toks = suite["tokenizers"]
+    if not isinstance(toks, dict):
+        return [f"{path}: tokenizers must be an object"]
+    problems, seen = [], set()
+    names = [p.get("name") for p in suite["prompts"] if isinstance(p, dict)] if isinstance(suite["prompts"], list) else []
+    for name, t in toks.items():
+        where = f"{path}: tokenizers[{name!r}]"
+        if not (LLM_NAME_RE.match(name) and isinstance(t, dict) and tuple(t) == LLM_TOKENIZER_KEYS):
+            problems.append(f"{where}: must be named [a-z0-9_] with exactly the keys {list(LLM_TOKENIZER_KEYS)}")
+            continue
+        models = t["models"]
+        if not (isinstance(models, list) and models and all(m in suite["models"] and m not in seen for m in models)):
+            problems.append(f"{where}: models must be models of the suite, each in one tokenizer only")
+        else:
+            seen.update(models)
+        vocab = t["vocab_size"]
+        if not (_is_int(vocab) and vocab > 0 and isinstance(t["add_bos"], bool) and isinstance(t["special_tokens"], dict)
+                and all(_is_int(i) and 0 <= i < vocab for i in t["special_tokens"].values())):
+            problems.append(f"{where}: vocab_size, add_bos and special_tokens (ids in the vocabulary) are malformed")
+            continue
+        ids = t["prompt_ids"]
+        if not (isinstance(ids, dict) and list(ids) == names
+                and all(isinstance(v, list) and v and all(_is_int(i) and 0 <= i < vocab for i in v) for v in ids.values())):
+            problems.append(f"{where}: prompt_ids must give every prompt of tiny.json, in order, ids in the vocabulary")
+    return problems
+
+
+def llm_prompt_ids(suite: dict[str, Any], model: str) -> dict[str, list[int]]:
+    """The prompts' ids for `model`: its tokenizer's in `tokenizers`, else the suite tokenizer's."""
+    for t in suite["tokenizers"].values():
+        if model in t["models"]:
+            return dict(t["prompt_ids"])
+    return {p["name"]: p["ids"] for p in suite["prompts"]}
 
 
 def _llm_tensors(path: str, st_path: str, doc: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
@@ -1283,7 +1329,8 @@ def _llm_tensors(path: str, st_path: str, doc: dict[str, Any]) -> tuple[dict[str
     return header, subnormal_problems(st_path, header)
 
 
-def _llm_case(path: str, model: str, suite: dict[str, Any]) -> list[str]:
+def _llm_case(path: str, model: str, suite: dict[str, Any], vocab: int | None = None) -> list[str]:
+    """One case pair; `vocab`: the model's logits width (its model.json), else the suite tokenizer's."""
     case = os.path.splitext(os.path.basename(path))[0]
     torch_case = case.startswith("torch_")
     doc, problems = _llm_json(path, LLM_TORCH_KEYS if torch_case else LLM_LLAMACPP_KEYS)
@@ -1311,8 +1358,10 @@ def _llm_case(path: str, model: str, suite: dict[str, Any]) -> list[str]:
     problems += more
     if header is None:
         return problems
-    n_predict, vocab = suite["n_predict"], suite["tokenizer"]["vocab_size"]
+    n_predict = suite["n_predict"]
+    vocab = vocab if vocab is not None else suite["tokenizer"]["vocab_size"]
     names = [p["name"] for p in suite["prompts"]]
+    prompt_ids = llm_prompt_ids(suite, model)
     prompts = doc["prompts"]
     keys = LLM_TORCH_PROMPT_KEYS if torch_case else LLM_LLAMACPP_PROMPT_KEYS
     if not (isinstance(prompts, list) and [p.get("name") if isinstance(p, dict) else None for p in prompts] == names
@@ -1320,7 +1369,7 @@ def _llm_case(path: str, model: str, suite: dict[str, Any]) -> list[str]:
         return problems + [f"{path}: prompts must list tiny.json's prompts in order, each with the keys {list(keys)}"]
     used = set()
     for p, sp in zip(prompts, suite["prompts"]):
-        n = len(sp["ids"])
+        n = len(prompt_ids[sp["name"]])
         shapes = {"logits": [n + n_predict - 1, vocab] if torch_case else [vocab], "tokens": [n_predict]}
         dtypes = {"logits": "F32", "tokens": "I64"}
         if not torch_case:
@@ -1328,7 +1377,7 @@ def _llm_case(path: str, model: str, suite: dict[str, Any]) -> list[str]:
             if not (_is_int(p["robust_tokens"]) and 0 <= p["robust_tokens"] <= n_predict and isinstance(p["compare_top_k"], bool)):
                 problems.append(f"{path}: prompt {p['name']!r}: robust_tokens must be 0..n_predict, compare_top_k a bool")
         if p["n_prompt"] != n:
-            problems.append(f"{path}: prompt {p['name']!r}: n_prompt {p['n_prompt']} but tiny.json has {n} ids")
+            problems.append(f"{path}: prompt {p['name']!r}: n_prompt {p['n_prompt']} but tiny.json has {n} ids for {model}")
         for role, shape in shapes.items():
             name = p[role]
             used.add(name)
@@ -1350,6 +1399,18 @@ def validate_llm_dir(llm_dir: str) -> list[str]:
     if suite is None:
         return problems
     present = set(files)
+    vocabs: dict[str, int] = {}
+    for model in suite["models"]:
+        if f"{model}/{LLM_MODEL}" in present:
+            doc, more = _llm_json(os.path.join(llm_dir, model, LLM_MODEL), LLM_MODEL_KEYS)
+            problems += more
+            if doc is not None and doc["model"] != model:
+                problems.append(f"{os.path.join(llm_dir, model, LLM_MODEL)}: model must be {model!r}")
+            vocab = doc["config"].get("vocab_size") if doc is not None and isinstance(doc["config"], dict) else None
+            if _is_int(vocab) and vocab > 0:
+                vocabs[model] = vocab
+            elif doc is not None:
+                problems.append(f"{os.path.join(llm_dir, model, LLM_MODEL)}: config.vocab_size must be a positive integer")
     for rel in files:
         parts = rel.split("/")
         stem, ext = os.path.splitext(parts[-1])
@@ -1360,19 +1421,22 @@ def validate_llm_dir(llm_dir: str) -> list[str]:
             continue
         path = os.path.join(llm_dir, rel)
         if parts[1] == LLM_MODEL:
-            doc, more = _llm_json(path, LLM_MODEL_KEYS)
-            problems += more
-            if doc is not None and doc["model"] != parts[0]:
-                problems.append(f"{path}: model must be {parts[0]!r}")
+            continue
+        if LLM_CONFIG_VARIANT_RE.match(parts[1]):
+            doc, text = read_sidecar(path)
+            if not (isinstance(doc, dict) and isinstance(doc.get("architectures"), list) and isinstance(doc.get("model_type"), str)):
+                problems.append(f"{path}: an HF config variant must be a JSON object with architectures and model_type")
+            elif text != canonical_json(doc):
+                problems.append(f"{path}: not in the generator's canonical form (2-space indent, ASCII, LF)")
         elif ext == ".json" and (stem.startswith("torch_") or stem.startswith("llamacpp_")):
             if f"{parts[0]}/{stem}.safetensors" not in present:
                 problems.append(f"{path}: no {stem}.safetensors next to it")
             else:
-                problems += _llm_case(path, parts[0], suite)
+                problems += _llm_case(path, parts[0], suite, vocabs.get(parts[0]))
         elif ext == ".safetensors" and f"{parts[0]}/{stem}.json" in present:
             continue
         else:
-            problems.append(f"{path}: only model.json and torch_*/llamacpp_* case pairs belong in llm/<model>/")
+            problems.append(f"{path}: only model.json, config_<variant>.json and torch_*/llamacpp_* case pairs belong in llm/<model>/")
     for model in suite["models"]:
         if f"{model}/{LLM_MODEL}" not in present:
             problems.append(f"{os.path.join(llm_dir, model, LLM_MODEL)}: missing")

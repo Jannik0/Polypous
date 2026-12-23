@@ -217,7 +217,7 @@ python tools/reference/gen_grads.py          # regenerate fixtures/small/grads/ 
 python tools/reference/gen_grads.py --check
 python tools/reference/gen_quant.py --check  # fixtures/small/quant/ (numpy, safetensors, gguf; no PyTorch)
 python tools/reference/gen_gguf.py --check   # fixtures/small/gguf/ (needs llama.cpp's vocabulary files: fetch_fixtures.py)
-python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check   # fixtures/small/llm/ and the fixtures-llm-tiny-v1 files
+python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check   # fixtures/small/llm/ and the fixtures-llm-tiny-v1 and -v2 files
 python tools/reference/gen_tokenizer.py --llama-cpp ../llama.cpp --check  # fixtures/small/tokenizer/ and the fixtures-tokenizer-v1 files
 python tools/reference/gen_llama3_8b_ref.py --llama-cpp ../llama.cpp --check   # fixtures/small/llama3_8b/ (the 8B model, about 10 minutes)
 python tools/reference/gen_sampler.py --check  # fixtures/small/sampler/ (standard library only)
@@ -228,7 +228,10 @@ python -m unittest discover -s tools/reference -v
 CMake and a C++ compiler; it builds llama.cpp itself (tools/reference/README.md, "Tiny LLMs and
 llama.cpp"). It and `gen_llama32_ref.py` pin PyTorch's and MKL's kernel choice and thread count
 themselves (testing-strategy.md §3.13) and refuse to run if the shell sets `ATEN_CPU_CAPABILITY`,
-`MKL_CBWR`, `OMP_NUM_THREADS` or `MKL_NUM_THREADS` to other values.
+`MKL_CBWR`, `OMP_NUM_THREADS` or `MKL_NUM_THREADS` to other values. Measured in the cloud (4 vCPU,
+16 GB) for all six models: about 3.5 minutes after llama.cpp's first build (about 3.5 minutes on its
+own), peak 720 MiB resident; it trains the v2 models' SentencePiece tokenizers with the pinned
+`sentencepiece` itself.
 
 `gen_llama3_8b_ref.py` (the M3 exit reference, testing-strategy.md §3.16) uses the same llama.cpp
 build and PyTorch configuration, and the model file of the manifest entry
