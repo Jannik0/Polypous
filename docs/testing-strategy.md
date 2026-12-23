@@ -994,7 +994,7 @@ averaged attention output and every position predicts the same). The seeds (`qwe
 and 1006, whose references pass every check of the generator (the F16 gap rule, the quantized
 cosine, at least 10 distinct tokens): Phi-3's 1005 failed the F16 gap rule on `long`, Gemma 2's
 1006 the F16 gap rule, 1016 the quantized cosine (Q5_K_M 0.99481), 1026 and 1036 the distinct-token
-check. The greedy outputs of the `hf` references have 14 to 31 distinct tokens.
+check (owner decision on PR 245). The greedy outputs of the `hf` references have 14 to 31 distinct tokens.
 
 **Softcaps** (`gemma2_swa`'s `hf` reference, teacher-forced on the prompts): the attention logits
 reach 13.5 before the cap of 10, and the logits move by 3.5–5.0 when it is removed; the final cap
@@ -1040,8 +1040,16 @@ converter writes at the reference commit, recorded for step 2:
   llama.cpp scales the queries by `1/sqrt(head_dim)` for every Gemma 2 model but the 46-layer one
   (27B: `1/sqrt(hidden / heads)`), so the tiny model's GGUF files are a model with scale
   `1/sqrt(128)`, not the HF files' `1/sqrt(96)`, and their references say so (D4's
-  `query_pre_attn_scalar` is tested through the HF files, as `mistral_swa`'s window is; owner to
-  confirm). The window and the alternation survive: llama.cpp makes even layers sliding (swa pattern
+  `query_pre_attn_scalar` is tested through the HF files, as `mistral_swa`'s window is; owner
+  decision on PR 245). **For step 2, llama.cpp's rule at `75bfc7d`** (`src/models/gemma2.cpp`,
+  `llama_model_gemma2::load_arch_hparams`, lines 17–27; applied at line 99 as
+  `ggml_scale(Qcur, f_attention_scale)` before attention with `kq_scale` 1): the model type is
+  `27B` when `block_count` is 46 (26: 2B, 42: 9B, others unknown), and `f_attention_scale` is
+  `1/sqrt(embedding_length / head_count)` for `27B` and `1/sqrt(key_length)` otherwise. So
+  `gemma2.polyp` can take the scale from the GGUF metadata as data (`block_count`,
+  `embedding_length`, `head_count`, `key_length`), with no branch on the model in code
+  (ADR-0016). The tiny model has 4 layers: **its GGUF files can't test the 27B rule**, only the
+  `1/sqrt(key_length)` branch. The window and the alternation survive: llama.cpp makes even layers sliding (swa pattern
   2), as transformers does, with the same window rule (the last 8 positions, the query's own
   included), so `gemma2_swa`'s GGUF files are the first windowed GGUF files of the suite.
 - `Q4_K_M` and `Q5_K_M` raise the same tensors as for the v1 models to `Q6_K` (Gemma 2's four layers:
@@ -1223,7 +1231,8 @@ Why, measured on all 3 models, 6 formats and 3 prompts (`gen_llm_tiny.py --repor
   So for `gemma2_swa` a token can flip where a gap is below about 3e-2, and the F16 threshold 0.02
   leaves no margin of its own; what holds is the generator's check that llama.cpp's and the
   reference's 32 tokens are equal on every prompt (they are, with llama.cpp's smallest gaps 0.049,
-  0.031 and 0.058), so a consumer within the PyTorch tolerance gets them too (owner to confirm). All
+  0.031 and 0.058), so a consumer within the PyTorch tolerance gets them too (owner decision on
+  PR 245: the error and the 0.02 threshold as measured). All
   three models: all 32 F16 tokens agree on every prompt, smallest gaps 0.061 (`qwen2_gqa`), 0.028
   (`phi3_fused`) and 0.031 (`gemma2_swa`), cosine 1 − 3e-7 or closer. Q8_0 and k-quants: llama.cpp
   misses the reference of the same file by 0.46–0.82 (`qwen2_gqa`), 0.60–1.10 (`phi3_fused`) and
@@ -1273,6 +1282,9 @@ python tools/reference/gen_llm_tiny.py --check --torch-only                # wit
 
 The files to upload are exactly those of `fixtures/cache/llm-tiny/`, each to its model's release
 (v1: `fixtures-llm-tiny-v1`, v2: `fixtures-llm-tiny-v2`) under the last part of its manifest `url`.
+GitHub refuses release creation from cloud sessions, so `fixtures-llm-tiny-v2` is created by the
+owner's Debian reproduction of the v2 files (`--check --stage`, then the upload of its 29 v2
+assets), still to come (owner decision on PR 245, replacing D2's cloud upload).
 The manifest keeps v1's `llm-tiny-*` entries first and unchanged, then v2's. CI runs `check_fixtures.py` and the generators'
 standard-library tests, not the generator itself (§3.3: no PyTorch in CI, and llama.cpp's build takes
 minutes).

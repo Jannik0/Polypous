@@ -255,8 +255,8 @@ python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check
   (the output doesn't change).
 - **Releases.** Each model's files live on its spec's release (`ModelSpec.release`): the v1 models
   on `fixtures-llm-tiny-v1`, `qwen2_gqa`, `phi3_fused` and `gemma2_swa` on `fixtures-llm-tiny-v2`
-  (#152–#154 step 1; the cloud session that generated them may not create releases, so it is
-  created and filled from `--check --stage DIR` on a local machine). After a regeneration, upload every
+  (#152–#154 step 1; GitHub refuses releases from cloud sessions, so the owner's Debian
+  reproduction creates it from its `--check --stage DIR` output). After a regeneration, upload every
   file of `fixtures/cache/llm-tiny/<model>/` to its release under the last part of its manifest
   `url`: the GGUF files under their own names (`llama_gqa-q4_k_m.gguf`), the HF files with the model
   as a prefix (`llama_gqa-config.json`, `gemma2_swa-tokenizer.model`). `--check --stage DIR` writes
