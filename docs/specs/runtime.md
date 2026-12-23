@@ -154,6 +154,41 @@ files and the map are untrusted.
    the total bytes (the upload sizes of step 4; a declared but unused param counts with 0 bytes).
    A call without a callback or token behaves as in M1. The facade turns the callback into its
    `weights_progress` load events ([public-api.md §1.5](public-api.md#15-pretrained-models-and-text-generation-m3)).
+9. **Deferred device errors (M3, #240; owner decision P2 of #239/#240).** CubeCL reports a failed
+   device allocation only at the next read or buffer check of the buffer
+   ([upstream-findings.md](../upstream-findings.md) M3-4), so an upload that ran out of memory
+   would otherwise succeed and fail a later call. After each param's upload (all its row chunks, or
+   its float tensor after the cast), before the progress callback, the runtime checks that param's
+   buffers: one device sync (`DynTensor::check_buffers`, CubeCL's `sync_buffers` on their handles)
+   that returns any error the work writing them left. A device out-of-memory (§5, "Device out of
+   memory") ends the load with `OutOfMemory` naming the param (its `WeightUpload` error carries the
+   device), and every tensor uploaded so far, the failed one included, is freed, as for a cancelled
+   load. Any other device error there is `Backend` naming the param. On the CPU nothing is deferred:
+   the check returns at once, and a failed host allocation is reported by the upload itself.
+   **Cost:** one sync per param (291 for the 8B), which also stops the host from preparing the next
+   param while the device still copies the last one. Measured on lavapipe (release build, the 9
+   tiny-model GGUF files of `llama_mha`, `llama_gqa` and `mistral_swa`, about 30 params each, median
+   of 10 loads): 4 to 20 ms more per load (F16 files 9 to 21 ms → 18 to 33 ms, quantized ones 5 to
+   6 ms → 8 to 11 ms; without the check the load returns before the device has finished, so part of
+   the difference is work the first call waited for before); on the CPU no difference (within
+   0.5 ms of noise). The 8B's `Engine::load` on the CPU (cloud, release, median of 3, two rounds):
+   351 and 392 ms with the check, 350 and 372 ms without, within the rounds' spread (the check
+   returns at once there). The GPU cost of the 8B is measured on the reference machine (#239).
+   **Testing it** (owner decision P4): with `polypous-backend`'s `test-fault-injection` feature
+   (never in a release build), `POLYPOUS_TEST_DEVICE_MEMORY_LIMIT_MIB` (whole MiB), or
+   `polypous_backend::tensor::memory_limit::set_device_memory_limit` (bytes), sets a test-only
+   device memory limit: a budget per device over every allocation through the backend's upload and
+   fill entry points (`DynTensor::from_data`, `upload_words`, `zeros`/`ones`/`full`), counted from
+   when the limit was set, frees not subtracted. An allocation past it fails as CubeCL's
+   out-of-memory does: on a CubeCL device the allocation succeeds and the device keeps an
+   `IoError::OutOfMemory` that the next buffer check returns as CubeCL's `ServerError` and the next
+   read as the text Burn makes of it (each reported once); on the CPU the upload fails at once with
+   CubeCL's message. `crates/polypous/tests/device_oom.rs` uses it on the CPU and on lavapipe;
+   `crates/polypous-backend/tests/device_errors.rs` checks that a real CubeCL allocation error (an
+   upload past the largest buffer: `IoError::BufferTooBig`, deferred) takes the same path, through
+   a buffer check and through a read. The driver's own out-of-memory can't be forced on lavapipe (it
+   allocates host memory; the process is killed or crashes first); the 8B on the RTX 3060 shows it
+   (#239).
 
 Weights are loaded once per model and shared, read-only, by every call that doesn't give its own
 params (§3.2), and by every session (§7).
@@ -312,6 +347,7 @@ kinds of binding and device failures.
 | Missing, extra, non-float or wrong-shape weight, a quantized row length that isn't a multiple of the block size, or a weight-map entry that doesn't fit its file (§2) | `InvalidInput` |
 | Storage other than `F32`/`F16`/`BF16`, a native quantized format or a fallback type (§2 step 2) | `UnsupportedModel` |
 | A weight (or a row chunk of a quantized one, or its `f32` staging tensor) not strictly below the device's largest buffer (§2 step 4); a state entry of a session likewise (§7.1); a host buffer for a weight that can't be reserved (§2 step 4) | `OutOfMemory` |
+| A device out-of-memory (below): at a param's buffer check (§2 step 9, naming the param), a session's state allocation (§7.1), or while a call runs or reads its results (naming the node, or the read) | `OutOfMemory` |
 | Weight file can't be read (I/O) | `Io` |
 | Weight file malformed or truncated (header, offsets, index) | `InvalidInput` |
 | Binding or device check of a call (§3) | `InvalidInput` |
@@ -325,7 +361,7 @@ kinds of binding and device failures.
 | Allocating a session's state fails (§7.1) | `OutOfMemory` |
 | Out-of-range index in `core.gather`, `core.index_select` or `nn.embedding` (graph-ir.md §3.1.8) | `InvalidInput` |
 | Cancelled (§4) | `Cancelled` |
-| Backend failure while running or uploading | `Backend` |
+| Backend failure while running or uploading, other than a device out-of-memory | `Backend` |
 | A broken invariant (cycle, missing param or attribute after validation, a backend shape error after binding) | `Internal` |
 
 - **Every error raised while running a node carries the node path**: the ids of the enclosing
@@ -333,6 +369,23 @@ kinds of binding and device failures.
   `outer[1]/inner[0]/mlp`.
 - Backend errors are kept as `TensorError` values (`source()`), not only as text, so the facade
   can inspect them.
+- **Device out of memory** (owner decision P3 of #239/#240). The backend classifies every device
+  error it gets from CubeCL: `TensorError::OutOfMemory` (naming the device) or
+  `TensorError::Backend`. **By CubeCL's error variant** where the backend sees one (a buffer check,
+  §2 step 9): out of memory if the `ServerError` is, or has as a root through `Several`,
+  `Unwritten` and `IoError::StorageMappingFailed`, an `IoError::OutOfMemory` (the driver had no
+  memory: Vulkan's `VK_ERROR_OUT_OF_DEVICE_MEMORY`/`VK_ERROR_OUT_OF_HOST_MEMORY`, CUDA's
+  `CUDA_ERROR_OUT_OF_MEMORY`), an `IoError::BufferTooBig` (an allocation larger than any page the
+  device holds; §2 step 4 keeps it from happening) or a `LaunchError::OutOfMemory`. **Otherwise by
+  its message**: a read goes through Burn, which passes CubeCL's error on as text; it is out of
+  memory if the text contains one of those variants' messages as CubeCL 0.11.3 writes them
+  (`out of device memory allocating`, `can't allocate buffer of size`, `An out-of-memory error
+  happened during launch`; a unit test pins them to the variants, re-checked on a CubeCL
+  upgrade). Every other device error stays `Backend`. The runtime maps
+  `TensorError::OutOfMemory` to `OutOfMemory` wherever a `TensorError` reaches it (an upload, a
+  node, a quantized op, a read); the facade puts the device in `context.device`. Because CubeCL
+  defers the error, an out-of-memory of one node's output can surface at a later node or at the
+  read of the results; it is still `OutOfMemory`.
 - Weight errors name the tensor; binding errors name the input, state entry, symbol or node.
 - The runtime never panics on a graph, a weight file, call inputs or given params.
 
@@ -366,8 +419,11 @@ shapes' symbol, which the pipeline chooses (pipelines.md's `max_context`).
    else `OutOfMemory` naming the entry, its size and the limit. These checks run for every entry
    before anything is allocated.
 3. Every entry is allocated once, filled with zeros of its dtype (its `init`, graph-ir.md §2.5), on
-   the plan's device. If an allocation fails, the entries allocated so far are released and the
-   result is `OutOfMemory` naming the entry. State is never reallocated afterwards: a decode step
+   the plan's device, and its buffer is checked as a param's is (§2 step 9: one device sync per
+   entry, so a deferred out-of-memory is reported here and not by the first call). If an
+   allocation fails, the entries allocated so far are released and the result is `OutOfMemory`
+   naming the entry; a device error that is not out of memory (§5) is `Backend` naming the entry.
+   `reset` (§7.5) checks an entry it has to allocate again the same way. State is never reallocated afterwards: a decode step
    allocates no state ([placement.md §2](placement.md#2-placement-blocks)'s `state_bytes` counts it at creation).
 4. Every KV cache entry gets `filled = 0` (§7.3).
 

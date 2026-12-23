@@ -1,7 +1,8 @@
 //! **TEST ONLY** (feature `test-memory-queries`): what the runtime's in-place KV cache test needs
 //! to observe (runtime.md §7.2: "the device's memory use doesn't grow per decode step, and the
-//! cache buffer is the same"). Compiled only with the feature, which only dev-dependencies enable;
-//! no Burn or CubeCL type appears in a signature (ADR-0007).
+//! cache buffer is the same"), and CubeCL's memory report pool by pool for the memory diagnostic
+//! of the `llm` tests (testing-strategy.md §3.16, #239). Compiled only with the feature, which only
+//! dev-dependencies enable; no Burn or CubeCL type appears in a signature (ADR-0007).
 
 use crate::device::DeviceId;
 use crate::tensor::{DynTensor, Result};
@@ -37,7 +38,7 @@ pub struct MemoryInUse {
 pub fn memory_in_use(device: DeviceId) -> Result<Option<MemoryInUse>> {
     #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
     if device != DeviceId::Cpu {
-        let client = crate::kernel_access::cube_client_for(device)?;
+        let client = crate::kernel_access::cube_client(device)?;
         let _ = cubecl::future::block_on(client.sync());
         let report = client.memory_report(cubecl::MemoryScope::Device);
         let mut out = MemoryInUse {
@@ -48,6 +49,125 @@ pub fn memory_in_use(device: DeviceId) -> Result<Option<MemoryInUse>> {
             out.pools += stream.pools.usage().bytes_in_use;
             for aux in &stream.auxiliary {
                 out.auxiliary += aux.pools.usage().bytes_in_use;
+            }
+        }
+        return Ok(Some(out));
+    }
+    crate::tensor::resolve(device)?;
+    Ok(None)
+}
+
+/// One memory pool of a CubeCL device's memory report (`MemoryScope::Device`), after the queued
+/// work has finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolMemory {
+    /// The stream whose memory holds the pool (CubeCL keeps pools per stream).
+    pub stream: u64,
+    /// `pools` for the memory that holds tensors, else the name CubeCL gives an auxiliary memory
+    /// (staging buffers for reads, uniform buffers of launches).
+    pub memory: String,
+    /// `dynamic[i]` (in CubeCL's routing order), `persistent` or `dedicated`.
+    pub pool: String,
+    /// The pool's kind as CubeCL reports it: `sliced`, `adaptive`, `exclusive`, `direct` or
+    /// `persistent`.
+    pub kind: &'static str,
+    /// The size of the pool's pages, where the kind has one: a sliced or adaptive pool's page
+    /// size, an exclusive pool's largest allocation. `None` for `direct` and `persistent`, whose
+    /// allocations are sized to each request.
+    pub page_size: Option<u64>,
+    /// The largest allocation a sliced pool accepts (`None` for the other kinds).
+    pub max_slice: Option<u64>,
+    /// Device allocations (pages) the pool holds.
+    pub pages: u64,
+    /// The most pages it held at once.
+    pub pages_peak: u64,
+    /// Bytes the pool holds from the driver.
+    pub reserved: u64,
+    /// Bytes of live allocations in it.
+    pub in_use: u64,
+    /// Padding of the live allocations (alignment).
+    pub padding: u64,
+    /// Live allocations.
+    pub allocations: u64,
+    /// The largest single allocation the pool ever served, in requested bytes.
+    pub largest_alloc: u64,
+}
+
+/// [`memory_report`]'s result: every pool of every stream, the empty ones included.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MemoryReport {
+    /// The tensor pools (`memory == "pools"`) and the auxiliary memories' pools, stream by
+    /// stream.
+    pub pools: Vec<PoolMemory>,
+}
+
+impl MemoryReport {
+    /// Reserved and in-use bytes over the tensor pools (`auxiliary: false`) or over the
+    /// auxiliary memories (`true`).
+    pub fn totals(&self, auxiliary: bool) -> (u64, u64) {
+        self.pools
+            .iter()
+            .filter(|p| (p.memory != "pools") == auxiliary)
+            .fold((0, 0), |(r, u), p| (r + p.reserved, u + p.in_use))
+    }
+}
+
+/// CubeCL's memory report of `device` (`Client::memory_report(MemoryScope::Device)`) after the
+/// queued work has finished, pool by pool; `None` on the CPU.
+pub fn memory_report(device: DeviceId) -> Result<Option<MemoryReport>> {
+    #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+    if device != DeviceId::Cpu {
+        let client = crate::kernel_access::cube_client(device)?;
+        let _ = cubecl::future::block_on(client.sync());
+        let report = client.memory_report(cubecl::MemoryScope::Device);
+        let mut out = MemoryReport::default();
+        for stream in &report.streams {
+            let id = stream.stream.value;
+            let mut add = |memory: &str, pools: &cubecl::MemoryPoolsReport| {
+                let named = pools
+                    .dynamic
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (format!("dynamic[{i}]"), p))
+                    .chain([
+                        ("persistent".to_string(), &pools.persistent),
+                        ("dedicated".to_string(), &pools.dedicated),
+                    ]);
+                for (pool, p) in named {
+                    let (kind, page_size, max_slice) = match p.kind {
+                        cubecl::MemoryPoolKind::Sliced {
+                            page_size,
+                            max_slice_size,
+                        } => ("sliced", Some(page_size), Some(max_slice_size)),
+                        cubecl::MemoryPoolKind::Adaptive { page_size, .. } => {
+                            ("adaptive", Some(page_size), None)
+                        }
+                        cubecl::MemoryPoolKind::Exclusive { max_alloc_size } => {
+                            ("exclusive", Some(max_alloc_size), None)
+                        }
+                        cubecl::MemoryPoolKind::Direct => ("direct", None, None),
+                        cubecl::MemoryPoolKind::Persistent => ("persistent", None, None),
+                    };
+                    out.pools.push(PoolMemory {
+                        stream: id,
+                        memory: memory.to_string(),
+                        pool,
+                        kind,
+                        page_size,
+                        max_slice,
+                        pages: p.pages,
+                        pages_peak: p.pages_peak,
+                        reserved: p.usage.bytes_reserved,
+                        in_use: p.usage.bytes_in_use,
+                        padding: p.usage.bytes_padding,
+                        allocations: p.usage.number_allocs,
+                        largest_alloc: p.largest_alloc,
+                    });
+                }
+            };
+            add("pools", &stream.pools);
+            for aux in &stream.auxiliary {
+                add(&aux.name, &aux.pools);
             }
         }
         return Ok(Some(out));

@@ -11,9 +11,13 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use std::time::Instant;
+
+use polypous::text::TextEvent;
 use polypous::{
-    CancellationToken, DeviceInfo, DeviceKind, Dim, Dtype, Engine, EngineConfig, Error, Model,
-    NamedTensor, TensorData, tensor_file,
+    CancellationToken, DeviceInfo, DeviceKind, Dim, Dtype, Engine, EngineConfig, Error, LoadEvent,
+    LoadOptions, Model, ModelSource, NamedTensor, TensorData, TextRequest, TextSessionOptions,
+    tensor_file,
 };
 use serde_json::{Value, json};
 
@@ -373,4 +377,354 @@ impl Memory {
 /// Seconds, for the speed lines.
 pub fn secs(d: std::time::Duration) -> f64 {
     d.as_secs_f64()
+}
+
+// ---- one device per child process (testing-strategy.md §3.16, #239) ----
+
+/// Set in a child process of [`run_in_children`]: the JSON of the [`DeviceInfo`] it tests, as the
+/// parent probed it.
+pub const CHILD_DEVICE_VAR: &str = "POLYPOUS_LLM_CHILD_DEVICE";
+
+/// Replaces a test's child timeout, in seconds.
+pub const CHILD_TIMEOUT_VAR: &str = "POLYPOUS_LLM_CHILD_TIMEOUT_S";
+
+/// The device this process tests, if it is a child of [`run_in_children`].
+pub fn child_device() -> Option<DeviceInfo> {
+    let json = std::env::var(CHILD_DEVICE_VAR).ok()?;
+    Some(serde_json::from_str(&json).unwrap_or_else(|e| panic!("{CHILD_DEVICE_VAR}: {e}")))
+}
+
+/// An engine whose only device is `device`, as the parent probed it: no probe runs, and no other
+/// device is opened in this process.
+pub fn engine_for(device: &DeviceInfo) -> Engine {
+    // The parent chose the device (a software rasterizer only where its test asked for one).
+    let config = json!({
+        "probe_report": { "devices": [device], "isolated": true },
+        "software_rasterizers": true
+    });
+    Engine::new(EngineConfig::from_json(&config.to_string()).unwrap()).unwrap()
+}
+
+/// What one child process did.
+pub struct Child {
+    pub device: DeviceInfo,
+    /// Exited with success.
+    pub passed: bool,
+    /// Stopped after the timeout.
+    pub timed_out: bool,
+    /// The exit status, as text.
+    pub status: String,
+    pub duration: std::time::Duration,
+    /// Every line it printed (stdout and stderr).
+    pub lines: Vec<String>,
+}
+
+/// The timeout of a child: `default`, or [`CHILD_TIMEOUT_VAR`].
+pub fn child_timeout(default: std::time::Duration) -> std::time::Duration {
+    std::env::var(CHILD_TIMEOUT_VAR)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .map_or(default, std::time::Duration::from_secs)
+}
+
+/// Runs the test `test` of this binary once per device, each in its own child process with the
+/// device in [`CHILD_DEVICE_VAR`], one after the other. Each child's lines are echoed as they
+/// come and collected; a child still running after `timeout` is killed, counts as failed, and
+/// its last lines are printed again. Prints a `CHILD` line per device.
+pub fn run_in_children(
+    test: &str,
+    devices: &[DeviceInfo],
+    timeout: std::time::Duration,
+) -> Vec<Child> {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+    let exe = std::env::current_exe().unwrap();
+    let mut out = Vec::new();
+    for device in devices {
+        let started = std::time::Instant::now();
+        let mut child = Command::new(&exe)
+            .args([
+                "--exact",
+                test,
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_DEVICE_VAR, serde_json::to_string(device).unwrap())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let readers: Vec<_> = [
+            Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
+            Box::new(child.stderr.take().unwrap()),
+        ]
+        .into_iter()
+        .map(|pipe| {
+            let lines = Arc::clone(&lines);
+            std::thread::spawn(move || {
+                for line in BufReader::new(pipe).lines() {
+                    let Ok(line) = line else { break };
+                    eprintln!("{line}");
+                    lines
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(line);
+                }
+            })
+        })
+        .collect();
+        let (status, timed_out) = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break (status.to_string(), false);
+            }
+            if started.elapsed() >= timeout {
+                let _ = child.kill();
+                let status = child
+                    .wait()
+                    .map_or_else(|e| e.to_string(), |s| s.to_string());
+                break (status, true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        };
+        let passed = !timed_out && status.contains("exit status: 0");
+        for reader in readers {
+            let _ = reader.join();
+        }
+        let duration = started.elapsed();
+        let lines = std::mem::take(&mut *lines.lock().unwrap_or_else(PoisonError::into_inner));
+        if timed_out {
+            eprintln!(
+                "CHILD {} TIMEOUT: stopped after {:.0} s (limit {:.0} s, {CHILD_TIMEOUT_VAR} changes it); its last lines:",
+                device.id,
+                secs(duration),
+                secs(timeout)
+            );
+            for line in lines.iter().rev().take(20).rev() {
+                eprintln!("  | {line}");
+            }
+        }
+        eprintln!(
+            "CHILD {}: {}, {status}, {:.1} s",
+            device.id,
+            if passed { "passed" } else { "FAILED" },
+            secs(duration)
+        );
+        out.push(Child {
+            device: device.clone(),
+            passed,
+            timed_out,
+            status,
+            duration,
+            lines,
+        });
+    }
+    out
+}
+
+/// The parent's result over `children`, as before the child processes: a failed or timed-out
+/// checked device fails the test; an integrated GPU is information only (#129 D3).
+pub fn assert_children(name: &str, children: &[Child]) {
+    let failed: Vec<String> = children
+        .iter()
+        .filter(|c| !c.passed && !information_only(&c.device))
+        .map(|c| {
+            format!(
+                "{} {}: {}{}",
+                c.device.id,
+                if c.timed_out { "timed out" } else { "failed" },
+                c.status,
+                attribution(&c.device)
+            )
+        })
+        .collect();
+    eprintln!(
+        "{name}: {} device(s) in child processes, {:.1} s",
+        children.len(),
+        children.iter().map(|c| secs(c.duration)).sum::<f64>()
+    );
+    assert!(
+        failed.is_empty(),
+        "{} device(s) failed (their lines are above):\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+// ---- the device-memory diagnostic (testing-strategy.md §3.16, #239 step 1) ----
+
+/// The backend's id of a facade device (the same JSON form).
+fn backend_id(device: &DeviceInfo) -> polypous_backend::device::DeviceId {
+    serde_json::from_value(serde_json::to_value(device.id).unwrap()).unwrap()
+}
+
+/// The pool totals of `device` for a `MEMORY` line, and its non-empty pools, one `MEMORY_POOL`
+/// line each.
+fn memory_now(device: &DeviceInfo, stage: &str) -> (String, Vec<String>) {
+    let report = match polypous_backend::test_queries::memory_report(backend_id(device)) {
+        Ok(Some(r)) => r,
+        Ok(None) => return ("no CubeCL memory report (CPU)".into(), Vec::new()),
+        Err(e) => return (format!("memory report failed: {e}"), Vec::new()),
+    };
+    let (pr, pu) = report.totals(false);
+    let (ar, au) = report.totals(true);
+    let pages: u64 = report.pools.iter().map(|p| p.pages).sum();
+    let totals = format!(
+        "pools reserved {pr} in_use {pu}, auxiliary reserved {ar} in_use {au}, pages {pages} (MiB: pools {:.1}/{:.1}, auxiliary {:.1}/{:.1})",
+        pr as f64 / 1048576.0,
+        pu as f64 / 1048576.0,
+        ar as f64 / 1048576.0,
+        au as f64 / 1048576.0
+    );
+    let opt = |v: Option<u64>| v.map_or("-".to_string(), |v| v.to_string());
+    let pools = report
+        .pools
+        .iter()
+        .filter(|p| p.reserved > 0 || p.pages > 0 || p.in_use > 0)
+        .map(|p| {
+            format!(
+                "MEMORY_POOL {} {stage}: stream {} {}/{} {} page_size {} max_slice {} pages {} (peak {}) reserved {} in_use {} padding {} allocations {} largest {}",
+                device.id,
+                p.stream,
+                p.memory,
+                p.pool,
+                p.kind,
+                opt(p.page_size),
+                opt(p.max_slice),
+                p.pages,
+                p.pages_peak,
+                p.reserved,
+                p.in_use,
+                p.padding,
+                p.allocations,
+                p.largest_alloc
+            )
+        })
+        .collect();
+    (totals, pools)
+}
+
+/// Prints a `MEMORY` line of `stage` (with `what` after the stage) and, if `pools`, the
+/// `MEMORY_POOL` lines; collects them in `log`.
+fn memory_line(log: &mut Vec<String>, device: &DeviceInfo, stage: &str, what: &str, pools: bool) {
+    let (totals, details) = memory_now(device, stage);
+    let line = format!("MEMORY {} {stage}{what}: {totals}", device.id);
+    eprintln!("{line}");
+    log.push(line);
+    if pools {
+        for l in details {
+            eprintln!("{l}");
+            log.push(l);
+        }
+    }
+}
+
+/// The memory diagnostic of #239 on one device (testing-strategy.md §3.16, "The memory
+/// diagnostic"): loads `source` with `options`, printing the pool totals after every param's
+/// upload, then generates two tokens of `prompt` (context `max_context`), printing the totals and
+/// every pool after the prefill and after the first decode step. Never fails for lack of memory:
+/// an error of the load or the run is printed (`MEMORY_ERROR`) with the memory at that point,
+/// and the diagnostic ends. The lines, in order.
+pub fn memory_diagnostic(
+    engine: &Engine,
+    device: &DeviceInfo,
+    source: ModelSource,
+    mut options: LoadOptions,
+    prompt: &str,
+    max_context: u64,
+) -> Vec<String> {
+    let mut log = Vec::new();
+    let header = format!(
+        "MEMORY {} device: {} ({:?}), dedicated_memory {:?}, free_memory {:?}, max_buffer_size {:?}",
+        device.id,
+        device.name,
+        device.kind,
+        device.dedicated_memory,
+        device.free_memory,
+        device.capabilities.max_buffer_size
+    );
+    eprintln!("{header}");
+    log.push(header);
+    memory_line(&mut log, device, "start", "", true);
+    options.device = Some(device.id);
+    let mut last_done = 0u64;
+    let started = Instant::now();
+    let loaded = engine.load(source, options, &CancellationToken::new(), |event| {
+        if let LoadEvent::WeightsProgress {
+            param,
+            tensor,
+            params_done,
+            params_total,
+            bytes_done,
+            ..
+        } = &event
+        {
+            let bytes = bytes_done - last_done;
+            last_done = *bytes_done;
+            let what = format!(
+                " {params_done}/{params_total} {param} ({}) {bytes} B",
+                tensor.as_deref().unwrap_or("-")
+            );
+            memory_line(&mut log, device, "param", &what, false);
+        }
+    });
+    let model = match loaded {
+        Ok(model) => model,
+        Err(e) => {
+            let line = format!(
+                "MEMORY_ERROR {} load ({}): {} [tensor {:?}, device {:?}]",
+                device.id, e.kind, e.message, e.context.tensor, e.context.device
+            );
+            eprintln!("{line}");
+            log.push(line);
+            memory_line(&mut log, device, "after_failed_load", "", true);
+            return log;
+        }
+    };
+    let what = format!(" ({:.1} s)", secs(started.elapsed()));
+    memory_line(&mut log, device, "after_load", &what, true);
+    let run = (|| -> Result<(), Error> {
+        let chat = model.text_generation()?;
+        let session = chat.new_session(TextSessionOptions {
+            max_context: Some(max_context),
+            ..TextSessionOptions::default()
+        })?;
+        memory_line(&mut log, device, "after_session", "", true);
+        let mut request = TextRequest::prompt(prompt);
+        request.temperature = Some(0.0);
+        request.max_tokens = Some(Some(2));
+        let mut tokens = 0;
+        session.generate(request, &CancellationToken::new(), |event| match event {
+            TextEvent::PromptProcessed { prompt_tokens, .. } => {
+                let what = format!(" ({prompt_tokens} prompt tokens)");
+                memory_line(&mut log, device, "after_prefill", &what, true);
+            }
+            TextEvent::Token { .. } => {
+                tokens += 1;
+                // The first token comes from the prefill's logits, the second from the first
+                // decode step.
+                if tokens == 2 {
+                    memory_line(&mut log, device, "after_first_decode", "", true);
+                }
+            }
+            _ => {}
+        })?;
+        session.close();
+        Ok(())
+    })();
+    if let Err(e) = run {
+        let line = format!(
+            "MEMORY_ERROR {} run ({}): {} [node {:?}, device {:?}]",
+            device.id, e.kind, e.message, e.context.node, e.context.device
+        );
+        eprintln!("{line}");
+        log.push(line);
+        memory_line(&mut log, device, "after_failed_run", "", true);
+    }
+    model.close();
+    memory_line(&mut log, device, "after_close", "", false);
+    log
 }

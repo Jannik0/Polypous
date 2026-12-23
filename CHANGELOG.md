@@ -7,6 +7,17 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- A device-memory diagnostic for #239 (testing-strategy.md §3.16, "The memory diagnostic"):
+  `llm_llama3_8b_memory_diagnostic_on_gpus` prints CubeCL's pools (reserved and in-use bytes, page
+  sizes, pages) after every param of the 8B's load, after the first prompt's prefill and its first
+  decode step; `memory_diagnostic_of_a_tiny_model_on_gpus` runs it on a tiny model in the lavapipe
+  job. `polypous-backend`'s test-only `test_queries::memory_report` gives the pools.
+- `weights_progress` load events name the param and its file tensor (`param`, `tensor`;
+  public-api.md §1.5).
+- A test-only device memory limit (`POLYPOUS_TEST_DEVICE_MEMORY_LIMIT_MIB`, `polypous-backend`'s
+  `test-fault-injection`; runtime.md §2 step 9) and `crates/polypous/tests/device_oom.rs`, which
+  forces an out-of-memory during a load, a session's creation and a generation on the CPU and on
+  lavapipe.
 - The M3 exit tests (#151 part B, testing-strategy.md §3.13, §3.16; `#[ignore = "llm"]`, named
   `llm_*`): Llama-3-8B-Instruct Q4_K_M against llama.cpp and its f64 reference on the CPU and every
   GPU (`crates/polypous/tests/llama3_8b.rs`, with tokens/s and peak memory), the 8B from its HF
@@ -663,6 +674,14 @@ All notable changes to Polypous are documented here. The format follows
   budget and sidecars (`tools/ci/check_fixtures.py`) in the "Dependency boundary" job.
 
 ### Changed
+- The GPU `llm` tests run each device in its own child process (the test binary re-run with
+  `POLYPOUS_LLM_CHILD_DEVICE`), stopped after a timeout (`POLYPOUS_LLM_CHILD_TIMEOUT_S`) (#239,
+  testing-strategy.md §3.16). The result is the same: checked devices fail the test, an integrated
+  GPU is information only.
+- **Breaking (facade, Rust only):** `LoadEvent::WeightsProgress` has the fields `param` and
+  `tensor`; code that matches its fields without `..` needs them. The JSON only gains fields.
+- **Breaking (backend):** `TensorError` has a new variant `OutOfMemory` (the enum is
+  `#[non_exhaustive]`).
 - **Breaking (facade):** `ModelInfo::params` holds `ParamSpec`s (a `TensorSpec` with `storage` and
   `quantized`) instead of `TensorSpec`s, and `ModelInfo` has the fields `definition` and `task`
   (null for `Engine::load_graph`); the JSON only gains fields (#150 part A).
@@ -747,6 +766,13 @@ All notable changes to Polypous are documented here. The format follows
   (parsing a `Value` from untrusted input can overflow the stack). Same license (MIT OR Apache-2.0).
 
 ### Fixed
+- A device that runs out of memory while a model's weights upload ends `Engine::load` with
+  `OutOfMemory` naming the param's tensor and the device, and frees what was uploaded (#240,
+  runtime.md §2 step 9). Before, the load succeeded and the first `generate` failed with `Backend`
+  (CubeCL reports a failed allocation only at the next read, M3-4). A device out-of-memory during a
+  call, a session's state allocation or the read of the logits is `OutOfMemory` too, by CubeCL's
+  error variant where the backend sees one and otherwise by its message (runtime.md §5); every
+  other device error stays `Backend`.
 - `polyp devices` prints the device id that `--device` takes, in a new `ID` column in place of
   `BACKEND` (`cuda:0`, `vulkan:discrete_gpu:0`, `vulkan:integrated_gpu:0`, `cpu`), as public-api.md
   §1.2 says. Before, the table showed only the backend, so the ids had to be guessed (found in the

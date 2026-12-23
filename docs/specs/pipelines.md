@@ -914,7 +914,7 @@ Every error is a `polypous::Error` (public-api.md §2 rule 7); `context.operatio
 | Empty prompt; prompt longer than the context (§2.6.2) | `InvalidInput` | `details`: the counts |
 | The session is busy, closed, or its model is closed | `InvalidInput` | |
 | A NaN or `+∞` logit, or every logit `−∞` (§2.5) | `Internal` | `details`: the id and the step. The session is reset |
-| A failed session call | the runtime's kind (runtime.md §5) | `node`, `device`. After `Backend`, `OutOfMemory`, `Internal` the session is reset |
+| A failed session call, the upload of its inputs or the read of its logits | the runtime's kind (runtime.md §5); for the upload and the read, `OutOfMemory` for a device out-of-memory (runtime.md §5, "Device out of memory") and `Backend` for every other device error | `node`, `device`. After `Backend`, `OutOfMemory`, `Internal` the session is reset |
 | The tokenizer's split pattern exceeds its scan budget (§2.3.9) | `UnsupportedModel` | `details`: the pattern and its source (the definition's `pre_tokenizers` entry or `tokenizer.json`) |
 | A panic inside a component | `Internal` | `details` |
 

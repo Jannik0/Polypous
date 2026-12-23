@@ -23,12 +23,14 @@ vulkan = ["burn/vulkan", "dep:cubecl", "cubecl/vulkan"]
 # CubeCL wgpu runtime pinned to Metal (MSL). macOS only.
 metal = ["burn/metal", "dep:cubecl", "cubecl/metal"]
 # TEST ONLY: fault injection for the prober and the in-process fallback (crash, hang, malformed
-# output, fake devices, fingerprint override; src/probe/faults.rs). Enabled only through
-# dev-dependencies (polypous-cli's tests), never in a release build. See placement.md §1,
+# output, fake devices, fingerprint override; src/probe/faults.rs), and the device memory limit
+# (src/tensor/memory_limit.rs, runtime.md §2 step 9). Enabled only through dev-dependencies
+# (polypous-cli's and polypous's tests), never in a release build. See placement.md §1,
 # "Testing the prober".
 test-fault-injection = []
-# TEST ONLY: `test_queries`, the buffer identity of a tensor and the memory a device has in use,
-# for the runtime's in-place KV cache test (runtime.md §7.2). Enabled only by dev-dependencies.
+# TEST ONLY: `test_queries`, the buffer identity of a tensor, the memory a device has in use and
+# CubeCL's memory report pool by pool, for the runtime's in-place KV cache test (runtime.md §7.2)
+# and the memory diagnostic of the `llm` tests (#239). Enabled only by dev-dependencies.
 test-memory-queries = []
 
 [dependencies]

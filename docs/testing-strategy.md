@@ -1155,8 +1155,10 @@ above: the f32-cache one for `f64_kvf32`, the f16-cache one for `f64_kvf16`. Imp
 `ids`; the rows as above (prefill, 31 teacher-forced decode steps, the prompt token by token); the
 greedy tokens through the argmax rule above, with the reference's top-1/top-2 gap and
 `max|expected|` taken over the stored ids (they hold the reference's top-8 of every row). It runs
-on `cpu` and, with the `cuda` or `vulkan` feature, on every available GPU device, one model at a
-time; an integrated GPU is information only (#129 D3). **On a GPU where the load or a run fails with
+on `cpu` and, with the `cuda` or `vulkan` feature, on every available GPU device, each in its own
+child process (§3.16, "One process per device"; a child's timeout is 40 min, about 3 times the 2
+runs' 276 `Model::run` calls and 2 loads on the slowest device, estimated from the Iris Xe's 8B
+rates); an integrated GPU is information only (#129 D3). **On a GPU where the load or a run fails with
 `ErrorKind::OutOfMemory`** (BF16 widened to f32 is about 4.9 GB, #151 D5) the run prints an
 `OUT_OF_MEMORY` line and the device's `SUMMARY` line counts it as `out_of_memory`, neither passed nor
 failed: a known limitation until M4's placement, the tolerances and compute dtype unchanged. Any
@@ -1769,8 +1771,8 @@ The test reads every number from the fixtures (`suite.json`'s `rule`, each case'
 each f64 case's `cosine_min`). A missing model file fails it with the fetch command (#151 D4: the
 `llm` tests never pass silently, unlike the tiny models' `SKIPPED`). `cpu` runs in
 `llm_llama3_8b_matches_llama_cpp_on_the_cpu`; with the `cuda` or `vulkan` feature,
-`llm_llama3_8b_matches_llama_cpp_on_gpus` runs every available CUDA and Vulkan device one at a time
-(each model is closed before the next device opens: one 8B model in memory), `cuda:0` with the same
+`llm_llama3_8b_matches_llama_cpp_on_gpus` runs every available CUDA and Vulkan device one at a time,
+each in its own child process (below, "One process per device"), `cuda:0` with the same
 checks (a failure prints its values, is attributed to #64 and fails the test) and an integrated GPU
 as information only (#129 D3). Each prompt prints a line with its tokens, both cosines (and
 1 − cos), the clear-ranks sets and the top-5 overlap; each device a `PERF` line (the load's wall
@@ -1785,6 +1787,65 @@ identical; cosine with llama.cpp 0.999112 (`counting`), 0.998795 (`alphabet`), 0
 2.5e-8 and 4.2e-9; the clear ranks equal and the top-5 overlap 5 on all three. The whole test takes
 91 to 94 s there (two runs; PERF line: load 0.5 s, prefill 4.4 tokens/s, decode 1.6 to 1.7 tokens/s,
 peak resident memory 4.52 GiB). `nightly.yml` runs it every day (§5).
+
+**One process per device** (#239; #241 hung a process that ran every GPU in turn). The GPU `llm`
+tests (`llm_llama3_8b_matches_llama_cpp_on_gpus`, `llm_llama3_8b_memory_diagnostic_on_gpus`,
+`llm_llama32_1b_matches_transformers_on_gpus`) and the tiny model's memory diagnostic run every
+device in its own child process (`tests/common/llm.rs`, `run_in_children`): the parent probes the
+devices (in its isolated prober, so it opens none itself), then re-runs its own test binary once per
+device, one after the other, with `--exact <test> --ignored --nocapture --test-threads=1` and the
+device's `DeviceInfo` as JSON in `POLYPOUS_LLM_CHILD_DEVICE`. The child builds an engine from that one
+device (no probe; no other device is opened in it) and runs the device's part. The parent echoes the
+child's lines as they come, collects them, its exit status and duration, and prints
+`CHILD <device>: passed|FAILED, <exit status>, <seconds> s`. A child still running after the test's
+timeout is killed and fails its device; the parent prints `CHILD <device> TIMEOUT` and the child's
+last 20 lines again. The timeouts come from the measured rates (docs/status.md): the 8B test takes
+about 12 min on the slowest device of the Windows runs (the Iris Xe, 0.17 decode tokens/s for
+3 × 32 tokens), so its timeout is 40 min (about 3 times); the diagnostic does one prefill and one
+decode step after the load, 20 min; the tiny model's diagnostic 5 min. `POLYPOUS_LLM_CHILD_TIMEOUT_S`
+replaces a test's timeout. The result is the same as with one process: a failed or timed-out checked
+device fails the test, an integrated GPU is information only, and the device lines (`ok`, `FAILED`,
+`PERF`, `SUMMARY`) are the child's. Two devices in one process stay #241's reproduction, not these
+tests'.
+
+**The memory diagnostic** (#239 step 1, owner decision P1). `llm_llama3_8b_memory_diagnostic_on_gpus`
+(`#[ignore = "llm"]`) loads the 8B as the exit test does (f32 compute, f16 KV cache, context 512) on
+each available GPU device, in its own child process, and generates two tokens of the first selected
+prompt; `memory_diagnostic_of_a_tiny_model_on_gpus` (`tests/memory_diagnostic.rs`,
+`#[ignore = "gpu"]`, so the lavapipe job runs it) does the same with `llama_gqa`'s Q4_K_M file and
+also checks the lines. It reads CubeCL's memory report (`MemoryScope::Device`, every stream) through
+the backend's test-only `test_queries::memory_report`, after the queued work has finished (one device
+sync per line). It never fails for lack of memory: an error of the load or the run is printed and the
+diagnostic ends; only a crash or a timeout fails a device. The lines, all with byte counts:
+- `MEMORY <device> device: <name> (<kind>), dedicated_memory …, free_memory …, max_buffer_size …`:
+  the probe's numbers.
+- `MEMORY <device> <stage><what>: pools reserved R in_use U, auxiliary reserved R in_use U, pages N
+  (MiB: …)`: the totals. `pools` are the memories that hold tensors (every dynamic pool, the
+  persistent pool of the quantized weights, the dedicated allocations), `auxiliary` the memories
+  CubeCL keeps beside them (Vulkan: `Staging CPU Memory` for reads, `Uniform GPU Memory` for kernel
+  launches). `reserved` is what the pools hold from the driver, `in_use` the live allocations in it;
+  `reserved − in_use` is held but unused. `pages` counts device allocations over every pool. Stages:
+  `start`; `param` once per param with ` <i>/<n> <param> (<file tensor>) <bytes> B` (the param's
+  upload bytes, runtime.md §2 step 4; 0 for an unused one), after its upload and buffer check;
+  `after_load` (with the load's seconds), `after_session` (the KV caches allocated),
+  `after_prefill` (the `prompt_processed` event), `after_first_decode` (the second `token` event:
+  the first token comes from the prefill's logits), `after_close`.
+- `MEMORY_POOL <device> <stage>: stream S <memory>/<pool> <kind> page_size P max_slice M pages N
+  (peak K) reserved R in_use U padding D allocations A largest L`: every pool that holds anything, at
+  `start`, `after_load`, `after_session`, `after_prefill`, `after_first_decode` and after a failure.
+  `<memory>` is `pools` or an auxiliary memory's name; `<pool>` is `dynamic[i]` (CubeCL's routing
+  order), `persistent` or `dedicated`; `<kind>` is CubeCL's (`sliced`, `adaptive`, `exclusive`,
+  `direct`, `persistent`); `page_size` is a sliced or adaptive pool's page size or an exclusive
+  pool's largest allocation (`-` for `direct` and `persistent`, which size each allocation to its
+  request); `largest` is the largest allocation the pool ever served.
+- `MEMORY_ERROR <device> load|run (<kind>): <message> [tensor …|node …, device …]`, then the totals
+  and pools as `after_failed_load` or `after_failed_run`.
+
+How to read them for #239: the `param` lines show where `reserved` grows faster than `in_use` (pages
+larger than the allocations they serve) and which param ends the load; `after_load` against the sum
+of the `param` bytes shows what the pools hold beyond the weights; the auxiliary totals and the
+growth from `after_load` to `after_first_decode` show the run's own memory. The device's own count
+(`nvidia-smi`, a driver budget) is outside these lines: compare it by hand.
 
 The 8B from the publisher's HF safetensors (#129 D2, #151 D4) is `llm_llama3_8b_hf_weights_validate`
 in the same file: `polypous::polyp::validate` of `polyps/llama.polyp` against the directory
