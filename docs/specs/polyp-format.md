@@ -781,7 +781,8 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   (§8.2); GGUF files have no window key, so a GGUF loads as full attention, which is what llama.cpp
   does with them (testing-strategy.md §3.13). The two attention variants are those of the previous
   item.
-- **Qwen2 and Qwen2.5** (`qwen2.polyp`, #152): `match` GGUF `general.architecture` `qwen2` and HF
+- **Qwen2 and Qwen2.5** (`qwen2.polyp`, #152; the window, RoPE-scaling and `vocab` rules below are
+  owner decisions on PR 246): `match` GGUF `general.architecture` `qwen2` and HF
   `model_type` `qwen2` (neither is Llama's or Mistral's, so the definitions never select each
   other's files; Qwen2-MoE and Qwen2-VL have other values and aren't matched). The `q`/`k`/`v`
   projections have biases (`nn.linear`'s `bias`, GGUF `blk.{i}.attn_q.bias`, HF
