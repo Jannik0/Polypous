@@ -770,7 +770,7 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   paired. A GGUF file's `gemma2.attention.sliding_window_pattern` must be absent or `2` (llama.cpp's
   default for Gemma 2: even layers sliding), else `check_failed`; transformers' `layer_types` can't
   be checked (expressions have no string arrays, §5.3), and every Gemma 2 checkpoint has the
-  default alternation.
+  default alternation: a known limitation, #248.
 - **Attributes that exist only in some models** (Mistral v0.1's sliding window, Qwen2's optional
   window): the Graph IR rejects `window` without `mask: "sliding"`, so the template has two
   attention nodes, one with `"when": "sliding_window > 0"` and one with `"when": "sliding_window == 0"`,
@@ -797,7 +797,8 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   (`block_count` 46 is its 27B type; testing-strategy.md §3.13), as data:
   `"default": "${source() == 'gguf' ? (n_layers == 46 ? hidden // n_heads : head_dim) : 0}"`,
   with the check `query_pre_attn_scalar > 0`, so a `config.json` without the key is `check_failed`
-  rather than a guessed scale.
+  rather than a guessed scale (owner decision on PR 247; the 46-layer branch is tested only on a
+  patched GGUF header).
 - **Gemma 2's other values** (`gemma2.polyp`, #153). GGUF keys that llama.cpp reads as optional
   get llama.cpp's defaults, so a file loads as llama.cpp loads it: `attention.sliding_window` 4096,
   `attn_logit_softcapping` 50, `final_logit_softcapping` 30, `rope.freq_base` 10000 and
@@ -805,14 +806,14 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   give `sliding_window`, `attn_logit_softcapping`, `final_logit_softcapping` and
   `query_pre_attn_scalar` (each with a `default` that a check rejects: an absent or null key is
   `check_failed` naming it; transformers treats a null softcap as none, which the definition doesn't
-  express, and every Gemma 2 checkpoint has all four). Also checked: `hidden_activation` is
+  express, and every Gemma 2 checkpoint has all four; owner decision on PR 247). Also checked: `hidden_activation` is
   `gelu_pytorch_tanh` and the RoPE has no scaling. The attention softcap is
   `transformer.attention`'s `softcap`, the final one `core.div`, `core.tanh`, `core.mul` with a
   `[1]` constant (graph-ir.md §3.4.3), and the embedding is multiplied by a `[1]` constant
   `${sqrt(hidden)}` (`float`, so rounded to the compute dtype as transformers' `normalizer`). The
   output projection is the embedding from GGUF (llama.cpp always ties Gemma 2) and when
   `config.json`'s `tie_word_embeddings` is true or absent (transformers' default); then a stored
-  `lm_head.weight` is ignored (§10.5), as transformers ignores it.
+  `lm_head.weight` is ignored (§10.5), as transformers ignores it (owner decision on PR 247).
 - **Gemma's `1 + w` norm weights:** transformers' checkpoints store `w`, llama.cpp's GGUF files
   store `1 + w` already. The HF rule adds 1 (`"hf_transform": [{ "kind": "add", "value": 1 }]`,
   §10.3); the GGUF rule has no transform.
