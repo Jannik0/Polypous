@@ -318,3 +318,75 @@ fn both_definitions_validate_on_the_tiny_models() {
         assert_eq!(report["model"]["matched"], *matched, "{}", model.display());
     }
 }
+
+/// `polyps/phi3.polyp` passes `polyp validate` without `--weights`, and with `--weights` on the
+/// tiny Phi-3 model `phi3_fused` (#154): its HF directory and every GGUF file, all matched; and
+/// `config_longrope.json` as the HF directory's `config.json` is invalid (exit 3), with the
+/// definition's check naming the RoPE scaling type (#129 D7).
+#[test]
+fn phi3_validates_on_its_tiny_model() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let phi3 = root.join("polyps/phi3.polyp");
+    let out = polyp(&["validate", phi3.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let model = root.join("fixtures/cache/llm-tiny/phi3_fused");
+    let mut runs: Vec<PathBuf> = ["f16", "q8_0", "q4_k_m", "q5_k_m", "q6_k"]
+        .iter()
+        .map(|t| model.join(format!("phi3_fused-{t}.gguf")))
+        .collect();
+    runs.push(model.clone());
+    if runs
+        .iter()
+        .any(|p| !p.exists() || (p.is_dir() && !p.join("model.safetensors").exists()))
+    {
+        eprintln!(
+            "SKIPPED: phi3_fused is not fetched (python tools/reference/fetch_fixtures.py 'llm-tiny-*')"
+        );
+        return;
+    }
+    for m in &runs {
+        let out = polyp(&[
+            "validate",
+            phi3.to_str().unwrap(),
+            "--weights",
+            m.to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}: {}",
+            m.display(),
+            stdout(&out)
+        );
+        let report: Value = serde_json::from_str(&stdout(&out)).unwrap();
+        assert_eq!(report["valid"], true, "{}", m.display());
+        assert_eq!(report["model"]["matched"], true, "{}", m.display());
+    }
+    let d = dir("phi3-longrope");
+    for f in [
+        "model.safetensors",
+        "tokenizer.json",
+        "tokenizer_config.json",
+    ] {
+        std::fs::copy(model.join(f), d.join(f)).unwrap();
+    }
+    std::fs::copy(
+        root.join("fixtures/small/llm/phi3_fused/config_longrope.json"),
+        d.join("config.json"),
+    )
+    .unwrap();
+    let out = polyp(&[
+        "validate",
+        phi3.to_str().unwrap(),
+        "--weights",
+        d.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(EXIT_INVALID), "{}", stdout(&out));
+    assert!(
+        stdout(&out).contains("check_failed")
+            && stdout(&out).contains("RoPE scaling type 'longrope'"),
+        "{}",
+        stdout(&out)
+    );
+}

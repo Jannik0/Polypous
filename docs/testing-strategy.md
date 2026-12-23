@@ -1200,6 +1200,13 @@ calls), argmax in the program for the greedy token. It also tokenizes the prompt
   reference's token, and the greedy decoding continues from there through `Model::run` (f16
   caches as values) for the remaining tokens. The top-5 ids are compared in order (ties to the
   lowest id).
+- **The v2 models** (step 2) run in the same two tests, with their prompt ids from `tiny.json`'s
+  `tokenizers`; a model whose files aren't fetched prints `SKIPPED` and has no cases, so the v1
+  models keep running while the v2 release doesn't exist. `phi3_fused` (#154) loads through
+  `phi3.polyp` (8 PyTorch and 5 llama.cpp cases per device); its HF directory with
+  `config_longrope.json` or `config_su.json` must fail as `UnsupportedModel` naming the scaling
+  type, and `crates/polypous-polyp/tests/phi3.rs` checks the same for a copy of its F16 file with
+  the converter's `rope_factors_long`/`rope_factors_short` tensors added.
 
 | Comparison | Rule |
 |---|---|

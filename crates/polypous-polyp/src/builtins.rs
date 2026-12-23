@@ -13,6 +13,7 @@ pub const BUILTINS: &[(&str, &[u8])] = &[
         "mistral.polyp",
         include_bytes!("../../../polyps/mistral.polyp"),
     ),
+    ("phi3.polyp", include_bytes!("../../../polyps/phi3.polyp")),
 ];
 
 impl Registry {

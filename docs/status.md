@@ -281,6 +281,12 @@ Open items to keep in mind:
   (#242, M4). Not run yet: the Debian CPU run, the 8B HF validation (gated, Debian), and the
   regular GPU command with `--no-fail-fast` (the first run stopped after the first failing test
   binary, the known #64 cases of `llm_tiny`). #239, #240 and #241 block #155.
+- #154 (Phi-3, step 2): `polyps/phi3.polyp`, a built-in, with tests against `phi3_fused`
+  (`polypous-polyp` `tests/phi3.rs`, `llm_tiny.rs`, `llm_tiny_llamacpp.rs`, `polyp validate`). In a
+  cloud session with the locally generated v2 files: all 8 PyTorch and 5 llama.cpp cases pass on the
+  CPU and on lavapipe; the long-context configs fail as `UnsupportedModel`. Not yet run: the
+  Windows GPUs, and CI with the files (the release `fixtures-llm-tiny-v2` doesn't exist yet, so
+  CI's tests print `SKIPPED`).
 - #64 (CUDA f32 `matmul`): a Burn upgrade task once Burn ships the precision switch. M3's exit
   compares greedy tokens within a documented logit tolerance on CUDA too, so check early which of its
   paths run f32 `matmul` on CUDA.
