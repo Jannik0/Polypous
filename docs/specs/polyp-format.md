@@ -836,7 +836,8 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
     hyperparameter `rope_type` reads `rope_parameters.rope_type`, `rope_scaling.rope_type` and
     `rope_scaling.type` (in that order, default `default`), and the check `rope_type == 'default'`
     fails with a message that names the type (`longrope`, or `su` in older configs), so the load is
-    `check_failed` (`UnsupportedModel`). llama.cpp's converter at the D4 commit writes long-context
+    `check_failed` (`UnsupportedModel`). Every type other than `default` is rejected, not only the
+    long-context ones (owner decision on PR 249). llama.cpp's converter at the D4 commit writes long-context
     RoPE (`longrope`, `su`, also `yarn`) as the tensors `rope_factors_long.weight` and
     `rope_factors_short.weight` (`F32`, `[rotary_dim / 2]`) and the key
     `${arch}.rope.scaling.attn_factor`, and no scaling type: the GGUF check is
@@ -848,10 +849,16 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
     attention), with the same two attention variants. llama.cpp at the D4 commit reads
     `${arch}.attention.sliding_window` but disables it for `phi3` ("Phi SWA is currently
     disabled"), so GGUF files load as full attention, as llama.cpp loads them, like Mistral's
-    GGUF files. The two differ only beyond the window (2047 positions for Phi-3-mini-4k).
+    GGUF files (owner decision on PR 249). So the HF and GGUF files of one model can differ beyond
+    the window length (2047 positions for Phi-3-mini-4k), each following its own reference
+    implementation. The tiny `phi3_fused` has no window, so the window path is tested end to end
+    only through `mistral_swa`'s HF files (testing-strategy.md §3.13).
   - *The padded vocabulary* (Phi-3's 32,011 tokens in 32,064 rows; the tiny model's 523 in 576):
     `vocab` is the embedding's rows, and the logits have them all (§11.2: `V ≥
     @tokenizer.vocab_size`). RoPE style `rotate_half` from both sources (the first item).
+  - *Tied output projections* are supported as in `llama.polyp` (`tied`, the templated `head`
+    param), though no Phi-3 model is tied and the path is untested for this family (owner
+    decision on PR 249).
 
 ## 10. `weights`
 
