@@ -281,6 +281,11 @@ Open items to keep in mind:
   (#242, M4). Not run yet: the Debian CPU run, the 8B HF validation (gated, Debian), and the
   regular GPU command with `--no-fail-fast` (the first run stopped after the first failing test
   binary, the known #64 cases of `llm_tiny`). #239, #240 and #241 block #155.
+- #152 step 2: `polyps/qwen2.polyp` (Qwen2 and Qwen2.5, polyp-format.md §9.6) is a built-in;
+  `qwen2_gqa` passes its 8 PyTorch and 5 llama.cpp cases on the CPU and on lavapipe in a cloud
+  session (2026-12-23, with the v2 files generated locally), and `polyp validate --weights` on its
+  files and on the Qwen2 vocabulary fixtures. Waits for `fixtures-llm-tiny-v2` (PR 245) and the
+  Windows run (`cuda:0`, both Vulkan GPUs).
 - #64 (CUDA f32 `matmul`): a Burn upgrade task once Burn ships the precision switch. M3's exit
   compares greedy tokens within a documented logit tolerance on CUDA too, so check early which of its
   paths run f32 `matmul` on CUDA.

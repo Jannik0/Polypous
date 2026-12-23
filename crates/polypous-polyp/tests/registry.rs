@@ -159,6 +159,9 @@ fn every_file_of_polyps_validates_and_is_built_in() {
     assert_eq!(names, builtins);
     let r = Registry::builtin(None).unwrap();
     let ids: Vec<&str> = r.entries().map(|e| e.polyp.id()).collect();
-    assert_eq!(ids, ["polypous.llama", "polypous.mistral"]);
+    assert_eq!(
+        ids,
+        ["polypous.llama", "polypous.mistral", "polypous.qwen2"]
+    );
     assert!(r.entries().all(|e| e.origin == Origin::Builtin));
 }

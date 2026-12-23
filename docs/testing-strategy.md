@@ -711,7 +711,7 @@ unique.
 **Model-scale matmul cases.** A few `core.matmul` and `nn.linear` f32 cases with `k` 1024–4096 (within
 the size budget, for example `[1, 4096] × [4096, 16]`), with `scale` tensors, judged by the sum-relative class. Existing cases are not changed.
 
-**Model tests.** The tiny-model end-to-end tests of M3 (Llama and Mistral now; Qwen2, Gemma 2 and
+**Model tests.** The tiny-model end-to-end tests of M3 (Llama, Mistral and Qwen2 now; Gemma 2 and
 Phi-3 with their own tasks; against transformers in f64, owner decision D4) use the fixtures and
 comparison rules of §3.13; the tests themselves come with `polyps/` and the pipeline (T3). They use
 the same op semantics: a model with an f32 cache compares with the f64 reference directly; with an
@@ -1200,6 +1200,9 @@ calls), argmax in the program for the greedy token. It also tokenizes the prompt
   reference's token, and the greedy decoding continues from there through `Model::run` (f16
   caches as values) for the remaining tokens. The top-5 ids are compared in order (ties to the
   lowest id).
+- **The v2 models** run in the same two files with the same rules, each through its definition
+  by `match`, with its own tokenizer's prompt ids (`tiny.json`'s `tokenizers.<name>.prompt_ids`):
+  `qwen2_gqa` through `qwen2.polyp` (#152; no BOS).
 
 | Comparison | Rule |
 |---|---|
@@ -1581,7 +1584,7 @@ file's `templates`, so the spec, the copy and the expected values can't drift ap
   `{"definitions": {file name: its components.tokenizer object}, "families": {fixture family: file
   name, or {"gguf": file name, "hf": file name} where the family's sources load through different
   definitions (`mistral_v03`)}}`), each component parsed as the `.polyp`'s tokenizer component is. For every definition
-  that exists in `polyps/` (`llama.polyp` and `mistral.polyp` since #150), a test checks that its
+  that exists in `polyps/` (`llama.polyp` and `mistral.polyp` since #150, `qwen2.polyp` since #152), a test checks that its
   tokenizer component equals the copy, so the two can't drift; a family's fixture then tests its
   definition's lists against llama.cpp. A vocabulary built without lists (no definition) has only
   its metadata's EOG ids and token types.

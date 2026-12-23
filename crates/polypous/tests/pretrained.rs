@@ -31,6 +31,20 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 /// An engine whose only device is an available CPU. No probe runs.
+/// The number of built-in definitions: the files of `polyps/`.
+fn builtins() -> usize {
+    std::fs::read_dir(root().join("polyps"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "polyp")
+        })
+        .count()
+}
+
 fn cpu_engine() -> Engine {
     let cpu = json!({
         "id": {"backend": "cpu"}, "backend": "cpu", "name": "test cpu", "vendor": null,
@@ -157,7 +171,10 @@ fn the_builtins_are_registered() {
     let engine = cpu_engine();
     let polyps = engine.polyps();
     let ids: Vec<&str> = polyps.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["polypous.llama", "polypous.mistral"]);
+    assert_eq!(
+        ids,
+        ["polypous.llama", "polypous.mistral", "polypous.qwen2"]
+    );
     assert!(
         polyps
             .iter()
@@ -212,7 +229,7 @@ fn registration_replaces_skips_and_reports() {
     let b = listed.iter().find(|p| p.id == "test.b").unwrap();
     assert_eq!(b.file.as_deref(), Some(dir.join("b.polyp").as_path()));
     // Another engine has only the built-ins (no global state).
-    assert_eq!(cpu_engine().polyps().len(), 2);
+    assert_eq!(cpu_engine().polyps().len(), builtins());
 }
 
 #[test]
@@ -242,7 +259,7 @@ fn registration_errors() {
     );
     assert_eq!(e.context.pointer.as_deref(), Some(""));
     assert!(e.context.details.is_some());
-    assert_eq!(engine.polyps().len(), 2);
+    assert_eq!(engine.polyps().len(), builtins());
     // The reserved prefix.
     let e = engine
         .register_polyp_json(&test_def("polypous.other", "1.0.0").to_string())
@@ -283,7 +300,7 @@ fn a_template_that_does_not_compile_is_refused_at_registration() {
         e.context.pointer.as_deref(),
         Some("/pipeline/components/chat_template/template")
     );
-    assert_eq!(engine.polyps().len(), 2);
+    assert_eq!(engine.polyps().len(), builtins());
     // The same definition with a valid template registers.
     v["pipeline"]["components"]["chat_template"] =
         json!({"kind": "inline", "template": "{{ messages[0]['content'] }}"});
@@ -485,7 +502,7 @@ fn definitions_by_request() {
             ..
         }
     )));
-    assert_eq!(engine.polyps().len(), 2);
+    assert_eq!(engine.polyps().len(), builtins());
 }
 
 /// `Model::run` without a session: the pipeline's graph with the KV caches given as values.
@@ -718,7 +735,7 @@ fn load_errors() {
     );
     // No definition matches.
     let Some(mha) = tiny("llama_mha") else { return };
-    let other = dir.join("qwen-like");
+    let other = dir.join("unsupported");
     std::fs::create_dir_all(&other).unwrap();
     for f in [
         "model.safetensors",
@@ -729,11 +746,11 @@ fn load_errors() {
     }
     let mut config: Value =
         serde_json::from_slice(&std::fs::read(mha.join("config.json")).unwrap()).unwrap();
-    config["model_type"] = json!("qwen2");
+    config["model_type"] = json!("gpt_neox");
     std::fs::write(other.join("config.json"), config.to_string()).unwrap();
     let e = err(ModelSource::path(&other), opts());
     assert_eq!(e.kind, ErrorKind::UnsupportedModel);
-    assert!(e.message.contains("qwen2"), "{}", e.message);
+    assert!(e.message.contains("gpt_neox"), "{}", e.message);
     // The model doesn't fit the definition: a failing check.
     let mut v = test_def("test.strict", "1.0.0");
     v["checks"] = json!([{ "expr": "n_layers > 100", "message": "Needs more than 100 layers, not ${n_layers}." }]);
