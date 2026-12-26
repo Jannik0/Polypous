@@ -161,8 +161,8 @@ tolerances.
    change; the lead and the owner decide.
 3. **Measure** <speed or accuracy> and report it.
 4. **Negative check:** with the fix reverted the test fails, with it it passes. Show both.
-5. Commit as the owner's no-reply address (`git config user.email` must be
-   `38440534+Jannik0@users.noreply.github.com`), trailers as your agent writes them, no session
+5. Commit with the address git is configured with (check that `git config user.email` is set;
+   don't change it), trailers as your agent writes them, no session
    link. Check `gh auth status`; `git fetch` and stop if
    the branch moved; push normally (no force push, no rebase). Don't edit the PR description, don't
    comment, don't merge.

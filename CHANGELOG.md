@@ -663,6 +663,9 @@ All notable changes to Polypous are documented here. The format follows
   budget and sidecars (`tools/ci/check_fixtures.py`) in the "Dependency boundary" job.
 
 ### Changed
+- Email rule (owner decision, 2026-12-26): commit authors use the address the contributor's git is
+  configured with (or the harness sets), not the owner's no-reply address; agents never change it.
+  File contents still hold no personal address except the owner's no-reply address.
 - Agent guide (owner decision, 2026-12-26): `AGENTS.md` is the entry point for every agent; `CLAUDE.md`
   imports it and keeps only Claude Code specifics. The attribution rule is gone: commit trailers, PR
   footers and model names are whatever the agent or harness writes. The PR-text check

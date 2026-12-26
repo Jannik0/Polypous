@@ -122,9 +122,13 @@ POLYPOUS_LLAMA3_8B_HF_DIR=<Meta-Llama-3-8B-Instruct dir> POLYPOUS_LLAMA32_1B_DIR
   link upstream, because file contents create no backlinks; a PR that changes such a file
   describes the change by register ID. The PR-text CI job enforces this for PR titles and
   descriptions; commit messages on branches are checked in review.
-- **Email addresses:** the only personal address in the repository is the owner's GitHub no-reply
-  address, `38440534+Jannik0@users.noreply.github.com`. Never add any other personal email address.
-  The no-reply addresses of bots and agent vendors in commit authors and trailers are fine.
+- **Email addresses:**
+  - **Commit authors** use whatever address the contributor's git is configured with
+    (`git config user.email`, ideally their GitHub no-reply address) or the harness sets. Agents
+    never change it and never invent one. If none is set, stop and ask the person you work for.
+  - **File contents** (code, docs, fixtures, PR and issue text) contain no personal email address
+    except the owner's GitHub no-reply address, `38440534+Jannik0@users.noreply.github.com`, where
+    the project needs it. The no-reply addresses of bots and agent vendors are fine.
 
 ## Where things go
 

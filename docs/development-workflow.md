@@ -179,7 +179,8 @@ PR description before the merge.
   - What to read first: AGENTS.md, the spec sections, the ADRs.
   - The branch name, starting from a fresh `main`.
 - **Identity:**
-  - In local sessions, `git config user.email` must be the owner's no-reply address (AGENTS.md).
+  - In local sessions, commits use the address the contributor's git is configured with; the
+    agent checks that `git config user.email` is set and never changes it (AGENTS.md).
     Cloud sessions commit as their harness sets it (Claude Code: `Claude <noreply@anthropic.com>`,
     signed); leave that as it is.
   - Check `gh auth status`. If gh isn't logged in, commit but don't push, and report the branch state.
@@ -215,9 +216,9 @@ CI log when a report doesn't match).
    - All required checks are green (six; see [status.md §2](status.md#2-what-exists-after-m2)), and Build (macOS, Metal) too when it ran on the PR.
    - No commit has a session link or trailer.
    - Commit authors:
-     - Commits from local sessions use the owner's no-reply address.
+     - Commits from local sessions use the contributor's configured address (on the owner's machines, the owner's no-reply address).
      - Commits from cloud sessions are authored as their harness sets it (Claude Code: `Claude <noreply@anthropic.com>`). That's expected: a vendor's no-reply address isn't a personal one, and the squash merge replaces these commits on `main`.
-     - Any other personal address is a finding.
+     - An address that neither the contributor's configuration nor the harness set (one an agent made up or changed) is a finding.
    - Nothing in the commits, the PR title or description, or the squash `commit_message` you write
      links to, references or mentions anything outside Polypous, or links a session (AGENTS.md). The
      PR-text job checks the title and description only; check the commit messages and your merge
