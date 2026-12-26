@@ -36,7 +36,7 @@ Start with the [documentation index](docs/README.md). Most important:
 | [Roadmap](docs/roadmap.md) | Milestones and exit criteria |
 | [Specifications](docs/specs/) | Graph IR, `.polyp` format, placement, quantization, pipelines, public API, training |
 | [Decision records](docs/adr/) | Why things are the way they are |
-| [CONTRIBUTING](CONTRIBUTING.md) / [CLAUDE.md](CLAUDE.md) | How humans and AI agents work on this repo |
+| [CONTRIBUTING](CONTRIBUTING.md) / [AGENTS.md](AGENTS.md) | How humans and AI agents work on this repo |
 
 ## License
 

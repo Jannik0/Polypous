@@ -23,7 +23,7 @@ serde_json = { version = "1.0.157", features = ["unbounded_depth", "float_roundt
 # The JSON Schema of the format, generated from the Rust types (polyp-format.md §3.5, owner
 # decision D10 for M3: `schemars`). MIT. Only the `derive` and `std` features (its defaults).
 schemars = "1.2.3"
-# Error enums (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
+# Error enums (AGENTS.md conventions). MIT OR Apache-2.0; already in the lock file.
 thiserror = "2.0.21"
 # Logging (registry replacements, unmapped tensors). MIT; already in the lock file.
 tracing = "0.1.44"

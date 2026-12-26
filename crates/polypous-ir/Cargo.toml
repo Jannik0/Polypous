@@ -17,7 +17,7 @@ serde = "1.0.229"
 # stops at 127); our pre-scan enforces the 128-level limit before parsing. The feature adds no
 # dependency. MIT OR Apache-2.0; already in the lock file.
 serde_json = { version = "1.0.157", features = ["unbounded_depth"] }
-# Error enums (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
+# Error enums (AGENTS.md conventions). MIT OR Apache-2.0; already in the lock file.
 thiserror = "2.0.21"
 
 [lints]

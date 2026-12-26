@@ -131,7 +131,7 @@ jobs:
         run: python3 -m unittest discover -s tools/ci -p 'test_*.py' -v
 
       # ADR-0007: Burn/CubeCL only in polypous-backend and polypous-quant.
-      # CLAUDE.md: polypous-ir, -formats and -polyp have no GPU dependency.
+      # AGENTS.md: polypous-ir, -formats and -polyp have no GPU dependency.
       - name: Check dependency boundary
         run: python3 tools/ci/check_dependency_boundary.py
 

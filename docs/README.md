@@ -38,7 +38,7 @@ See the [ADR index](adr/README.md).
 
 | Document | For |
 |---|---|
-| [../CLAUDE.md](../CLAUDE.md) | AI agents (and humans): rules, commands, conventions |
+| [../AGENTS.md](../AGENTS.md) | AI agents (and humans): rules, commands, conventions |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Humans: quick start and PR checklist |
 | [development-workflow.md](development-workflow.md) | Tasks, lifecycle, definition of done, parallel agents, lead and worker agents |
 | [agent-prompts.md](agent-prompts.md) | Worker prompt templates: cloud worker, local verification, local fix |

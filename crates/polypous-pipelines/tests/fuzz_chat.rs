@@ -1,5 +1,5 @@
 //! Fuzz-style robustness tests of requests and chat templates (`docs/testing-strategy.md` §1,
-//! "Fuzz / robustness"; CLAUDE.md "No panics on untrusted input"): random and mutated request JSON
+//! "Fuzz / robustness"; AGENTS.md "No panics on untrusted input"): random and mutated request JSON
 //! gives a request or `InvalidInput`, never a panic, and an accepted request survives
 //! `to_json`/`from_json`; random templates compile or fail with `chat_template_error`, and render
 //! (both content modes, through the prompt tokens) to a result or an error that is not `Internal`

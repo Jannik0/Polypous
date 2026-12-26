@@ -1,11 +1,13 @@
-# Attribution check for PR titles and descriptions (CLAUDE.md "Conventions",
-# docs/development-workflow.md §5).
+# Check of PR titles and descriptions for links outside Polypous and session links (AGENTS.md
+# "Conventions", docs/development-workflow.md §5).
 #
-# The squash commit message on `main` is the PR title and description, so a session link or a model
-# name in them ends up in the history for good. A link or reference to another project's issue or
-# PR puts a backlink there, and a closing keyword in front of one closes it when the PR merges, so
-# those fail too (CLAUDE.md, "Nothing outside Polypous on GitHub"). Cloud harnesses add one despite the rules, so this
-# job fails the PR instead of relying on reviewers. The patterns live in tools/ci/check_pr_text.py.
+# The squash commit message on `main` is the PR title and description, so a link or reference to
+# another project's issue or PR puts a backlink there, and a closing keyword in front of one closes
+# it when the PR merges (AGENTS.md, "Nothing outside Polypous on GitHub"). A session link in them
+# would end up in the history for good; cloud harnesses have added them despite the rules, so this
+# job fails the PR instead of relying on reviewers. Attribution itself (trailers, footers, model
+# names) is free (owner decision, 2026-12-26); the harness footers it allows and the patterns live
+# in tools/ci/check_pr_text.py.
 #
 # Runs again when the title or description is edited (`edited`), so fixing the text clears it.
 #
@@ -35,7 +37,7 @@ jobs:
 
       # Title and body come in through env, never through `${{ }}` in the script, so their text
       # cannot be run as shell code (script injection).
-      - name: Check for session links, model names, outside links and the footer
+      - name: Check for outside links and session links
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
