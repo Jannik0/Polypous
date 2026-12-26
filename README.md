@@ -37,6 +37,8 @@ Start with the [documentation index](docs/README.md). Most important:
 | [Specifications](docs/specs/) | Graph IR, `.polyp` format, placement, quantization, pipelines, public API, training |
 | [Decision records](docs/adr/) | Why things are the way they are |
 | [CONTRIBUTING](CONTRIBUTING.md) / [AGENTS.md](AGENTS.md) | How humans and AI agents work on this repo |
+| [Code of conduct](CODE_OF_CONDUCT.md) | How we treat each other (Contributor Covenant 2.1), agents included |
+| [Security policy](SECURITY.md) | How to report a vulnerability privately, and what is in scope |
 
 ## License
 

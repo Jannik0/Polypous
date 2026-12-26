@@ -2,7 +2,9 @@
 
 Thanks for your interest! Polypous is developed mainly by AI agents under the direction of a human
 project owner. Human contributions follow the same process and rules, described in
-**[AGENTS.md](AGENTS.md)** (hard rules, conventions, where things go).
+**[AGENTS.md](AGENTS.md)** (hard rules, conventions, where things go). Everyone taking part,
+agents included, follows the [code of conduct](CODE_OF_CONDUCT.md). Report security problems
+privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
 
 ## Quick start
 

@@ -7,6 +7,11 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `CODE_OF_CONDUCT.md` (the Contributor Covenant 2.1, with a section on AI agents: their output is
+  the conduct of the person who runs them; reports through GitHub's private reporting form until the
+  project has a dedicated contact) and `SECURITY.md` (private vulnerability reporting, scope from the
+  untrusted-input rules, response targets, latest `main` supported), linked from `README.md` and
+  `CONTRIBUTING.md`.
 - The M3 exit tests (#151 part B, testing-strategy.md §3.13, §3.16; `#[ignore = "llm"]`, named
   `llm_*`): Llama-3-8B-Instruct Q4_K_M against llama.cpp and its f64 reference on the CPU and every
   GPU (`crates/polypous/tests/llama3_8b.rs`, with tokens/s and peak memory), the 8B from its HF
