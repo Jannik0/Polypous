@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dependency-boundary check for the Polypous workspace.
 
-Enforces two rules from the architecture (ADR-0007, CLAUDE.md "Hard rules"):
+Enforces two rules from the architecture (ADR-0007, AGENTS.md "Hard rules"):
 
 1. Only `polypous-backend` and `polypous-quant` may depend directly on `burn*` / `cubecl*` crates.
    Every dependency kind (normal, dev, build), every target and optional dependencies count.
@@ -29,7 +29,7 @@ from typing import Any
 # Crates allowed to depend on Burn/CubeCL (ADR-0007).
 BURN_ALLOWED = frozenset({"polypous-backend", "polypous-quant"})
 
-# Crates that must stay free of any GPU dependency (CLAUDE.md "Hard rules").
+# Crates that must stay free of any GPU dependency (AGENTS.md "Hard rules").
 PURE_CRATES = frozenset({"polypous-ir", "polypous-formats", "polypous-polyp"})
 
 BURN_RE = re.compile(r"^(burn|cubecl)")
@@ -177,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         for v in violations:
             print(f"  - {v}", file=sys.stderr)
         print(
-            "See docs/adr/0007-burn-version-pinning.md and CLAUDE.md (Hard rules).",
+            "See docs/adr/0007-burn-version-pinning.md and AGENTS.md (Hard rules).",
             file=sys.stderr,
         )
         return 1

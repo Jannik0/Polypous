@@ -13,7 +13,7 @@ polypous-runtime.workspace = true
 polypous-backend.workspace = true
 # Param `init`s, fans and the Polypous random generator (graph-ir.md §2.4.1, §3.1.12). Pure Rust.
 polypous-ir.workspace = true
-# Error enums (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
+# Error enums (AGENTS.md conventions). MIT OR Apache-2.0; already in the lock file.
 thiserror = "2.0.21"
 # The `optimizer`, `schedule` and `gradient_clip` config types deserialize from the training
 # config's JSON (training.md §2.8). MIT OR Apache-2.0; already a dependency of polypous-ir,

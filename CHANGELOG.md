@@ -663,6 +663,12 @@ All notable changes to Polypous are documented here. The format follows
   budget and sidecars (`tools/ci/check_fixtures.py`) in the "Dependency boundary" job.
 
 ### Changed
+- Agent guide (owner decision, 2026-12-26): `AGENTS.md` is the entry point for every agent; `CLAUDE.md`
+  imports it and keeps only Claude Code specifics. The attribution rule is gone: commit trailers, PR
+  footers and model names are whatever the agent or harness writes. The PR-text check
+  (`tools/ci/check_pr_text.py`) still fails links outside Polypous and session links, and allows
+  only the harness footers in its `HARNESS_FOOTERS` list; it no longer requires a footer or rejects
+  model names. `.claude/settings.json` keeps only `"sessionUrl": false`.
 - **Breaking (facade):** `ModelInfo::params` holds `ParamSpec`s (a `TensorSpec` with `storage` and
   `quantized`) instead of `TensorSpec`s, and `ModelInfo` has the fields `definition` and `task`
   (null for `Engine::load_graph`); the JSON only gains fields (#150 part A).

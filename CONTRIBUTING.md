@@ -2,7 +2,7 @@
 
 Thanks for your interest! Polypous is developed mainly by AI agents under the direction of a human
 project owner. Human contributions follow the same process and rules, described in
-**[CLAUDE.md](CLAUDE.md)** (hard rules, conventions, where things go).
+**[AGENTS.md](AGENTS.md)** (hard rules, conventions, where things go).
 
 ## Quick start
 
