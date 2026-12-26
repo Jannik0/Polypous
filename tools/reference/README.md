@@ -26,7 +26,7 @@ Setup: [docs/dev-environment.md](../../docs/dev-environment.md#python-reference-
 | `gen_gguf.py` | GGUF reader test files in `fixtures/small/gguf/<case>.{gguf,json}` (§3.12, GGUF expectation schema 1): valid files written with gguf-py's `GGUFWriter` (cross-checked byte for byte with `ggmllib.build_gguf`) or the byte-level writer where gguf-py can't write them, one malformed file or more per rule of formats.md §2.4, and `real_*.json` expectations of llama.cpp's vocabulary files (manifest entries; needs them in `fixtures/cache/`). Every file is read back with gguf-py's `GGUFReader` and `ggmllib.read_gguf` |
 | `ggmllib.py` | Standard library only: the ggml type table (formats.md §2.2), a byte-level GGUF writer, `read_gguf` (a GGUF reader written from formats.md §2.1–§2.4 that reports the first violated rule's error kind and context), and the checks of both §3.12 schemas used by `tools/ci/check_fixtures.py` |
 | `crosscheck_ggml.py` | The one-time cross-check of gguf-py against ggml's C `dequantize_row_*` (owner decision D4): not a CI step, see "C cross-check" below |
-| `gen_llm_tiny.py` | The tiny LLM test models and their references (testing-strategy.md §3.13): a BPE tokenizer trained on public-domain text, three random-weight models (`llama_mha`, `llama_gqa`, `mistral_swa`) as HF files and as GGUF through the pinned llama.cpp (F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K) into `fixtures/cache/llm-tiny/` (hosted on the release `fixtures-llm-tiny-v1`, `llm-tiny-*` manifest entries), and `fixtures/small/llm/`: PyTorch f64 references on each file (dequantized by gguf-py) and llama.cpp references (first-step logits, greedy tokens, top-1/top-2 gaps). Needs llama.cpp at the reference commit, CMake and a C++ compiler, or `--check --torch-only` without them |
+| `gen_llm_tiny.py` | The tiny LLM test models and their references (testing-strategy.md §3.13): a BPE tokenizer trained on public-domain text, three random-weight Llama-family models (`llama_mha`, `llama_gqa`, `mistral_swa`, release `fixtures-llm-tiny-v1`) and, from #152–#154, `qwen2_gqa`, `phi3_fused` and `gemma2_swa` (release `fixtures-llm-tiny-v2`; Qwen2's variant of the BPE tokenizer and two SentencePiece tokenizers trained with `sentencepiece`), as HF files and as GGUF through the pinned llama.cpp (F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K) into `fixtures/cache/llm-tiny/` (`llm-tiny-*` manifest entries), and `fixtures/small/llm/`: PyTorch f64 references on each file (dequantized by gguf-py) and llama.cpp references (first-step logits, greedy tokens, top-1/top-2 gaps), and two Phi-3 configs with long-context RoPE. Needs llama.cpp at the reference commit, CMake and a C++ compiler, or `--check --torch-only` without them |
 | `llamacpp_logits.cpp` | The llama.cpp side of `gen_llm_tiny.py` and `gen_llama3_8b_ref.py`: raw logits and greedy tokens through `llama.h` (built by the generator against the static libraries); an optional last argument sets the context size (`gen_llama3_8b_ref.py`: 512) |
 | `gen_llama3_8b_ref.py` | The M3 exit reference (testing-strategy.md §3.16, #151): Llama-3-8B-Instruct Q4_K_M (manifest entry `tokenizer-llama3-model.gguf`) in llama.cpp on 12 candidate prompts, an f64 PyTorch reference of the same file one layer at a time, the gap threshold measured from them, and the 3 prompts it selects, into `fixtures/small/llama3_8b/`. Needs llama.cpp at the reference commit (as `gen_llm_tiny.py`), the model (4.9 GB) and about 8 GB of RAM |
 | `gen_llama32_ref.py` | The Llama-3.2-1B reference of owner decision D2 into `fixtures/small/llama32_1b/` (§3.13): transformers in f64 and f32 on a downloaded `meta-llama/Llama-3.2-1B` directory (gated, never hosted) |
@@ -236,7 +236,8 @@ python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check
 ```
 
 - **Determinism.** Every hosted file (HF and GGUF) and every committed reference is reproducible byte
-  for byte: seeded weights (one PCG64 stream per tensor), deterministic BPE training, llama.cpp's
+  for byte: seeded weights (one PCG64 stream per tensor), deterministic BPE training (and
+  SentencePiece training in one thread for the v2 models), llama.cpp's
   converter and quantizer, and llama.cpp results that don't depend on the thread count (checked
   with 1, 3 and 4 threads), and the PyTorch configuration below. `--check` regenerates everything and compares the references byte for
   byte and the model files with the manifest's SHA-256.
@@ -252,19 +253,26 @@ python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check
   PyTorch cases; needs `fetch_fixtures.py 'llm-tiny-*'`). It compares llama.cpp's tokenization with
   the gated `tokenizer-llama3-tokenizer.json`; `--skip-hf-tokenizer` runs without that comparison
   (the output doesn't change).
-- **Release.** The model files live on the release `fixtures-llm-tiny-v1`: after a regeneration,
-  upload every file of `fixtures/cache/llm-tiny/<model>/` under the last part of its manifest `url`:
-  the GGUF files under their own names (`llama_gqa-q4_k_m.gguf`), the HF files with the model as a
-  prefix (`llama_gqa-config.json`, `llama_gqa-model.safetensors`). `--check --stage DIR` writes
-  exactly those 27 files, named so, into `DIR` once everything matches. The generator rewrites the
-  `llm-tiny-*` manifest entries.
-- **The converter and our tokenizer.** llama.cpp's converter refuses a BPE vocabulary it doesn't
+- **Releases.** Each model's files live on its spec's release (`ModelSpec.release`): the v1 models
+  on `fixtures-llm-tiny-v1`, `qwen2_gqa`, `phi3_fused` and `gemma2_swa` on `fixtures-llm-tiny-v2`
+  (#152–#154 step 1; GitHub refuses releases from cloud sessions, so the owner's Debian
+  reproduction creates it from its `--check --stage DIR` output). After a regeneration, upload every
+  file of `fixtures/cache/llm-tiny/<model>/` to its release under the last part of its manifest
+  `url`: the GGUF files under their own names (`llama_gqa-q4_k_m.gguf`), the HF files with the model
+  as a prefix (`llama_gqa-config.json`, `gemma2_swa-tokenizer.model`). `--check --stage DIR` writes
+  all 56 files, named so, into `DIR` once everything matches (27 for v1, 29 for v2). The generator
+  rewrites the `llm-tiny-*` manifest entries in place: v1's first, unchanged, then v2's.
+- **The converter and our tokenizers.** llama.cpp's converter refuses a BPE vocabulary it doesn't
   know. `convert_bootstrap` wraps its `get_vocab_base_pre` so that a tokenizer whose pre-tokenizer
-  is exactly Llama 3's is written as `llama-bpe`; the generator checks that llama.cpp then tokenizes
-  every prompt to the HF ids. The converter imports `sentencepiece` (pinned) even for BPE vocabularies.
+  is exactly Llama 3's is written as `llama-bpe`, and Qwen2's tokenizer (the same vocabulary with
+  Qwen2's pre-tokenizer) as `qwen2`; the generator checks that llama.cpp then tokenizes every prompt
+  to the HF ids. The SentencePiece models (Gemma 2, Phi-3) go through the converter unchanged, from
+  their `tokenizer.model`; their `tokenizer.json` is built by the generator in the form of the
+  family's own file and checked against SentencePiece on every line of the training text. The
+  converter imports `sentencepiece` (pinned) even for BPE vocabularies.
 - **Changing a model, a prompt or a rule** changes the hosted files or the references: regenerate,
   commit `fixtures/small/llm/` and the manifest, and upload the new files under a new release name
-  (`fixtures-llm-tiny-v2`, the `RELEASE` constant), so that the old manifest keeps working.
+  (`fixtures-llm-tiny-v3` for the changed models), so that the old manifest keeps working.
 
 ## Tokenizers and chat templates
 

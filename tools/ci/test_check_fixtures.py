@@ -1206,7 +1206,7 @@ class LlmValidationTest(unittest.TestCase):
             shutil.copy(os.path.join(LLM, self.MODEL, name), os.path.join(self.dir, name))
         self.suite = os.path.join(self.llm, "tiny.json")
         shutil.copy(os.path.join(LLM, "tiny.json"), self.suite)
-        self.edit(self.suite, lambda d: d.update(models=[self.MODEL]))
+        self.edit(self.suite, lambda d: d.update(models=[self.MODEL], tokenizers={}))
 
     def edit(self, path: str, change) -> None:
         with open(path, encoding="utf-8") as f:
@@ -1243,7 +1243,7 @@ class LlmValidationTest(unittest.TestCase):
 
     def test_stray_file(self) -> None:
         write(os.path.join(self.dir, "notes.txt"), b"x")
-        self.assert_problem("only model.json and torch_*/llamacpp_* case pairs")
+        self.assert_problem("only model.json, config_<variant>.json and torch_*/llamacpp_* case pairs")
 
     def test_case_without_safetensors(self) -> None:
         os.remove(os.path.join(self.dir, "llamacpp_q4_k_m.safetensors"))
@@ -1298,6 +1298,54 @@ class LlmValidationTest(unittest.TestCase):
     def test_prompt_ids_in_vocabulary(self) -> None:
         self.edit(self.suite, lambda d: d["prompts"][0]["ids"].append(512))
         self.assert_problem("ids in the vocabulary")
+
+
+class LlmV2ValidationTest(LlmValidationTest):
+    """The same for a model of fixtures-llm-tiny-v2 (#152-#154): its own tokenizer's prompt ids in
+    `tokenizers`, its logits width from model.json (Phi-3's padded vocabulary), its config variants."""
+
+    MODEL = "phi3_fused"
+    CASES = ("torch_hf_kvf32", "torch_q4_k_m_kvf16", "llamacpp_q4_k_m")
+    VARIANTS = ("config_longrope.json", "config_su.json")
+
+    def setUp(self) -> None:
+        super().setUp()
+        for name in self.VARIANTS:
+            shutil.copy(os.path.join(LLM, self.MODEL, name), os.path.join(self.dir, name))
+        with open(os.path.join(LLM, "tiny.json"), encoding="utf-8") as f:
+            toks = {k: dict(v, models=[self.MODEL]) for k, v in json.load(f)["tokenizers"].items() if self.MODEL in v["models"]}
+        self.edit(self.suite, lambda d: d.update(tokenizers=toks))
+
+    def tokenizer(self, d: dict) -> dict:
+        return next(iter(d["tokenizers"].values()))
+
+    def test_n_prompt_matches_the_model_tokenizer(self) -> None:
+        self.edit(self.suite, lambda d: self.tokenizer(d)["prompt_ids"]["short"].append(5))
+        self.assert_problem("ids for phi3_fused")
+
+    def test_tokenizer_models_are_suite_models(self) -> None:
+        self.edit(self.suite, lambda d: self.tokenizer(d).update(models=["nope"]))
+        self.assert_problem("must be models of the suite")
+
+    def test_tokenizer_prompt_ids_in_its_vocabulary(self) -> None:
+        self.edit(self.suite, lambda d: self.tokenizer(d)["prompt_ids"]["short"].append(10**6))
+        self.assert_problem("prompt_ids must give every prompt")
+
+    def test_logits_width_from_model_json(self) -> None:
+        self.edit(os.path.join(self.dir, "model.json"), lambda d: d["config"].update(vocab_size=512))
+        self.assert_problem("logits must be F32")
+
+    def test_config_variant_is_canonical(self) -> None:
+        with open(os.path.join(self.dir, self.VARIANTS[0]), "a", encoding="utf-8") as f:
+            f.write("\n")
+        self.assert_problem("canonical form")
+
+    def test_config_variant_is_a_config(self) -> None:
+        self.edit(os.path.join(self.dir, self.VARIANTS[1]), lambda d: d.pop("model_type"))
+        self.assert_problem("an HF config variant must be")
+
+    def test_prompt_ids_in_vocabulary(self) -> None:
+        self.skipTest("the suite tokenizer's ids do not apply to this model (test_tokenizer_prompt_ids_in_its_vocabulary)")
 
 
 @unittest.skipUnless(os.path.isdir(LLAMA3_8B), "committed Llama-3-8B exit reference not present")

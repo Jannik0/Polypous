@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tiny Llama-family test models and their references (docs/testing-strategy.md §3.13).
+"""Tiny LLM test models and their references (docs/testing-strategy.md §3.13).
 
     python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp            # everything
     python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check    # regenerate and compare
@@ -14,6 +14,10 @@ What it makes, from fixed seeds and pinned versions:
 - three random-weight models in transformers' format (`config.json`, `model.safetensors` in F16,
   the tokenizer): `llama_mha`, `llama_gqa` (grouped queries, tied embeddings, NTK-by-parts RoPE
   scaling, `rope_type: "llama3"`) and `mistral_swa` (sliding window shorter than the prompts plus generation);
+- from #152-#154 (release v2), `qwen2_gqa` (q/k/v biases; the BPE vocabulary with Qwen2's
+  pre-tokenizer), `phi3_fused` (fused projections, partial rotary) and `gemma2_swa` (alternating
+  sliding and full layers, softcaps, post-norms, `1 + w` norms), the last two with SentencePiece
+  tokenizers trained with `sentencepiece`, and two Phi-3 configs with long-context RoPE;
 - each model as GGUF through the pinned llama.cpp (`convert_hf_to_gguf.py` to F16, `llama-quantize`
   to Q8_0, Q4_K_M, Q5_K_M and Q6_K);
 - the PyTorch references: transformers' own modeling code in f64 on the weights of each file
@@ -22,8 +26,8 @@ What it makes, from fixed seeds and pinned versions:
   llama.cpp's CPU backend, through `llamacpp_logits.cpp`.
 
 The model files (HF and GGUF) go to `fixtures/cache/llm-tiny/<model>/` and are hosted on the
-release `fixtures-llm-tiny-v1` (their `llm-tiny-*` entries in `fixtures/manifest.json` are
-rewritten by this script); the references go to `fixtures/small/llm/` and are committed. `--check`
+releases `fixtures-llm-tiny-v1` and `-v2` (by model; their `llm-tiny-*` entries in
+`fixtures/manifest.json` are rewritten by this script); the references go to `fixtures/small/llm/` and are committed. `--check`
 regenerates both into a temporary directory and compares the references byte for byte and the
 model files with the manifest's SHA-256. `--torch-only` skips llama.cpp: the GGUF files are read
 from the cache (`fetch_fixtures.py 'llm-tiny-*'`) and the llama.cpp references are not checked.
@@ -190,6 +194,21 @@ class ModelSpec:
     rope: dict[str, Any]
     tied: bool
     sliding_window: int | None = None
+    # The models of fixtures-llm-tiny-v2 (#152-#154) set the fields below; the defaults are the
+    # v1 models' values, which keep their files byte for byte.
+    release: str = "fixtures-llm-tiny-v1"
+    tokenizer: str = "suite"  # a key of TOKENIZERS
+    vocab_size: int = 512  # the model's (logits); can exceed the tokenizer's (Phi-3's padding)
+    embed_std: float = 0.3  # EMBED_STD
+    bias_std: float | None = None  # q/k/v biases (Qwen2), normal * bias_std
+    norm_offset: bool = False  # Gemma's `1 + w` RMSNorm weights: (1 + w) uniform in NORM_RANGE
+    final_norm_range: tuple[float, float] | None = None  # the final norm's range, if not NORM_RANGE
+    qk_gain: float | None = None  # q_proj and k_proj's gain, if not GAINS
+    query_pre_attn_scalar: int | None = None  # Gemma 2: the attention scale is its -1/2 power
+    attn_softcap: float | None = None
+    final_softcap: float | None = None
+    gguf_window: bool = False  # the GGUF files keep the sliding window (llama.cpp's gemma2 does)
+    gguf_notes: str = ""  # what the GGUF files can't carry, for the GGUF cases' notes
 
 
 MODELS = (
@@ -219,6 +238,42 @@ MODELS = (
         seed=1003, layers=2, heads=8, kv_heads=2, head_dim=32, rms_norm_eps=1e-5,
         rope={"rope_type": "default", "rope_theta": 10000.0}, tied=False, sliding_window=16,
     ),
+    # fixtures-llm-tiny-v2 (#152, #153, #154; owner decisions D1-D4 of 2026-12-23).
+    ModelSpec(
+        "qwen2_gqa", "Qwen2ForCausalLM",
+        "Qwen2: grouped-query attention (4 query heads, 2 key/value heads of 64), q/k/v biases (normal * 0.2, "
+        "o_proj without), tied embeddings, RoPE theta 1000000; the suite's BPE vocabulary with Qwen2's "
+        "pre-tokenizer (llama.cpp's qwen2) and no BOS",
+        seed=1004, layers=2, heads=4, kv_heads=2, head_dim=64, rms_norm_eps=1e-6,
+        rope={"rope_type": "default", "rope_theta": 1000000.0}, tied=True,
+        release="fixtures-llm-tiny-v2", tokenizer="qwen2", bias_std=0.2,
+    ),
+    ModelSpec(
+        "phi3_fused", "Phi3ForCausalLM",
+        "Phi-3: fused qkv_proj and gate_up_proj, grouped-query attention (4 query heads, 2 key/value heads of 64), "
+        "partial rotary (partial_rotary_factor 0.75: rotary_dim 48 of head_dim 64), RoPE theta 10000, separate "
+        "lm_head; a SentencePiece tokenizer (512 pieces) with Phi-3's 11 added tokens, the vocabulary padded to "
+        "576 as Phi-3's is to a multiple of 64",
+        seed=1015, layers=2, heads=4, kv_heads=2, head_dim=64, rms_norm_eps=1e-5,
+        rope={"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 0.75}, tied=False,
+        release="fixtures-llm-tiny-v2", tokenizer="phi3", vocab_size=576,
+    ),
+    ModelSpec(
+        "gemma2_swa", "Gemma2ForCausalLM",
+        "Gemma 2: 4 layers alternating sliding (window 8, shorter than every prompt) and full attention, "
+        "grouped-query attention (4 query heads, 2 key/value heads of 128), query_pre_attn_scalar 96 (not "
+        "head_dim), attention logit softcap 10 and final logit softcap 30, four RMSNorms per layer with 1 + w "
+        "weights (the final norm's 1 + w in [12, 20]), embeddings scaled by sqrt(256) = 16, gelu_pytorch_tanh, tied "
+        "embeddings, RoPE theta 10000; a SentencePiece tokenizer (512 pieces)",
+        seed=1046, layers=4, heads=4, kv_heads=2, head_dim=128, rms_norm_eps=1e-6,
+        rope={"rope_type": "default", "rope_theta": 10000.0}, tied=True, sliding_window=8,
+        release="fixtures-llm-tiny-v2", tokenizer="gemma2", embed_std=0.016, norm_offset=True,
+        final_norm_range=(12.0, 20.0), qk_gain=1.5, query_pre_attn_scalar=96, attn_softcap=10.0, final_softcap=30.0,
+        gguf_window=True,
+        gguf_notes="the GGUF file has no query_pre_attn_scalar (llama.cpp's converter doesn't write it): the "
+                   "reference scales the queries by 1/sqrt(head_dim) as llama.cpp does for every Gemma 2 model "
+                   "but the 46-layer one (graph-ir.md 3.4, scale)",
+    ),
 )
 
 # GGUF formats: (name, llama-quantize type or None for the converter's F16).
@@ -228,8 +283,12 @@ HF_FORMAT = "hf"
 # --- Release --------------------------------------------------------------------------------
 RELEASE = "fixtures-llm-tiny-v1"
 RELEASE_URL = f"https://github.com/Jannik0/Polypous/releases/download/{RELEASE}/"
+# Each model's files are on its spec's release; v1's entries keep their place in the manifest and v2's
+# follow them (the order of RELEASES, then the path).
+RELEASES = ("fixtures-llm-tiny-v1", "fixtures-llm-tiny-v2")
 CACHE_DIR = "llm-tiny"
 HF_FILES = ("config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json")
+SPM_FILE = "tokenizer.model"  # the SentencePiece models' HF directories also have it (llama.cpp's converter reads it)
 LICENSE = (
     "MIT: random-weight test model generated by tools/reference/gen_llm_tiny.py (tokenizer trained by it on "
     "Lewis Carroll's Alice's Adventures in Wonderland, public domain; GGUF files by llama.cpp at commit 75bfc7d, "
@@ -399,15 +458,214 @@ def train_tokenizer(text: str) -> dict[str, bytes]:
     }
 
 
-def encode_prompts(tok_files: dict[str, bytes]) -> dict[str, list[int]]:
+def encode_prompts(tok_files: dict[str, bytes], bos_id: int | None = 0) -> dict[str, list[int]]:
+    """The prompts' ids as the HF tokenizer (`tokenizer.json`, add_special_tokens) gives them: BOS
+    first when the tokenizer adds one (`bos_id`), none otherwise."""
     tok = tokenizers.Tokenizer.from_str(tok_files["tokenizer.json"].decode("utf-8"))
     ids = {}
     for p in PROMPTS:
         enc = tok.encode(p.text)
-        if enc.ids[0] != 0 or tok.decode(enc.ids, skip_special_tokens=True) != p.text:
+        starts = enc.ids[0] == bos_id if bos_id is not None else enc.ids == tok.encode(p.text, add_special_tokens=False).ids
+        if not starts or tok.decode(enc.ids, skip_special_tokens=True) != p.text:
             raise SystemExit(f"error: prompt {p.name!r} does not round-trip through the tokenizer")
         ids[p.name] = list(enc.ids)
     return ids
+
+
+# --- The v2 models' tokenizers (#152-#154, owner decision D3) --------------------------------
+# Qwen2: the suite's vocabulary and merges with Qwen2's pre-tokenizer (Qwen2.5's tokenizer.json:
+# its split regex, `\p{N}` where Llama 3 has `\p{N}{1,3}`, then the byte-level mapping), the BPE
+# model's `ignore_merges` off and no BOS, as Qwen2.5's tokenizer.json has them. llama.cpp's
+# converter doesn't recognise the vocabulary either; the bootstrap answers `qwen2`, llama.cpp's
+# implementation of that pre-tokenizer (pipelines.md 2.3.8: ignore_merges false, BOS no).
+QWEN2_REGEX = (
+    r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*"
+    r"|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+QWEN2_PRE = "qwen2"
+
+# Gemma 2 and Phi-3: SentencePiece BPE models trained by `sentencepiece` (pinned) on the lines of
+# the suite's training text, in one thread (deterministic; `--check` confirms). The options common
+# to both, then each family's: the special pieces at the family's ids, and the dummy prefix
+# (Gemma: none; Phi-3, Llama 2's tokenizer: a `▁` before the text). One model can't serve both:
+# the special ids differ (Gemma <pad> 0, <eos> 1, <bos> 2, <unk> 3; Llama/Phi-3 <unk> 0, <s> 1,
+# </s> 2), and so do the dummy prefix and where the chat tokens live (Gemma: user-defined pieces of
+# the model; Phi-3: added tokens after it).
+SPM_VOCAB_SIZE = 512
+SPM_COMMON = {
+    "model_type": "bpe", "vocab_size": SPM_VOCAB_SIZE, "byte_fallback": True, "split_digits": True,
+    "character_coverage": 1.0, "normalization_rule_name": "identity", "remove_extra_whitespaces": False,
+    "allow_whitespace_only_pieces": True, "num_threads": 1, "shuffle_input_sentence": False,
+    "input_sentence_size": 0, "minloglevel": 2,
+}
+SPM_OPTIONS = {
+    "gemma2": {
+        "pad_id": 0, "eos_id": 1, "bos_id": 2, "unk_id": 3, "pad_piece": "<pad>", "eos_piece": "<eos>",
+        "bos_piece": "<bos>", "unk_piece": "<unk>", "user_defined_symbols": ["<start_of_turn>", "<end_of_turn>"],
+        "add_dummy_prefix": False,
+    },
+    "phi3": {
+        "unk_id": 0, "bos_id": 1, "eos_id": 2, "pad_id": -1, "unk_piece": "<unk>", "bos_piece": "<s>",
+        "eos_piece": "</s>", "add_dummy_prefix": True,
+    },
+}
+# Phi-3's added tokens after the SentencePiece pieces, in Phi-3-mini-4k-instruct's order and with
+# its flags (tokenizer.json: `rstrip` on all but <|endoftext|>; all special).
+PHI3_ADDED = (
+    "<|endoftext|>", "<|assistant|>", "<|placeholder1|>", "<|placeholder2|>", "<|placeholder3|>",
+    "<|placeholder4|>", "<|system|>", "<|end|>", "<|placeholder5|>", "<|placeholder6|>", "<|user|>",
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class TokenizerInfo:
+    """What tiny.json records of a tokenizer besides its files."""
+
+    bos: str | None
+    eos: str
+    add_bos: bool
+    kind: str  # GGUF tokenizer.ggml.model as the converter writes it
+    gguf_pre: str
+    vocab_size: int  # the tokenizer's (tokenizer.json, added tokens included)
+    special_tokens: dict[str, int]
+    training: str
+
+
+def training_lines(text: str) -> list[str]:
+    """The SentencePiece corpus: the training text's non-blank lines (CRLF as in the file)."""
+    return [line for line in text.split("\n") if line.strip()]
+
+
+def train_spm(text: str, family: str) -> bytes:
+    import sentencepiece
+
+    out = io.BytesIO()
+    sentencepiece.SentencePieceTrainer.train(
+        sentence_iterator=iter(training_lines(text)), model_writer=out, **SPM_COMMON, **SPM_OPTIONS[family])
+    return out.getvalue()
+
+
+def spm_tokenizer(model: bytes, family: str) -> Any:
+    """tokenizer.json for a SentencePiece model, in the form of the family's own file: the pieces as
+    the BPE vocabulary (byte fallback, `<unk>` fused), the merges ranked by piece score as
+    transformers' converter ranks them (`generate_merges`), and the normalizer, pre-tokenizer,
+    decoder and post-processor of gemma-2's (Replace " " -> "▁", Split " ", BOS added) or
+    Phi-3-mini-4k-instruct's tokenizer.json (Prepend "▁", Replace, no pre-tokenizer, no BOS)."""
+    import sentencepiece
+    from tokenizers import AddedToken, normalizers
+    from transformers.tokenization_utils_base import generate_merges
+
+    sp = sentencepiece.SentencePieceProcessor(model_proto=model)
+    vocab = {sp.id_to_piece(i): i for i in range(sp.vocab_size())}
+    scores = {sp.id_to_piece(i): sp.get_score(i) for i in range(sp.vocab_size())}
+    tok = tokenizers.Tokenizer(models.BPE(
+        vocab=vocab, merges=generate_merges(vocab, scores), unk_token="<unk>", fuse_unk=True, byte_fallback=True))
+    if family == "gemma2":
+        tok.normalizer = normalizers.Replace(" ", "\u2581")
+        tok.pre_tokenizer = pre_tokenizers.Split(" ", "merged_with_previous")
+        tok.decoder = decoders.Sequence([decoders.Replace("\u2581", " "), decoders.ByteFallback(), decoders.Fuse()])
+        tok.add_tokens([AddedToken(sp.id_to_piece(i), normalized=False, special=True) for i in range(6)])
+        tok.post_processor = processors.TemplateProcessing(
+            single="<bos> $A", pair="<bos> $A <bos> $B", special_tokens=[("<bos>", vocab["<bos>"])])
+    else:
+        tok.normalizer = normalizers.Sequence([normalizers.Prepend("\u2581"), normalizers.Replace(" ", "\u2581")])
+        tok.decoder = decoders.Sequence([decoders.Replace("\u2581", " "), decoders.ByteFallback(), decoders.Fuse(),
+                                         decoders.Strip(" ", 1, 0)])
+        tok.add_tokens([AddedToken("<unk>", normalized=False, special=True), AddedToken("<s>", normalized=False, special=True),
+                        AddedToken("</s>", normalized=False, special=False, rstrip=True)])
+        tok.add_tokens([AddedToken(t, normalized=False, special=True, rstrip=t != "<|endoftext|>") for t in PHI3_ADDED])
+        tok.post_processor = processors.TemplateProcessing(single="$A", pair="$A $B", special_tokens=[])
+    return tok
+
+
+def check_spm_agreement(model: bytes, tok: Any, text: str) -> None:
+    """tokenizer.json encodes every corpus line and prompt as SentencePiece does (no special tokens)."""
+    import sentencepiece
+
+    sp = sentencepiece.SentencePieceProcessor(model_proto=model)
+    for line in training_lines(text) + [p.text for p in PROMPTS]:
+        if sp.encode(line) != tok.encode(line, add_special_tokens=False).ids:
+            raise SystemExit(f"error: tokenizer.json and SentencePiece tokenize {line[:40]!r} differently")
+
+
+def added_tokens_decoder(tok: Any) -> dict[str, Any]:
+    """tokenizer_config.json's `added_tokens_decoder` from tokenizer.json's added tokens."""
+    out = {}
+    for a in json.loads(tok.to_str())["added_tokens"]:
+        out[str(a["id"])] = {k: a[k] for k in ("content", "lstrip", "normalized", "rstrip", "single_word", "special")}
+    return out
+
+
+def make_tokenizers(text: str) -> dict[str, tuple[dict[str, bytes], TokenizerInfo]]:
+    """Every tokenizer of the suite by name: its HF files and what tiny.json records of it."""
+    suite = train_tokenizer(text)
+    out = {"suite": (suite, TokenizerInfo(BOS, EOS, True, "gpt2", GGUF_PRE, VOCAB_SIZE, {BOS: 0, EOS: 1}, ""))}
+    # Qwen2.
+    doc = json.loads(suite["tokenizer.json"])
+    doc["model"]["ignore_merges"] = False
+    doc["pre_tokenizer"] = component_json("pre_tokenizer", pre_tokenizers.Sequence([
+        pre_tokenizers.Split(Regex(QWEN2_REGEX), behavior="isolated", invert=False),
+        pre_tokenizers.ByteLevel(add_prefix_space=False, trim_offsets=False, use_regex=False),
+    ]))
+    doc["post_processor"] = component_json("post_processor", processors.ByteLevel(
+        add_prefix_space=False, trim_offsets=False, use_regex=False))
+    tok = tokenizers.Tokenizer.from_str(json.dumps(doc))
+    # pad and unk as Qwen2.5's tokenizer_config.json sets them (EOS and none): transformers 5.24.1
+    # builds a Qwen2Tokenizer for Qwen2 models, whose defaults would add `<|endoftext|>` (id 512).
+    config = {
+        "add_bos_token": False, "add_eos_token": False, "bos_token": None, "clean_up_tokenization_spaces": False,
+        "eos_token": EOS, "model_max_length": MODEL_MAX_LENGTH, "pad_token": EOS, "tokenizer_class": "Qwen2Tokenizer",
+        "unk_token": None,
+    }
+    files = {"tokenizer.json": (tok.to_str(pretty=True) + "\n").encode("utf-8"),
+             "tokenizer_config.json": fixturelib.canonical_json(config).encode("utf-8")}
+    out["qwen2"] = (files, TokenizerInfo(None, EOS, False, "gpt2", QWEN2_PRE, VOCAB_SIZE, {BOS: 0, EOS: 1},
+                                         "the suite tokenizer's vocabulary and merges"))
+    # Gemma 2 and Phi-3.
+    for family in ("gemma2", "phi3"):
+        model = train_spm(text, family)
+        tok = spm_tokenizer(model, family)
+        check_spm_agreement(model, tok, text)
+        if family == "gemma2":
+            info = TokenizerInfo("<bos>", "<eos>", True, "llama", "default", tok.get_vocab_size(), {
+                "<pad>": 0, "<eos>": 1, "<bos>": 2, "<unk>": 3, "<start_of_turn>": 4, "<end_of_turn>": 5}, "")
+            config = {
+                "add_bos_token": True, "add_eos_token": False, "added_tokens_decoder": added_tokens_decoder(tok),
+                "additional_special_tokens": ["<start_of_turn>", "<end_of_turn>"], "bos_token": "<bos>",
+                "clean_up_tokenization_spaces": False, "eos_token": "<eos>", "model_max_length": MODEL_MAX_LENGTH,
+                "pad_token": "<pad>", "sp_model_kwargs": {}, "spaces_between_special_tokens": False,
+                "tokenizer_class": "GemmaTokenizer", "unk_token": "<unk>", "use_default_system_prompt": False,
+            }
+        else:
+            specials = {"<unk>": 0, "<s>": 1, "</s>": 2} | {t: SPM_VOCAB_SIZE + i for i, t in enumerate(PHI3_ADDED)}
+            info = TokenizerInfo("<s>", "<|endoftext|>", False, "llama", "default", tok.get_vocab_size(), specials, "")
+            config = {
+                "add_bos_token": False, "add_eos_token": False, "added_tokens_decoder": added_tokens_decoder(tok),
+                "bos_token": "<s>", "clean_up_tokenization_spaces": False, "eos_token": "<|endoftext|>", "legacy": False,
+                "model_max_length": MODEL_MAX_LENGTH, "pad_token": "<|endoftext|>", "sp_model_kwargs": {},
+                "tokenizer_class": "LlamaTokenizer", "unk_token": "<unk>", "use_default_system_prompt": False,
+            }
+        if any(tok.token_to_id(t) != i for t, i in info.special_tokens.items()):
+            raise SystemExit(f"error: the {family} tokenizer's special tokens are not at their ids")
+        files = {SPM_FILE: model, "tokenizer.json": (tok.to_str(pretty=True) + "\n").encode("utf-8"),
+                 "tokenizer_config.json": fixturelib.canonical_json(config).encode("utf-8")}
+        out[family] = (files, dataclasses.replace(info, training=spm_training(family)))
+    return out
+
+
+def component_json(kind: str, component: Any) -> Any:
+    """A tokenizer component as tokenizer.json stores it."""
+    tok = tokenizers.Tokenizer(models.BPE())
+    setattr(tok, kind, component)
+    return json.loads(tok.to_str())[kind]
+
+
+def spm_training(family: str) -> str:
+    import sentencepiece
+
+    options = {**SPM_COMMON, **SPM_OPTIONS[family]}
+    return (f"sentencepiece {sentencepiece.__version__} SentencePieceTrainer.train on the non-blank lines of "
+            f"{TEXT_MEMBER} (manifest entry {TEXT_ENTRY}), options {json.dumps(options, sort_keys=True)}")
 
 
 # =============================================================================================
@@ -415,6 +673,8 @@ def encode_prompts(tok_files: dict[str, bytes]) -> dict[str, list[int]]:
 
 
 def hf_config(spec: ModelSpec) -> Any:
+    if spec.release != RELEASE:
+        return hf_config_v2(spec)
     common = dict(
         vocab_size=VOCAB_SIZE, hidden_size=HIDDEN, intermediate_size=INTERMEDIATE, num_hidden_layers=spec.layers,
         num_attention_heads=spec.heads, num_key_value_heads=spec.kv_heads, head_dim=spec.head_dim,
@@ -429,8 +689,93 @@ def hf_config(spec: ModelSpec) -> Any:
     return transformers.LlamaConfig(**common, mlp_bias=False, attention_bias=False)
 
 
+def hf_config_v2(spec: ModelSpec, rope: dict[str, Any] | None = None, max_position: int = MODEL_MAX_LENGTH) -> Any:
+    """The v2 models' configurations (#152-#154). `rope` and `max_position` replace the spec's for
+    the Phi-3 config variants (PHI3_VARIANTS)."""
+    special = {tok: i for tok, i in tokenizer_specials(spec.tokenizer).items()}
+    common = dict(
+        vocab_size=spec.vocab_size, hidden_size=HIDDEN, intermediate_size=INTERMEDIATE, num_hidden_layers=spec.layers,
+        num_attention_heads=spec.heads, num_key_value_heads=spec.kv_heads, max_position_embeddings=max_position,
+        rms_norm_eps=spec.rms_norm_eps, rope_parameters=dict(rope or spec.rope), tie_word_embeddings=spec.tied,
+        initializer_range=0.02, architectures=[spec.arch], dtype="float16",
+    )
+    if spec.arch == "Qwen2ForCausalLM":
+        # Qwen2.5's: no BOS, `<|endoftext|>`'s role taken by the suite's end-of-text token.
+        return transformers.Qwen2Config(**common, bos_token_id=None, eos_token_id=special[EOS], use_sliding_window=False,
+                                        max_window_layers=spec.layers)
+    if spec.arch == "Phi3ForCausalLM":
+        if spec.heads * spec.head_dim != HIDDEN:
+            raise ValueError("Phi-3's head_dim is hidden_size / num_attention_heads (llama.cpp's converter assumes it)")
+        # Phi-3-mini-4k-instruct's: BOS <s>, EOS and padding <|endoftext|>; no sliding window.
+        return transformers.Phi3Config(**common, original_max_position_embeddings=MODEL_MAX_LENGTH, bos_token_id=special["<s>"],
+                                       eos_token_id=special["<|endoftext|>"], pad_token_id=special["<|endoftext|>"],
+                                       sliding_window=None)
+    if spec.arch == "Gemma2ForCausalLM":
+        return transformers.Gemma2Config(
+            **common, head_dim=spec.head_dim, hidden_activation="gelu_pytorch_tanh", query_pre_attn_scalar=spec.query_pre_attn_scalar,
+            sliding_window=spec.sliding_window, attn_logit_softcapping=spec.attn_softcap,
+            final_logit_softcapping=spec.final_softcap, pad_token_id=special["<pad>"], eos_token_id=special["<eos>"],
+            bos_token_id=special["<bos>"])
+    raise ValueError(f"no configuration for {spec.arch}")
+
+
+def tokenizer_specials(name: str) -> dict[str, int]:
+    """The special tokens' ids of a tokenizer (the same values make_tokenizers checks)."""
+    if name in ("suite", "qwen2"):
+        return {BOS: 0, EOS: 1}
+    if name == "gemma2":
+        return {"<pad>": 0, "<eos>": 1, "<bos>": 2, "<unk>": 3, "<start_of_turn>": 4, "<end_of_turn>": 5}
+    if name == "phi3":
+        return {"<unk>": 0, "<s>": 1, "</s>": 2} | {t: SPM_VOCAB_SIZE + i for i, t in enumerate(PHI3_ADDED)}
+    raise ValueError(name)
+
+
+# Phi-3 HF configurations with long-context RoPE scaling, committed (not hosted) for step 2's
+# `UnsupportedModel` test (#154, #129 D7): the phi3_fused config with `longrope` as transformers
+# 5.24.1 writes it (`rope_parameters`), and with `su`, the older name, as older Phi-3 long-context
+# files store it (`rope_scaling`), which transformers 5.24.1 still reads as `longrope`. The factors
+# are those of a short and a long context (24 = rotary_dim / 2 each).
+PHI3_VARIANTS = ("longrope", "su")
+PHI3_LONG_CONTEXT = 4096
+
+
+def phi3_rope_factors() -> tuple[list[float], list[float]]:
+    n = 24
+    return [round(1.0 + 0.05 * i, 2) for i in range(n)], [round(1.0 + 0.5 * i, 2) for i in range(n)]
+
+
+def phi3_variant(spec: ModelSpec, variant: str) -> dict[str, Any]:
+    """A config.json variant as a dict (canonical JSON in fixtures/small/llm/<model>/)."""
+    short, long = phi3_rope_factors()
+    rope = {"rope_type": "longrope", "rope_theta": spec.rope["rope_theta"], "partial_rotary_factor": spec.rope["partial_rotary_factor"],
+            "short_factor": short, "long_factor": long}
+    config = json.loads(hf_config_v2(spec, rope, PHI3_LONG_CONTEXT).to_json_string(use_diff=False))
+    if variant == "su":
+        # The older form: `rope_scaling` with `type: su`, theta and the partial factor at the top level.
+        params = config.pop("rope_parameters")
+        # transformers 5.24.1 renames `su` to `longrope` only after it has moved the top-level
+        # original_max_position_embeddings into the RoPE parameters (which it does for `longrope`, not
+        # `su`), so it rejects the oldest form (KeyError) unless rope_scaling has the key itself.
+        config["rope_scaling"] = {"type": "su", "short_factor": params["short_factor"], "long_factor": params["long_factor"],
+                                  "original_max_position_embeddings": params["original_max_position_embeddings"]}
+        config["rope_theta"] = params["rope_theta"]
+        config["partial_rotary_factor"] = params["partial_rotary_factor"]
+    loaded = transformers.Phi3Config.from_dict(json.loads(json.dumps(config)))  # a copy: from_dict changes it
+    if loaded.rope_parameters.get("rope_type") != "longrope" or len(loaded.rope_parameters["long_factor"]) != 24:
+        raise SystemExit(f"error: transformers doesn't read the {variant} variant as longrope")
+    return config
+
+
 def model_class(arch: str) -> Any:
-    return {"LlamaForCausalLM": transformers.LlamaForCausalLM, "MistralForCausalLM": transformers.MistralForCausalLM}[arch]
+    return {
+        "LlamaForCausalLM": transformers.LlamaForCausalLM, "MistralForCausalLM": transformers.MistralForCausalLM,
+        "Qwen2ForCausalLM": transformers.Qwen2ForCausalLM, "Phi3ForCausalLM": transformers.Phi3ForCausalLM,
+        "Gemma2ForCausalLM": transformers.Gemma2ForCausalLM,
+    }[arch]
+
+
+# The v2 models' fused projections take the gains of their parts, row block by row block.
+FUSED_PARTS = {"qkv_proj": ("q_proj", "k_proj", "v_proj"), "gate_up_proj": ("gate_proj", "up_proj")}
 
 
 def init_weights(spec: ModelSpec) -> dict[str, np.ndarray]:
@@ -447,17 +792,44 @@ def init_weights(spec: ModelSpec) -> dict[str, np.ndarray]:
     for name in sorted(shapes):
         shape = shapes[name]
         rng = np.random.Generator(np.random.PCG64(seed_of(spec.name, spec.seed, name)))
-        if name.endswith("norm.weight"):
+        if name.endswith("norm.weight") and spec.norm_offset:
+            # Gemma's RMSNorm multiplies by 1 + w: (1 + w) uniform in NORM_RANGE, rounded to f16, and
+            # w = (1 + w) - 1, exact in f16, so 1 + w is exact in every precision (llama.cpp's
+            # converter stores 1 + w; graph-ir.md 3.4.4).
+            span = spec.final_norm_range if name == "model.norm.weight" and spec.final_norm_range else NORM_RANGE
+            scale = rng.uniform(*span, size=shape).astype(np.float16)
+            values = scale.astype(np.float64) - 1.0
+        elif name.endswith("norm.weight"):
             values = rng.uniform(*NORM_RANGE, size=shape)
         elif name == "model.embed_tokens.weight":
-            values = rng.standard_normal(shape) * EMBED_STD
+            values = rng.standard_normal(shape) * spec.embed_std
+        elif name.endswith(".bias"):
+            values = rng.standard_normal(shape) * spec.bias_std
         else:
-            gain = GAINS[name.split(".")[-2]]
-            values = rng.standard_normal(shape) * (gain / math.sqrt(shape[1]))
+            kind = name.split(".")[-2]
+            values = rng.standard_normal(shape) / math.sqrt(shape[1])
+            if kind in FUSED_PARTS:
+                rows = fused_rows(spec, kind)
+                values *= np.repeat([GAINS[p] for p in FUSED_PARTS[kind]], rows)[:, None]
+            elif kind in ("q_proj", "k_proj") and spec.qk_gain is not None:
+                values *= spec.qk_gain
+            else:
+                values *= GAINS[kind]
         half = values.astype(np.float16)
         half[np.abs(half) < np.float16(2.0**-14)] = 0
         weights[name] = half
+    if spec.norm_offset:
+        for name, w in weights.items():
+            if name.endswith("norm.weight") and not np.array_equal((w.astype(np.float32) + 1).astype(np.float16).astype(np.float32),
+                                                                   w.astype(np.float32) + 1):
+                raise SystemExit(f"error: {spec.name} {name}: 1 + w is not exact in f16")
     return weights
+
+
+def fused_rows(spec: ModelSpec, kind: str) -> list[int]:
+    if kind == "qkv_proj":
+        return [spec.heads * spec.head_dim, spec.kv_heads * spec.head_dim, spec.kv_heads * spec.head_dim]
+    return [INTERMEDIATE, INTERMEDIATE]
 
 
 def hf_files(spec: ModelSpec, tok_files: dict[str, bytes]) -> dict[str, bytes]:
@@ -467,6 +839,29 @@ def hf_files(spec: ModelSpec, tok_files: dict[str, bytes]) -> dict[str, bytes]:
     files["config.json"] = (config.to_json_string(use_diff=False)).encode("utf-8")
     files["model.safetensors"] = safetensors.numpy.save(weights, metadata={"format": "pt"})
     return files
+
+
+def hf_file_names(spec: ModelSpec) -> tuple[str, ...]:
+    """The hosted HF files of a model (a complete HF directory)."""
+    return HF_FILES + ((SPM_FILE,) if spec.tokenizer in SPM_OPTIONS else ())
+
+
+def init_rule(spec: ModelSpec) -> str:
+    rule = (f"per tensor a PCG64 stream seeded with the first 8 bytes (little-endian) of "
+            f"sha256('<model>/<seed>/<tensor name>'); norms uniform {list(NORM_RANGE)}, embedding normal * "
+            f"{spec.embed_std}, matrices normal * gain / sqrt(fan_in) with the gains {GAINS}; rounded to f16, "
+            "|w| < 2^-14 set to 0")
+    if spec.bias_std is not None:
+        rule += f"; biases normal * {spec.bias_std}"
+    if spec.arch == "Phi3ForCausalLM":
+        rule += "; qkv_proj and gate_up_proj: each part's rows with its own gain (q, k, v; gate, up)"
+    if spec.qk_gain is not None:
+        rule += f"; q_proj and k_proj gain {spec.qk_gain}"
+    if spec.norm_offset:
+        final = list(spec.final_norm_range or NORM_RANGE)
+        rule += (f"; norms: the stored w is (1 + w) - 1 with 1 + w uniform {list(NORM_RANGE)} ({final} for model.norm) "
+                 "rounded to f16 (1 + w exact in f16)")
+    return rule
 
 
 # =============================================================================================
@@ -512,13 +907,14 @@ def build_llama_cpp(llama: str) -> dict[str, Any]:
     }
 
 
-def convert_bootstrap() -> str:
+def convert_bootstrap(pre: str = GGUF_PRE) -> str:
     """Python run as `python -c` around llama.cpp's converter. The converter identifies a BPE
     pre-tokenizer by hashing the token ids of a test string, so a tokenizer it has never seen
     (ours) is refused (`get_vocab_base_pre` raises NotImplementedError). This wraps that method:
     when the converter doesn't recognise the tokenizer and its pre-tokenizer is exactly Llama 3's
     (compared as JSON), it answers `llama-bpe`, llama.cpp's implementation of that pre-tokenizer;
-    otherwise the converter's error stands. Nothing else of the converter changes."""
+    otherwise the converter's error stands. Nothing else of the converter changes. `pre`: the
+    name to answer (`qwen2` for the Qwen2 tokenizer, with Qwen2's pre-tokenizer as `expected`)."""
     return (
         "import json, runpy, sys\n"
         "llama, model_dir, expected = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])\n"
@@ -532,16 +928,21 @@ def convert_bootstrap() -> str:
         "        with open(model_dir + '/tokenizer.json', encoding='utf-8') as fh:\n"
         "            if json.load(fh)['pre_tokenizer'] != expected:\n"
         "                raise\n"
-        f"        return {GGUF_PRE!r}\n"
+        f"        return {pre!r}\n"
         "base.TextModel.get_vocab_base_pre = get_vocab_base_pre\n"
         "sys.argv = [llama + '/convert_hf_to_gguf.py'] + sys.argv[4:]\n"
         "runpy.run_path(sys.argv[0], run_name='__main__')\n"
     )
 
 
-def convert_command(llama: str, model_dir: str, outfile: str) -> list[str]:
+def convert_command(llama: str, model_dir: str, outfile: str, tokenizer: str = "suite", expected: Any = None) -> list[str]:
+    """The converter's command line: through the bootstrap for the byte-level BPE tokenizers (with
+    the pre-tokenizer `expected`, as tokenizer.json stores it), directly for SentencePiece."""
+    if tokenizer in SPM_OPTIONS:
+        return [sys.executable, os.path.join(llama, "convert_hf_to_gguf.py"), model_dir, "--outfile", outfile, "--outtype", "f16"]
+    pre = QWEN2_PRE if tokenizer == "qwen2" else GGUF_PRE
     return [
-        sys.executable, "-c", convert_bootstrap(), llama, model_dir, json.dumps(pre_tokenizer_json()),
+        sys.executable, "-c", convert_bootstrap(pre), llama, model_dir, json.dumps(expected or pre_tokenizer_json()),
         model_dir, "--outfile", outfile, "--outtype", "f16",
     ]
 
@@ -559,7 +960,8 @@ def make_gguf(llama: str, spec: ModelSpec, files: dict[str, bytes], work: str) -
             fh.write(data)
     out = {}
     f16 = os.path.join(work, f"{spec.name}-f16.gguf")
-    run(convert_command(llama, model_dir, f16))
+    expected = json.loads(files["tokenizer.json"])["pre_tokenizer"]
+    run(convert_command(llama, model_dir, f16, spec.tokenizer, expected))
     for fmt, qtype in GGUF_FORMATS:
         path = os.path.join(work, f"{spec.name}-{fmt}.gguf")
         if qtype is not None:
@@ -648,7 +1050,7 @@ class F16Cache:
     to f16 first, as an f16 KV cache stores them (graph-ir.md §3.4.2, step 1: the new tokens' own
     keys and values are read back from the cache too)."""
 
-    MODULES = ("llama", "mistral")
+    MODULES = ("llama", "mistral", "qwen2", "phi3", "gemma2")
 
     def __enter__(self) -> "F16Cache":
         self.saved = []
@@ -685,11 +1087,20 @@ def unpermute(w: np.ndarray, n_head: int) -> np.ndarray:
     return w.reshape(n_head, rows // n_head // 2, 2, *w.shape[1:]).swapaxes(1, 2).reshape(w.shape)
 
 
+def rotary_dim(cfg: Any) -> int:
+    """The rotated dimensions of a head (graph-ir.md 3.4.1, `rotary_dim`): transformers' own rule,
+    head_dim times `partial_rotary_factor` (Phi-3), the whole head otherwise."""
+    head_dim = getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads
+    return int(head_dim * cfg.rope_parameters.get("partial_rotary_factor", 1.0))
+
+
 def torch_from_hf(spec: ModelSpec, model_dir: str, dtype: Any = None) -> TorchModel:
     dtype = dtype or torch.float64
     model = model_class(spec.arch).from_pretrained(model_dir, dtype=dtype, attn_implementation="eager").eval()
     cfg = model.config
-    model.model.rotary_emb = F64Rotary(inv_freq_f64(cfg.head_dim, cfg.rope_parameters["rope_theta"], cfg.rope_parameters, None))
+    check_eager(model, model_dir)
+    dim = cfg.head_dim if spec.release == RELEASE else rotary_dim(cfg)
+    model.model.rotary_emb = F64Rotary(inv_freq_f64(dim, cfg.rope_parameters["rope_theta"], cfg.rope_parameters, None))
     return TorchModel(model, "hf", f"transformers {spec.arch} from the HF files (config.json, model.safetensors)")
 
 
@@ -734,6 +1145,8 @@ def torch_from_gguf(path: str, dtype: Any = None) -> TorchModel:
     dtype = dtype or torch.float64
     reader = gguf.GGUFReader(path)
     arch = gguf_field(reader, "general.architecture")
+    if arch in GGUF_V2_ARCHS:
+        return torch_from_gguf_v2(path, reader, arch, dtype)
     if arch != "llama":
         raise SystemExit(f"error: {path}: architecture {arch!r}, expected 'llama'")
     meta = {k: gguf_field(reader, f"llama.{k}") for k in (
@@ -784,10 +1197,138 @@ def torch_from_gguf(path: str, dtype: Any = None) -> TorchModel:
         if model.lm_head.weight.data_ptr() != model.model.embed_tokens.weight.data_ptr():
             raise SystemExit(f"error: {path}: lm_head is not tied to the embedding")
     model.model.rotary_emb = F64Rotary(inv_freq_f64(head_dim, float(meta["rope.freq_base"]), None, freq_factors))
+    check_eager(model, path)
     notes = "transformers LlamaForCausalLM built from the GGUF metadata and its tensors dequantized by gguf-py"
     if freq_factors is not None:
         notes += "; rope_freqs.weight divides the RoPE frequencies (graph-ir.md 3.4.1, freq_factors)"
     return TorchModel(model, "gguf", notes)
+
+
+# The v2 models' GGUF architectures (llama.cpp's names) and their tensor names in transformers'.
+GGUF_V2_ARCHS = ("qwen2", "phi3", "gemma2")
+GGUF_V2_LAYER_NAMES = {
+    "qwen2": dict(GGUF_LAYER_NAMES, **{"attn_q.bias": "self_attn.q_proj.bias", "attn_k.bias": "self_attn.k_proj.bias",
+                                       "attn_v.bias": "self_attn.v_proj.bias"}),
+    "phi3": {
+        "attn_norm.weight": "input_layernorm.weight", "attn_qkv.weight": "self_attn.qkv_proj.weight",
+        "attn_output.weight": "self_attn.o_proj.weight", "ffn_norm.weight": "post_attention_layernorm.weight",
+        "ffn_up.weight": "mlp.gate_up_proj.weight", "ffn_down.weight": "mlp.down_proj.weight",
+    },
+    "gemma2": {
+        "attn_norm.weight": "input_layernorm.weight", "attn_q.weight": "self_attn.q_proj.weight",
+        "attn_k.weight": "self_attn.k_proj.weight", "attn_v.weight": "self_attn.v_proj.weight",
+        "attn_output.weight": "self_attn.o_proj.weight", "post_attention_norm.weight": "post_attention_layernorm.weight",
+        "ffn_norm.weight": "pre_feedforward_layernorm.weight", "ffn_gate.weight": "mlp.gate_proj.weight",
+        "ffn_up.weight": "mlp.up_proj.weight", "ffn_down.weight": "mlp.down_proj.weight",
+        "post_ffw_norm.weight": "post_feedforward_layernorm.weight",
+    },
+}
+LLAMA_CPP_ROPE_BASE = 10000.0  # llama.cpp's default when a file has no rope.freq_base (its gemma2 files)
+GEMMA2_27B_LAYERS = 46  # llama.cpp's Gemma 2 27B rule (src/models/gemma2.cpp at the reference commit)
+
+
+def gemma2_attention_scalar(n_layer: int, n_embd: int, n_head: int, head_dim: int) -> int:
+    """The query_pre_attn_scalar that llama.cpp uses for a Gemma 2 GGUF file, which doesn't contain
+    it: n_embd / n_head for the 46-layer model (27B), head_dim for every other."""
+    return n_embd // n_head if n_layer == GEMMA2_27B_LAYERS else head_dim
+
+
+def torch_from_gguf_v2(path: str, reader: Any, arch: str, dtype: Any) -> TorchModel:
+    """transformers' Qwen2, Phi-3 or Gemma 2 model built from what the GGUF file says (metadata and
+    tensors dequantized by gguf-py, as `torch_from_gguf`). None of them permutes q/k rows (llama.cpp
+    applies RoPE to these architectures in the halves layout). Qwen2: the q/k/v biases. Phi-3: the
+    fused attn_qkv and ffn_up (gate and up) as transformers' fused projections, `rotary_dim` from
+    rope.dimension_count. Gemma 2: the norms stored as 1 + w (w = stored - 1, exact), the softcaps
+    and the window from the metadata, RoPE base llama.cpp's default (the converter writes none) and
+    query_pre_attn_scalar by llama.cpp's rule (`gemma2_attention_scalar`)."""
+    import gguf
+
+    def meta(key: str, default: Any = None) -> Any:
+        return gguf_field(reader, f"{arch}.{key}") if f"{arch}.{key}" in reader.fields else default
+
+    tensors = {}
+    for t in reader.tensors:
+        values = gguf.quants.dequantize(t.data, t.tensor_type)
+        shape = tuple(int(n) for n in reversed(t.shape.tolist()))
+        tensors[t.name] = np.asarray(values, dtype=np.float32).reshape(shape)
+    n_layer, hidden = int(meta("block_count")), int(meta("embedding_length"))
+    n_head, n_kv = int(meta("attention.head_count")), int(meta("attention.head_count_kv"))
+    head_dim = int(meta("attention.key_length", hidden // n_head))
+    if int(meta("attention.value_length", head_dim)) != head_dim:
+        raise SystemExit(f"error: {path}: key and value lengths differ (not a model of this suite)")
+    n_rot = int(meta("rope.dimension_count", head_dim))
+    tied = "output.weight" not in tensors
+    vocab = tensors["token_embd.weight"].shape[0]
+    theta = float(meta("rope.freq_base", LLAMA_CPP_ROPE_BASE))
+    if "rope_freqs.weight" in tensors or any(n.startswith("rope_factors") for n in tensors):
+        raise SystemExit(f"error: {path}: RoPE factors (not a model of this suite)")
+    common = dict(
+        vocab_size=vocab, hidden_size=hidden, intermediate_size=int(meta("feed_forward_length")), num_hidden_layers=n_layer,
+        num_attention_heads=n_head, num_key_value_heads=n_kv, max_position_embeddings=int(meta("context_length")),
+        rms_norm_eps=float(meta("attention.layer_norm_rms_epsilon")), tie_word_embeddings=tied, attn_implementation="eager",
+    )
+    notes = f"transformers {GGUF_V2_CLASSES[arch]} built from the GGUF metadata and its tensors dequantized by gguf-py"
+    if arch == "qwen2":
+        if n_rot != head_dim:
+            raise SystemExit(f"error: {path}: rope.dimension_count {n_rot} with head_dim {head_dim}")
+        config = transformers.Qwen2Config(**common, rope_parameters={"rope_type": "default", "rope_theta": theta},
+                                          use_sliding_window=False)
+    elif arch == "phi3":
+        if head_dim * n_head != hidden:
+            raise SystemExit(f"error: {path}: Phi-3's head_dim must be hidden / heads")
+        config = transformers.Phi3Config(
+            **common, rope_parameters={"rope_type": "default", "rope_theta": theta, "partial_rotary_factor": n_rot / head_dim},
+            original_max_position_embeddings=int(meta("rope.scaling.original_context_length")), sliding_window=None,
+            bos_token_id=None, eos_token_id=None, pad_token_id=None)
+        if meta("attention.sliding_window", 0) != 0:
+            raise SystemExit(f"error: {path}: a sliding window (not a model of this suite)")
+        notes += f"; rotary_dim {n_rot} of head_dim {head_dim} (rope.dimension_count)"
+    else:
+        if n_rot != head_dim:
+            raise SystemExit(f"error: {path}: rope.dimension_count {n_rot} with head_dim {head_dim}")
+        scalar = gemma2_attention_scalar(n_layer, hidden, n_head, head_dim)
+        config = transformers.Gemma2Config(
+            **common, head_dim=head_dim, rope_parameters={"rope_type": "default", "rope_theta": theta},
+            hidden_activation="gelu_pytorch_tanh", query_pre_attn_scalar=scalar,
+            sliding_window=int(meta("attention.sliding_window")), attn_logit_softcapping=float(meta("attn_logit_softcapping")),
+            final_logit_softcapping=float(meta("final_logit_softcapping")))
+        notes += (f"; norms are stored as 1 + w; query_pre_attn_scalar {scalar:g} (llama.cpp's rule, not in the file); "
+                  f"RoPE base {theta:g} (llama.cpp's default, not in the file)")
+    names = GGUF_V2_LAYER_NAMES[arch]
+    state = {}
+    for name, value in tensors.items():
+        if name in GGUF_NAMES:
+            key = GGUF_NAMES[name]
+        else:
+            parts = name.split(".", 2)
+            if parts[0] != "blk" or parts[2] not in names:
+                raise SystemExit(f"error: {path}: unexpected tensor {name!r}")
+            key = f"model.layers.{parts[1]}.{names[parts[2]]}"
+        if arch == "gemma2" and name.endswith("norm.weight"):
+            value = value.astype(np.float64) - 1.0
+        state[key] = value
+    model = model_class(GGUF_V2_CLASSES[arch])(config).to(dtype).eval()
+    sd = {k: torch.from_numpy(np.array(v)).to(dtype) for k, v in state.items()}
+    missing, unexpected = model.load_state_dict(sd, strict=False)
+    allowed_missing = {"lm_head.weight"} if tied else set()
+    if set(missing) - allowed_missing or unexpected:
+        raise SystemExit(f"error: {path}: missing {missing}, unexpected {unexpected}")
+    if tied:
+        model.tie_weights()
+        if model.lm_head.weight.data_ptr() != model.model.embed_tokens.weight.data_ptr():
+            raise SystemExit(f"error: {path}: lm_head is not tied to the embedding")
+    model.model.rotary_emb = F64Rotary(inv_freq_f64(n_rot, theta, None, None))
+    check_eager(model, path)
+    return TorchModel(model, "gguf", notes)
+
+
+def check_eager(model: Any, source: str) -> None:
+    """F16Cache rounds the keys and values in transformers' eager attention only."""
+    if model.config._attn_implementation != "eager":
+        raise SystemExit(f"error: {source}: attention {model.config._attn_implementation!r}, the references need 'eager'")
+
+
+GGUF_V2_CLASSES = {"qwen2": "Qwen2ForCausalLM", "phi3": "Phi3ForCausalLM", "gemma2": "Gemma2ForCausalLM"}
 
 
 @dataclasses.dataclass
@@ -882,14 +1423,23 @@ def manifest_entry(manifest: str, name: str) -> dict[str, Any]:
     raise SystemExit(f"error: {manifest} has no entry {name!r}")
 
 
+def release_url(release: str) -> str:
+    return f"https://github.com/Jannik0/Polypous/releases/download/{release}/"
+
+
+def spec_of(model: str) -> ModelSpec:
+    return next(m for m in MODELS if m.name == model)
+
+
 def manifest_entries(hosted: dict[str, bytes]) -> list[dict[str, Any]]:
-    """The `llm-tiny-*` entries for the hosted files (path -> bytes), in path order."""
+    """The `llm-tiny-*` entries for the hosted files (path -> bytes), by release (RELEASES' order),
+    then in path order: each release's entries stay together, v1's first and unchanged."""
     out = []
-    for path in sorted(hosted):
+    for path in sorted(hosted, key=lambda p: (RELEASES.index(spec_of(p.split("/")[1]).release), p)):
         model, file = path.split("/")[1:]
         out.append({
             "name": manifest_name(model, file),
-            "url": RELEASE_URL + hosted_name(model, file),
+            "url": release_url(spec_of(model).release) + hosted_name(model, file),
             "sha256": sha256_hex(hosted[path]),
             "size": len(hosted[path]),
             "license": LICENSE,
@@ -901,8 +1451,17 @@ def manifest_entries(hosted: dict[str, bytes]) -> list[dict[str, Any]]:
 def update_manifest(manifest: str, entries: list[dict[str, Any]]) -> None:
     with open(manifest, encoding="utf-8") as fh:
         data = json.load(fh)
-    kept = [e for e in data["entries"] if not e["name"].startswith("llm-tiny-")]
-    data["entries"] = kept + entries
+    # The generated entries take the place of the old `llm-tiny-*` block (v1's entries keep their
+    # position, v2's follow them); every other entry stays where it is.
+    out, placed = [], False
+    for e in data["entries"]:
+        if e["name"].startswith("llm-tiny-"):
+            if not placed:
+                out += entries
+                placed = True
+            continue
+        out.append(e)
+    data["entries"] = out if placed else out + entries
     write_bytes(manifest, (json.dumps(data, indent=2, ensure_ascii=True) + "\n").encode("utf-8"))
 
 
@@ -916,10 +1475,31 @@ def manifest_problems(manifest: str, entries: list[dict[str, Any]]) -> list[str]
     return problems
 
 
-def suite_sidecar(tok_files: dict[str, bytes], prompt_ids: dict[str, list[int]], build: dict[str, Any] | None, versions: dict[str, str]) -> dict[str, Any]:
+def suite_sidecar(tok_files: dict[str, bytes], prompt_ids: dict[str, list[int]], build: dict[str, Any] | None, versions: dict[str, str],
+                  toks: dict[str, tuple[dict[str, bytes], TokenizerInfo]] | None = None,
+                  tok_ids: dict[str, dict[str, list[int]]] | None = None) -> dict[str, Any]:
+    """tiny.json. `tokenizer` and the prompts' `ids` are the suite tokenizer's (the v1 models');
+    `tokenizers` has the others, each with the models that use it and the prompts' ids."""
+    others = {}
+    for name, (files, info) in (toks or {}).items():
+        if name == "suite":
+            continue
+        others[name] = {
+            "models": [m.name for m in MODELS if m.tokenizer == name],
+            "files": {f: sha256_hex(data) for f, data in sorted(files.items())},
+            "vocab_size": info.vocab_size,
+            "bos": info.bos,
+            "eos": info.eos,
+            "add_bos": info.add_bos,
+            "special_tokens": info.special_tokens,
+            "gguf_model": info.kind,
+            "gguf_pre": info.gguf_pre,
+            "training": info.training,
+            "prompt_ids": {p.name: tok_ids[name][p.name] for p in PROMPTS},
+        }
     return {
         "schema_version": SCHEMA_VERSION,
-        "description": "The tiny Llama-family test models: tokenizer, fixed prompts, generation and comparison rules, "
+        "description": "The tiny LLM test models: tokenizers, fixed prompts, generation and comparison rules, "
                        "llama.cpp build (docs/testing-strategy.md 3.13)",
         "models": [m.name for m in MODELS],
         "formats": [HF_FORMAT] + [f for f, _ in GGUF_FORMATS],
@@ -941,6 +1521,7 @@ def suite_sidecar(tok_files: dict[str, bytes], prompt_ids: dict[str, list[int]],
         "torch_config": torch_config(),
         "generator": GENERATOR,
         "versions": versions,
+        "tokenizers": others,
     }
 
 
@@ -955,13 +1536,18 @@ class Output:
     report: list[str]
 
 
-def generate(cache: str, llama: str | None, torch_only: bool, measure: bool) -> Output:
+# The BOS id each tokenizer puts before a prompt (None: no BOS).
+TOKENIZER_BOS = {"suite": 0, "qwen2": None, "gemma2": 2, "phi3": None}
+
+
+def generate(cache: str, llama: str | None, torch_only: bool, measure: bool, only: list[str] | None = None) -> Output:
     versions = installed_versions()
     torch.manual_seed(0)
     torch.set_num_threads(THREADS_TORCH)
     text = training_text(cache)
-    tok_files = train_tokenizer(text)
-    prompt_ids = encode_prompts(tok_files)
+    toks = make_tokenizers(text)
+    tok_ids = {name: encode_prompts(files, TOKENIZER_BOS[name]) for name, (files, _) in toks.items()}
+    tok_files, prompt_ids = toks["suite"][0], tok_ids["suite"]
     # --torch-only: the llama.cpp build record comes from the committed suite sidecar.
     build = committed_build(DEFAULT_OUT) if torch_only else build_llama_cpp(llama)
     hosted: dict[str, bytes] = {}
@@ -969,8 +1555,10 @@ def generate(cache: str, llama: str | None, torch_only: bool, measure: bool) -> 
     report: list[str] = []
     with tempfile.TemporaryDirectory() as work:
         for spec in MODELS:
-            files = hf_files(spec, tok_files)
-            for name in HF_FILES:
+            if only is not None and spec.name not in only:
+                continue
+            files = hf_files(spec, toks[spec.tokenizer][0])
+            for name in hf_file_names(spec):
                 hosted[hosted_path(spec.name, name)] = files[name]
             gguf_dir = os.path.join(work, "gguf-" + spec.name)
             os.makedirs(gguf_dir)
@@ -982,11 +1570,11 @@ def generate(cache: str, llama: str | None, torch_only: bool, measure: bool) -> 
                 hosted[hosted_path(spec.name, gguf_file(spec.name, fmt))] = data
                 write_bytes(os.path.join(gguf_dir, gguf_file(spec.name, fmt)), data)
             hf_dir = os.path.join(work, "hf-" + spec.name, spec.name)
-            for name in HF_FILES:
+            for name in hf_file_names(spec):
                 write_bytes(os.path.join(hf_dir, name), files[name])
-            ctx = ModelContext(spec, files, ggufs, hf_dir, gguf_dir, prompt_ids, llama, build, versions, work)
+            ctx = ModelContext(spec, files, ggufs, hf_dir, gguf_dir, tok_ids[spec.tokenizer], llama, build, versions, work)
             small.update(model_fixtures(ctx, torch_only, measure, report))
-    small["tiny.json"] = fixturelib.canonical_json(suite_sidecar(tok_files, prompt_ids, build, versions)).encode()
+    small["tiny.json"] = fixturelib.canonical_json(suite_sidecar(tok_files, prompt_ids, build, versions, toks, tok_ids)).encode()
     return Output(hosted, small, report)
 
 
@@ -1062,6 +1650,9 @@ def model_fixtures(ctx: ModelContext, torch_only: bool, measure: bool, report: l
             out[f"{spec.name}/{case}.safetensors"] = blob
             report.extend(cross_check(ctx, fmt, lruns, runs[(fmt, "f16")], runs[("f16", "f16")]))
     out[f"{spec.name}/model.json"] = fixturelib.canonical_json(model_sidecar(ctx, types)).encode()
+    if spec.arch == "Phi3ForCausalLM":
+        for variant in PHI3_VARIANTS:
+            out[f"{spec.name}/config_{variant}.json"] = fixturelib.canonical_json(phi3_variant(spec, variant)).encode()
     return out
 
 
@@ -1080,7 +1671,7 @@ def torch_case(ctx: ModelContext, case: str, fmt: str, cache: str, tm: TorchMode
         })
     file = HF_FILES[1] if fmt == HF_FORMAT else gguf_file(spec.name, fmt)
     data = ctx.files[file] if fmt == HF_FORMAT else ctx.ggufs[fmt]
-    window = spec.sliding_window if fmt == HF_FORMAT else None
+    window = spec.sliding_window if fmt == HF_FORMAT or spec.gguf_window else None
     sidecar = {
         "schema_version": SCHEMA_VERSION,
         "model": spec.name,
@@ -1102,7 +1693,8 @@ def torch_case(ctx: ModelContext, case: str, fmt: str, cache: str, tm: TorchMode
                  "n_prompt - 1 + k for k > 0 is the step that fed token k - 1). Stored as f32 (rounded once). Greedy: "
                  "argmax, ties to the lowest id; end-of-text is not special"
                  + ("; the GGUF file has no sliding window (llama.cpp converts Mistral to llama)"
-                    if spec.sliding_window and fmt != HF_FORMAT else ""),
+                    if spec.sliding_window and fmt != HF_FORMAT and not spec.gguf_window else "")
+                 + (f"; {spec.gguf_notes}" if spec.gguf_notes and fmt != HF_FORMAT else ""),
         "generator": GENERATOR,
         "versions": ctx.versions,
     }
@@ -1183,7 +1775,7 @@ def llamacpp_case(ctx: ModelContext, case: str, fmt: str, lruns: dict[str, Llama
 
 def model_sidecar(ctx: ModelContext, types: dict[str, dict[str, str]]) -> dict[str, Any]:
     spec, files, ggufs = ctx.spec, ctx.files, ctx.ggufs
-    hosted = {name: {"sha256": sha256_hex(files[name]), "size": len(files[name])} for name in HF_FILES}
+    hosted = {name: {"sha256": sha256_hex(files[name]), "size": len(files[name])} for name in hf_file_names(spec)}
     gguf = {}
     for fmt, qtype in GGUF_FORMATS:
         name = gguf_file(spec.name, fmt)
@@ -1193,8 +1785,7 @@ def model_sidecar(ctx: ModelContext, types: dict[str, dict[str, str]]) -> dict[s
             counts[t] = counts.get(t, 0) + 1
         gguf[fmt] = {
             "file": name,
-            "command": (f"python -c <convert_bootstrap> <llama.cpp> <hf dir> <pre_tokenizer json> <hf dir> --outfile {name} "
-                        f"--outtype f16 (convert_hf_to_gguf.py; tokenizer.ggml.pre = {GGUF_PRE})") if qtype is None
+            "command": convert_record(spec, name) if qtype is None
                        else f"llama-quantize {gguf_file(spec.name, 'f16')} {name} {qtype} {QUANT_THREADS}",
             "type_counts": dict(sorted(counts.items())),
             "tensor_types": dict(sorted(types[fmt].items())),
@@ -1202,9 +1793,11 @@ def model_sidecar(ctx: ModelContext, types: dict[str, dict[str, str]]) -> dict[s
     config = json.loads(files["config.json"])
     keys = ("vocab_size", "hidden_size", "intermediate_size", "num_hidden_layers", "num_attention_heads",
             "num_key_value_heads", "head_dim", "rms_norm_eps", "rope_parameters", "tie_word_embeddings")
-    summary = {k: config[k] for k in keys}
+    summary = {k: config[k] for k in keys if k in config}
     if "sliding_window" in config:
         summary["sliding_window"] = config["sliding_window"]
+    for k in CONFIG_EXTRAS.get(spec.arch, ()):
+        summary[k] = config[k]
     return {
         "schema_version": SCHEMA_VERSION,
         "model": spec.name,
@@ -1213,17 +1806,33 @@ def model_sidecar(ctx: ModelContext, types: dict[str, dict[str, str]]) -> dict[s
         "config": summary,
         "init": {
             "seed": spec.seed,
-            "rule": f"per tensor a PCG64 stream seeded with the first 8 bytes (little-endian) of "
-                    f"sha256('<model>/<seed>/<tensor name>'); norms uniform {list(NORM_RANGE)}, embedding normal * "
-                    f"{EMBED_STD}, matrices normal * gain / sqrt(fan_in) with the gains {GAINS}; rounded to f16, "
-                    "|w| < 2^-14 set to 0",
+            "rule": init_rule(spec),
         },
         "files": hosted,
         "gguf": gguf,
-        "release": RELEASE,
+        "release": spec.release,
         "generator": GENERATOR,
         "versions": ctx.versions,
     }
+
+
+# The configuration keys model.json records besides the common ones, by architecture.
+CONFIG_EXTRAS = {
+    "Qwen2ForCausalLM": ("bos_token_id", "eos_token_id"),
+    "Phi3ForCausalLM": ("original_max_position_embeddings", "bos_token_id", "eos_token_id", "pad_token_id"),
+    "Gemma2ForCausalLM": ("layer_types", "query_pre_attn_scalar", "attn_logit_softcapping", "final_logit_softcapping",
+                          "hidden_activation", "bos_token_id", "eos_token_id", "pad_token_id"),
+}
+
+
+def convert_record(spec: ModelSpec, name: str) -> str:
+    """The converter's command as model.json records it."""
+    if spec.tokenizer in SPM_OPTIONS:
+        return (f"python <llama.cpp>/convert_hf_to_gguf.py <hf dir> --outfile {name} --outtype f16 "
+                "(tokenizer.ggml.model = llama, from tokenizer.model)")
+    pre = QWEN2_PRE if spec.tokenizer == "qwen2" else GGUF_PRE
+    return (f"python -c <convert_bootstrap> <llama.cpp> <hf dir> <pre_tokenizer json> <hf dir> --outfile {name} "
+            f"--outtype f16 (convert_hf_to_gguf.py; tokenizer.ggml.pre = {pre})")
 
 
 def measure_f32(ctx: ModelContext, fmt: str, cache: str, runs: dict[str, TorchRun]) -> str:
@@ -1351,7 +1960,8 @@ def stage(directory: str | None, hosted: dict[str, bytes]) -> None:
     for rel, data in sorted(hosted.items()):
         model, file = rel.split("/")[1:]
         write_bytes(os.path.join(directory, hosted_name(model, file)), data)
-    print(f"staged {len(hosted)} release assets for {RELEASE} in {directory}")
+    print(f"staged {len(hosted)} release assets in {directory} (release by model: "
+          + ", ".join(f"{m.name} {m.release}" for m in MODELS) + ")")
 
 
 if __name__ == "__main__":

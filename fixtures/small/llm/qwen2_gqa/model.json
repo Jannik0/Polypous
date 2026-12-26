@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "model": "qwen2_gqa",
+  "description": "Qwen2: grouped-query attention (4 query heads, 2 key/value heads of 64), q/k/v biases (normal * 0.2, o_proj without), tied embeddings, RoPE theta 1000000; the suite's BPE vocabulary with Qwen2's pre-tokenizer (llama.cpp's qwen2) and no BOS",
+  "architecture": "Qwen2ForCausalLM",
+  "config": {
+    "vocab_size": 512,
+    "hidden_size": 256,
+    "intermediate_size": 512,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 1000000.0,
+      "rope_type": "default"
+    },
+    "tie_word_embeddings": true,
+    "sliding_window": null,
+    "bos_token_id": null,
+    "eos_token_id": 1
+  },
+  "init": {
+    "seed": 1004,
+    "rule": "per tensor a PCG64 stream seeded with the first 8 bytes (little-endian) of sha256('<model>/<seed>/<tensor name>'); norms uniform [0.5, 1.5], embedding normal * 0.3, matrices normal * gain / sqrt(fan_in) with the gains {'q_proj': 0.7, 'k_proj': 0.7, 'v_proj': 1.5, 'o_proj': 1.5, 'gate_proj': 2.0, 'up_proj': 2.0, 'down_proj': 2.0, 'lm_head': 6.0}; rounded to f16, |w| < 2^-14 set to 0; biases normal * 0.2"
+  },
+  "files": {
+    "config.json": {
+      "sha256": "0d39f424213c4e79a128003893e8ee2517175fb69fc0d302076457b770328c4b",
+      "size": 1095
+    },
+    "model.safetensors": {
+      "sha256": "85e148ef8c3ae2aada7793dffb2a842dcf41f60b8367cf8fac48b739921d49c6",
+      "size": 2628784
+    },
+    "tokenizer.json": {
+      "sha256": "aad7dd301c6130a2d2b301ce64a3be97dd7e5f5562c3772ebb902494f73d444d",
+      "size": 21509
+    },
+    "tokenizer_config.json": {
+      "sha256": "340e7ff127ac33355e179223398f8b1389bbe9bca3c851e94e6d9f4627b68da7",
+      "size": 272
+    },
+    "qwen2_gqa-f16.gguf": {
+      "sha256": "6cf36b15f1c145b93703a6e682eeadc61af10ce52b25a357c4334da5c15550b6",
+      "size": 2643808
+    },
+    "qwen2_gqa-q8_0.gguf": {
+      "sha256": "58bc6379ca0b4e8180a7a0e9b68858ebaddfa5f5166405d04ff1cea6b48438d0",
+      "size": 1415008
+    },
+    "qwen2_gqa-q4_k_m.gguf": {
+      "sha256": "1142b60792f68ce7b085946de0c6e3a72fb11e7202c229fc24354916e3748036",
+      "size": 835680
+    },
+    "qwen2_gqa-q5_k_m.gguf": {
+      "sha256": "b2816a46ec306c5b8df6397d4b404e4dab98fb31639286538f587db6df5e535e",
+      "size": 962656
+    },
+    "qwen2_gqa-q6_k.gguf": {
+      "sha256": "d0eb15bfc5c0060e59dc34c4de93e41b8821644325487f3b77ac80901a7cafd4",
+      "size": 1097568
+    }
+  },
+  "gguf": {
+    "f16": {
+      "file": "qwen2_gqa-f16.gguf",
+      "command": "python -c <convert_bootstrap> <llama.cpp> <hf dir> <pre_tokenizer json> <hf dir> --outfile qwen2_gqa-f16.gguf --outtype f16 (convert_hf_to_gguf.py; tokenizer.ggml.pre = qwen2)",
+      "type_counts": {
+        "F16": 15,
+        "F32": 11
+      },
+      "tensor_types": {
+        "blk.0.attn_k.bias": "F32",
+        "blk.0.attn_k.weight": "F16",
+        "blk.0.attn_norm.weight": "F32",
+        "blk.0.attn_output.weight": "F16",
+        "blk.0.attn_q.bias": "F32",
+        "blk.0.attn_q.weight": "F16",
+        "blk.0.attn_v.bias": "F32",
+        "blk.0.attn_v.weight": "F16",
+        "blk.0.ffn_down.weight": "F16",
+        "blk.0.ffn_gate.weight": "F16",
+        "blk.0.ffn_norm.weight": "F32",
+        "blk.0.ffn_up.weight": "F16",
+        "blk.1.attn_k.bias": "F32",
+        "blk.1.attn_k.weight": "F16",
+        "blk.1.attn_norm.weight": "F32",
+        "blk.1.attn_output.weight": "F16",
+        "blk.1.attn_q.bias": "F32",
+        "blk.1.attn_q.weight": "F16",
+        "blk.1.attn_v.bias": "F32",
+        "blk.1.attn_v.weight": "F16",
+        "blk.1.ffn_down.weight": "F16",
+        "blk.1.ffn_gate.weight": "F16",
+        "blk.1.ffn_norm.weight": "F32",
+        "blk.1.ffn_up.weight": "F16",
+        "output_norm.weight": "F32",
+        "token_embd.weight": "F16"
+      }
+    },
+    "q8_0": {
+      "file": "qwen2_gqa-q8_0.gguf",
+      "command": "llama-quantize qwen2_gqa-f16.gguf qwen2_gqa-q8_0.gguf Q8_0 4",
+      "type_counts": {
+        "F32": 11,
+        "Q8_0": 15
+      },
+      "tensor_types": {
+        "blk.0.attn_k.bias": "F32",
+        "blk.0.attn_k.weight": "Q8_0",
+        "blk.0.attn_norm.weight": "F32",
+        "blk.0.attn_output.weight": "Q8_0",
+        "blk.0.attn_q.bias": "F32",
+        "blk.0.attn_q.weight": "Q8_0",
+        "blk.0.attn_v.bias": "F32",
+        "blk.0.attn_v.weight": "Q8_0",
+        "blk.0.ffn_down.weight": "Q8_0",
+        "blk.0.ffn_gate.weight": "Q8_0",
+        "blk.0.ffn_norm.weight": "F32",
+        "blk.0.ffn_up.weight": "Q8_0",
+        "blk.1.attn_k.bias": "F32",
+        "blk.1.attn_k.weight": "Q8_0",
+        "blk.1.attn_norm.weight": "F32",
+        "blk.1.attn_output.weight": "Q8_0",
+        "blk.1.attn_q.bias": "F32",
+        "blk.1.attn_q.weight": "Q8_0",
+        "blk.1.attn_v.bias": "F32",
+        "blk.1.attn_v.weight": "Q8_0",
+        "blk.1.ffn_down.weight": "Q8_0",
+        "blk.1.ffn_gate.weight": "Q8_0",
+        "blk.1.ffn_norm.weight": "F32",
+        "blk.1.ffn_up.weight": "Q8_0",
+        "output_norm.weight": "F32",
+        "token_embd.weight": "Q8_0"
+      }
+    },
+    "q4_k_m": {
+      "file": "qwen2_gqa-q4_k_m.gguf",
+      "command": "llama-quantize qwen2_gqa-f16.gguf qwen2_gqa-q4_k_m.gguf Q4_K_M 4",
+      "type_counts": {
+        "F32": 11,
+        "Q4_K": 12,
+        "Q6_K": 3
+      },
+      "tensor_types": {
+        "blk.0.attn_k.bias": "F32",
+        "blk.0.attn_k.weight": "Q4_K",
+        "blk.0.attn_norm.weight": "F32",
+        "blk.0.attn_output.weight": "Q4_K",
+        "blk.0.attn_q.bias": "F32",
+        "blk.0.attn_q.weight": "Q4_K",
+        "blk.0.attn_v.bias": "F32",
+        "blk.0.attn_v.weight": "Q4_K",
+        "blk.0.ffn_down.weight": "Q4_K",
+        "blk.0.ffn_gate.weight": "Q4_K",
+        "blk.0.ffn_norm.weight": "F32",
+        "blk.0.ffn_up.weight": "Q4_K",
+        "blk.1.attn_k.bias": "F32",
+        "blk.1.attn_k.weight": "Q4_K",
+        "blk.1.attn_norm.weight": "F32",
+        "blk.1.attn_output.weight": "Q4_K",
+        "blk.1.attn_q.bias": "F32",
+        "blk.1.attn_q.weight": "Q4_K",
+        "blk.1.attn_v.bias": "F32",
+        "blk.1.attn_v.weight": "Q6_K",
+        "blk.1.ffn_down.weight": "Q6_K",
+        "blk.1.ffn_gate.weight": "Q4_K",
+        "blk.1.ffn_norm.weight": "F32",
+        "blk.1.ffn_up.weight": "Q4_K",
+        "output_norm.weight": "F32",
+        "token_embd.weight": "Q6_K"
+      }
+    },
+    "q5_k_m": {
+      "file": "qwen2_gqa-q5_k_m.gguf",
+      "command": "llama-quantize qwen2_gqa-f16.gguf qwen2_gqa-q5_k_m.gguf Q5_K_M 4",
+      "type_counts": {
+        "F32": 11,
+        "Q5_K": 12,
+        "Q6_K": 3
+      },
+      "tensor_types": {
+        "blk.0.attn_k.bias": "F32",
+        "blk.0.attn_k.weight": "Q5_K",
+        "blk.0.attn_norm.weight": "F32",
+        "blk.0.attn_output.weight": "Q5_K",
+        "blk.0.attn_q.bias": "F32",
+        "blk.0.attn_q.weight": "Q5_K",
+        "blk.0.attn_v.bias": "F32",
+        "blk.0.attn_v.weight": "Q5_K",
+        "blk.0.ffn_down.weight": "Q5_K",
+        "blk.0.ffn_gate.weight": "Q5_K",
+        "blk.0.ffn_norm.weight": "F32",
+        "blk.0.ffn_up.weight": "Q5_K",
+        "blk.1.attn_k.bias": "F32",
+        "blk.1.attn_k.weight": "Q5_K",
+        "blk.1.attn_norm.weight": "F32",
+        "blk.1.attn_output.weight": "Q5_K",
+        "blk.1.attn_q.bias": "F32",
+        "blk.1.attn_q.weight": "Q5_K",
+        "blk.1.attn_v.bias": "F32",
+        "blk.1.attn_v.weight": "Q6_K",
+        "blk.1.ffn_down.weight": "Q6_K",
+        "blk.1.ffn_gate.weight": "Q5_K",
+        "blk.1.ffn_norm.weight": "F32",
+        "blk.1.ffn_up.weight": "Q5_K",
+        "output_norm.weight": "F32",
+        "token_embd.weight": "Q6_K"
+      }
+    },
+    "q6_k": {
+      "file": "qwen2_gqa-q6_k.gguf",
+      "command": "llama-quantize qwen2_gqa-f16.gguf qwen2_gqa-q6_k.gguf Q6_K 4",
+      "type_counts": {
+        "F32": 11,
+        "Q6_K": 15
+      },
+      "tensor_types": {
+        "blk.0.attn_k.bias": "F32",
+        "blk.0.attn_k.weight": "Q6_K",
+        "blk.0.attn_norm.weight": "F32",
+        "blk.0.attn_output.weight": "Q6_K",
+        "blk.0.attn_q.bias": "F32",
+        "blk.0.attn_q.weight": "Q6_K",
+        "blk.0.attn_v.bias": "F32",
+        "blk.0.attn_v.weight": "Q6_K",
+        "blk.0.ffn_down.weight": "Q6_K",
+        "blk.0.ffn_gate.weight": "Q6_K",
+        "blk.0.ffn_norm.weight": "F32",
+        "blk.0.ffn_up.weight": "Q6_K",
+        "blk.1.attn_k.bias": "F32",
+        "blk.1.attn_k.weight": "Q6_K",
+        "blk.1.attn_norm.weight": "F32",
+        "blk.1.attn_output.weight": "Q6_K",
+        "blk.1.attn_q.bias": "F32",
+        "blk.1.attn_q.weight": "Q6_K",
+        "blk.1.attn_v.bias": "F32",
+        "blk.1.attn_v.weight": "Q6_K",
+        "blk.1.ffn_down.weight": "Q6_K",
+        "blk.1.ffn_gate.weight": "Q6_K",
+        "blk.1.ffn_norm.weight": "F32",
+        "blk.1.ffn_up.weight": "Q6_K",
+        "output_norm.weight": "F32",
+        "token_embd.weight": "Q6_K"
+      }
+    }
+  },
+  "release": "fixtures-llm-tiny-v2",
+  "generator": "tools/reference/gen_llm_tiny.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

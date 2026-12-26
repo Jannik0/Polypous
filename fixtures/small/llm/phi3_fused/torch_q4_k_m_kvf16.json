@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "model": "phi3_fused",
+  "case": "torch_q4_k_m_kvf16",
+  "description": "PyTorch f64 reference of phi3_fused (q4_k_m) with an f16 KV cache: logits at every prompt position and every greedy step, 32 greedy tokens per prompt",
+  "format": "q4_k_m",
+  "file": "llm-tiny/phi3_fused/phi3_fused-q4_k_m.gguf",
+  "file_sha256": "ab977fd232fcb92c2dea93533c74680118b6f875a36914acc261b00599dfb6f7",
+  "kv_cache": "f16",
+  "compute_dtype": "f32",
+  "sliding_window": null,
+  "prompts": [
+    {
+      "name": "short",
+      "n_prompt": 14,
+      "logits": "logits_short",
+      "tokens": "tokens_short",
+      "min_gap": 0.0285,
+      "distinct_tokens": 29
+    },
+    {
+      "name": "medium",
+      "n_prompt": 34,
+      "logits": "logits_medium",
+      "tokens": "tokens_medium",
+      "min_gap": 0.084637,
+      "distinct_tokens": 31
+    },
+    {
+      "name": "long",
+      "n_prompt": 41,
+      "logits": "logits_long",
+      "tokens": "tokens_long",
+      "min_gap": 0.005976,
+      "distinct_tokens": 30
+    }
+  ],
+  "tensors": [
+    {
+      "name": "logits_short",
+      "dtype": "f32",
+      "shape": [
+        45,
+        576
+      ]
+    },
+    {
+      "name": "tokens_short",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_medium",
+      "dtype": "f32",
+      "shape": [
+        65,
+        576
+      ]
+    },
+    {
+      "name": "tokens_medium",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_long",
+      "dtype": "f32",
+      "shape": [
+        72,
+        576
+      ]
+    },
+    {
+      "name": "tokens_long",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 0.02,
+    "rtol": 0.001
+  },
+  "reference": "transformers Phi3ForCausalLM built from the GGUF metadata and its tensors dequantized by gguf-py; rotary_dim 48 of head_dim 64 (rope.dimension_count); in f64 with eager attention and f64 RoPE angles; keys (after RoPE) and values rounded to f16 before attention",
+  "notes": "logits_<prompt> row i < n_prompt is prompt position i; row n_prompt - 1 + k gives token k (row n_prompt - 1 + k for k > 0 is the step that fed token k - 1). Stored as f32 (rounded once). Greedy: argmax, ties to the lowest id; end-of-text is not special",
+  "generator": "tools/reference/gen_llm_tiny.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

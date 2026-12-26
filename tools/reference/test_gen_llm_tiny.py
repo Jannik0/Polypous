@@ -9,6 +9,7 @@ skip without NumPy or PyTorch.
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -32,6 +33,15 @@ def suite() -> dict:
         return json.load(fh)
 
 
+def prompt_ids(model: str) -> dict[str, list[int]]:
+    """The prompts' ids for a model (its tokenizer's), as tiny.json records them."""
+    s = suite()
+    for t in s["tokenizers"].values():
+        if model in t["models"]:
+            return t["prompt_ids"]
+    return {p["name"]: p["ids"] for p in s["prompts"]}
+
+
 class ConstantsTest(unittest.TestCase):
     def test_k_quant_rows_are_whole_super_blocks(self) -> None:
         # Every matrix's row length (ne0) is a multiple of 256, so llama-quantize never falls back.
@@ -52,12 +62,54 @@ class ConstantsTest(unittest.TestCase):
         self.assertIsNotNone(by["mistral_swa"].sliding_window)
 
     def test_window_is_exercised(self) -> None:
-        # Shorter than the longest prompt, and than every prompt plus its generation.
-        window = next(m.sliding_window for m in g.MODELS if m.sliding_window)
-        lengths = [len(p["ids"]) for p in suite()["prompts"]]
-        self.assertLess(window, max(lengths))
-        for n in lengths:
-            self.assertLess(window, n + g.N_PREDICT)
+        # Shorter than the longest prompt, and than every prompt plus its generation; Gemma 2's
+        # (v2) shorter than every prompt.
+        for m in g.MODELS:
+            if not m.sliding_window:
+                continue
+            lengths = [len(ids) for ids in prompt_ids(m.name).values()]
+            self.assertLess(m.sliding_window, max(lengths), m.name)
+            for n in lengths:
+                self.assertLess(m.sliding_window, n + g.N_PREDICT, m.name)
+            if m.release != g.RELEASE:
+                self.assertLess(m.sliding_window, min(lengths), m.name)
+
+    def test_v2_models_cover_d4(self) -> None:
+        # #152-#154 D4: what each family's tiny model must exercise.
+        by = {m.name: m for m in g.MODELS}
+        qwen, phi, gemma = by["qwen2_gqa"], by["phi3_fused"], by["gemma2_swa"]
+        self.assertEqual(qwen.arch, "Qwen2ForCausalLM")
+        self.assertLess(qwen.kv_heads, qwen.heads)
+        self.assertTrue(qwen.tied)
+        self.assertGreater(qwen.bias_std, 0)
+        self.assertEqual(phi.arch, "Phi3ForCausalLM")  # fused qkv_proj and gate_up_proj
+        rot = int(phi.head_dim * phi.rope["partial_rotary_factor"])
+        self.assertLess(rot, phi.head_dim)
+        self.assertEqual(rot, int(phi.rope["partial_rotary_factor"] * g.HIDDEN) // phi.heads)  # llama.cpp's converter
+        self.assertEqual(rot % 2, 0)
+        self.assertEqual(phi.heads * phi.head_dim, g.HIDDEN)
+        self.assertEqual(g.PHI3_VARIANTS, ("longrope", "su"))
+        self.assertEqual(gemma.arch, "Gemma2ForCausalLM")
+        self.assertGreaterEqual(gemma.layers, 4)  # the sliding/full pair repeats
+        self.assertEqual(gemma.layers % 2, 0)
+        self.assertNotEqual(gemma.query_pre_attn_scalar, gemma.head_dim)
+        self.assertNotEqual(gemma.query_pre_attn_scalar, g.HIDDEN // gemma.heads)
+        self.assertIsNotNone(gemma.attn_softcap)
+        self.assertIsNotNone(gemma.final_softcap)
+        self.assertTrue(gemma.norm_offset and gemma.tied and gemma.gguf_window)
+        self.assertEqual(math.isqrt(g.HIDDEN) ** 2, g.HIDDEN)  # the embedding scale sqrt(hidden) is exact
+        for m in (qwen, phi, gemma):
+            self.assertEqual(m.release, "fixtures-llm-tiny-v2")
+        for m in g.MODELS:
+            self.assertIn(m.release, g.RELEASES)
+            self.assertIn(m.tokenizer, g.TOKENIZER_BOS)
+
+    def test_gemma2_attention_scalar_follows_llama_cpp(self) -> None:
+        self.assertEqual(g.gemma2_attention_scalar(26, 2304, 8, 256), 256)  # 2B: head_dim
+        self.assertEqual(g.gemma2_attention_scalar(42, 3584, 16, 256), 256)  # 9B
+        self.assertEqual(g.gemma2_attention_scalar(46, 4608, 32, 128), 144)  # 27B: hidden / heads
+        gemma = next(m for m in g.MODELS if m.name == "gemma2_swa")
+        self.assertEqual(g.gemma2_attention_scalar(gemma.layers, g.HIDDEN, gemma.heads, gemma.head_dim), gemma.head_dim)
 
     def test_names(self) -> None:
         names = [p.name for p in g.PROMPTS] + [m.name for m in g.MODELS] + [f for f, _ in g.GGUF_FORMATS]
@@ -70,10 +122,22 @@ class ConstantsTest(unittest.TestCase):
         self.assertEqual({g.family(f) for f, _ in g.GGUF_FORMATS}, set(g.LLAMACPP_RULES))
 
     def test_bootstrap_compiles(self) -> None:
-        source = g.convert_bootstrap()
-        compile(source, "<convert_bootstrap>", "exec")
-        self.assertIn(repr(g.GGUF_PRE), source)
-        self.assertIn("get_vocab_base_pre", source)
+        for pre in (g.GGUF_PRE, g.QWEN2_PRE):
+            source = g.convert_bootstrap(pre)
+            compile(source, "<convert_bootstrap>", "exec")
+            self.assertIn(repr(pre), source)
+            self.assertIn("get_vocab_base_pre", source)
+        self.assertEqual(g.convert_bootstrap(), g.convert_bootstrap(g.GGUF_PRE))
+
+    def test_spm_options(self) -> None:
+        # One SentencePiece model per family: their special ids and dummy prefixes differ.
+        gemma, phi = g.SPM_OPTIONS["gemma2"], g.SPM_OPTIONS["phi3"]
+        self.assertEqual((gemma["pad_id"], gemma["eos_id"], gemma["bos_id"], gemma["unk_id"]), (0, 1, 2, 3))
+        self.assertEqual((phi["unk_id"], phi["bos_id"], phi["eos_id"]), (0, 1, 2))
+        self.assertFalse(gemma["add_dummy_prefix"])
+        self.assertTrue(phi["add_dummy_prefix"])
+        self.assertEqual(g.SPM_COMMON["num_threads"], 1)  # deterministic training
+        self.assertEqual(len(g.PHI3_ADDED), 11)
 
 
 class TorchEnvironmentTest(unittest.TestCase):
@@ -120,6 +184,26 @@ class CommittedTest(unittest.TestCase):
         self.assertEqual(s["llama_cpp"]["cmake_flags"], list(g.CMAKE_FLAGS))
         for p in s["prompts"]:
             self.assertEqual(p["ids"][0], 0)  # BOS
+        # Every model not on the suite tokenizer is in exactly one entry of `tokenizers`.
+        listed = [m for t in s["tokenizers"].values() for m in t["models"]]
+        self.assertEqual(sorted(listed), sorted(m.name for m in g.MODELS if m.tokenizer != "suite"))
+        for name, t in s["tokenizers"].items():
+            self.assertEqual(t["models"], [m.name for m in g.MODELS if m.tokenizer == name])
+            self.assertEqual(list(t["prompt_ids"]), [p.name for p in g.PROMPTS])
+            for ids in t["prompt_ids"].values():
+                self.assertEqual(ids[0] == t["special_tokens"].get(t["bos"]), t["add_bos"], name)
+
+    def test_v1_entries_unchanged(self) -> None:
+        # The v2 models (#152-#154) leave the v1 suite as it was: its models first, the suite
+        # tokenizer and prompts, and the v1 release's manifest entries before any v2 entry.
+        s = suite()
+        self.assertEqual(s["models"][:3], ["llama_mha", "llama_gqa", "mistral_swa"])
+        self.assertEqual(s["tokenizer"]["gguf_pre"], g.GGUF_PRE)
+        with open(g.DEFAULT_MANIFEST, encoding="utf-8") as fh:
+            tiny = [e for e in json.load(fh)["entries"] if e["name"].startswith("llm-tiny-")]
+        releases = [e["url"].split("/releases/download/")[1].split("/")[0] for e in tiny]
+        self.assertEqual(releases, sorted(releases, key=g.RELEASES.index))
+        self.assertEqual(sum(r == g.RELEASE for r in releases), 27)
 
     def test_manifest_has_every_hosted_file(self) -> None:
         with open(g.DEFAULT_MANIFEST, encoding="utf-8") as fh:
@@ -127,13 +211,13 @@ class CommittedTest(unittest.TestCase):
         for m in g.MODELS:
             with open(os.path.join(g.DEFAULT_OUT, m.name, "model.json"), encoding="utf-8") as fh:
                 files = json.load(fh)["files"]
-            want = list(g.HF_FILES) + [g.gguf_file(m.name, f) for f, _ in g.GGUF_FORMATS]
+            want = list(g.hf_file_names(m)) + [g.gguf_file(m.name, f) for f, _ in g.GGUF_FORMATS]
             self.assertEqual(sorted(files), sorted(want))
             for name, info in files.items():
                 e = entries[g.manifest_name(m.name, name)]
                 self.assertEqual((e["sha256"], e["size"]), (info["sha256"], info["size"]), name)
                 self.assertEqual(e["path"], g.hosted_path(m.name, name))
-                self.assertEqual(e["url"], g.RELEASE_URL + g.hosted_name(m.name, name))
+                self.assertEqual(e["url"], g.release_url(m.release) + g.hosted_name(m.name, name))
 
     def test_cases_name_the_hosted_files(self) -> None:
         for m in g.MODELS:
@@ -204,6 +288,53 @@ class TorchTest(unittest.TestCase):
         pos = torch.arange(80)[None]
         for a, b in zip(ours(x, pos), theirs(x, pos)):
             self.assertLess(float((a - b).abs().max()), 1e-5)  # transformers' f32 angles at positions < 80
+
+    def test_partial_rotary_matches_transformers(self) -> None:
+        torch = g.torch
+        spec = next(m for m in g.MODELS if m.name == "phi3_fused")
+        cfg = g.hf_config(spec)
+        dim = g.rotary_dim(cfg)
+        self.assertEqual(dim, 48)
+        ours = g.F64Rotary(g.inv_freq_f64(dim, spec.rope["rope_theta"], spec.rope, None))
+        theirs = g.transformers.models.phi3.modeling_phi3.Phi3RotaryEmbedding(cfg)
+        x = torch.zeros(1, 1, 8, dtype=torch.float64)
+        pos = torch.arange(80)[None]
+        for a, b in zip(ours(x, pos), theirs(x, pos)):
+            self.assertEqual(a.shape[-1], dim)
+            self.assertLess(float((a - b).abs().max()), 1e-5)
+
+    def test_phi3_variants_read_as_longrope(self) -> None:
+        spec = next(m for m in g.MODELS if m.name == "phi3_fused")
+        for variant in g.PHI3_VARIANTS:
+            config = g.phi3_variant(spec, variant)  # raises unless transformers reads it as longrope
+            self.assertEqual(config["architectures"], ["Phi3ForCausalLM"])
+        self.assertEqual(g.phi3_variant(spec, "su")["rope_scaling"]["type"], "su")
+
+    def test_gemma2_norm_offsets_are_exact(self) -> None:
+        np = g.np
+        spec = next(m for m in g.MODELS if m.name == "gemma2_swa")
+        weights = g.init_weights(spec)
+        norms = [n for n in weights if n.endswith("norm.weight")]
+        self.assertEqual(len(norms), 4 * spec.layers + 1)  # four per layer, the post-norms included, and the final one
+        for name in norms:
+            w = weights[name].astype(np.float64)
+            scale = w + 1
+            self.assertTrue(np.array_equal(scale.astype(np.float16).astype(np.float64), scale), name)
+            low, high = spec.final_norm_range if name == "model.norm.weight" else g.NORM_RANGE
+            self.assertTrue(low <= scale.min() and scale.max() <= high, name)
+            self.assertGreater(np.abs(w).max(), 0.1, name)  # random offsets, not zeros
+
+    def test_qwen2_biases_and_phi3_fused_gains(self) -> None:
+        np = g.np
+        qwen = g.init_weights(next(m for m in g.MODELS if m.name == "qwen2_gqa"))
+        for part in ("q", "k", "v"):
+            self.assertGreater(np.abs(qwen[f"model.layers.0.self_attn.{part}_proj.bias"]).max(), 0.1)
+        self.assertNotIn("model.layers.0.self_attn.o_proj.bias", qwen)
+        spec = next(m for m in g.MODELS if m.name == "phi3_fused")
+        qkv = g.init_weights(spec)["model.layers.0.self_attn.qkv_proj.weight"].astype(np.float64)
+        q, k, v = np.split(qkv, np.cumsum(g.fused_rows(spec, "qkv_proj"))[:-1])
+        self.assertEqual((q.shape[0], k.shape[0], v.shape[0]), (256, 128, 128))
+        self.assertAlmostEqual(v.std() / q.std(), g.GAINS["v_proj"] / g.GAINS["q_proj"], delta=0.1)
 
     def test_f16_cache_rounds_keys_and_values(self) -> None:
         torch = g.torch
