@@ -771,8 +771,7 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   default for Gemma 2: even layers sliding), else `check_failed`; transformers' `layer_types` can't
   be checked (expressions have no string arrays, §5.3), and every Gemma 2 checkpoint has the
   default alternation: a known limitation, #248.
-- **Attributes that exist only in some models** (Mistral v0.1's sliding window, Qwen2's optional
-  window): the Graph IR rejects `window` without `mask: "sliding"`, so the template has two
+- **Attributes that exist only in some models** (Mistral v0.1's sliding window): the Graph IR rejects `window` without `mask: "sliding"`, so the template has two
   attention nodes, one with `"when": "sliding_window > 0"` and one with `"when": "sliding_window == 0"`,
   each with `else` naming the other.
 - **Mistral** (owner decision on PR 206): `mistral.polyp` matches HF only
@@ -789,6 +788,28 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   (§8.2); GGUF files have no window key, so a GGUF loads as full attention, which is what llama.cpp
   does with them (testing-strategy.md §3.13). The two attention variants are those of the previous
   item.
+- **Qwen2 and Qwen2.5** (`qwen2.polyp`, #152; the window, RoPE-scaling and `vocab` rules below are
+  owner decisions on PR 246): `match` GGUF `general.architecture` `qwen2` and HF
+  `model_type` `qwen2` (neither is Llama's or Mistral's, so the definitions never select each
+  other's files; Qwen2-MoE and Qwen2-VL have other values and aren't matched). The `q`/`k`/`v`
+  projections have biases (`nn.linear`'s `bias`, GGUF `blk.{i}.attn_q.bias`, HF
+  `…self_attn.q_proj.bias`), `o_proj` has none; RoPE is `rotate_half` from both sources (the item
+  above); `head_dim` is `hidden // n_heads` (neither source has a key). **Full attention only:**
+  transformers applies Qwen2's sliding window only when `use_sliding_window` is true and
+  `sliding_window` is set, and then to the layers that `layer_types` marks `sliding_attention`
+  (by default those from `max_window_layers` on), so a model can mix full and sliding layers.
+  No Qwen2 or Qwen2.5 checkpoint enables it (their configs have `use_sliding_window: false` with a
+  `sliding_window` value) and llama.cpp ignores it, so the definition has one attention node and a
+  check, `!use_swa || !has_meta('sliding_window') || (!has_meta('layer_types') && swa_from >= n_layers)`
+  (`use_swa` from `use_sliding_window`, default `false`; `swa_from` from `max_window_layers`,
+  default `n_layers`), that refuses every config that could have a sliding layer with
+  `check_failed` (`UnsupportedModel`) instead of computing full attention for it (`layer_types` is
+  an array of strings, which no hyperparameter type reads, so its presence is refused). In the
+  same way, a RoPE scaling (HF `rope_type`/`rope_scaling.type`, GGUF `${arch}.rope.scaling.type`)
+  other than `default`/`none`, such as Qwen2.5's optional YaRN, is `check_failed`. Its `vocab` is
+  the embedding's rows when the file has the tensor and `@tokenizer.vocab_size` otherwise, so a
+  vocabulary-only GGUF (testing-strategy.md §3.14) gets through the hyperparameters and checks
+  and reports its missing tensors as `missing_tensor`.
 - **Gemma 2's attention scale** is `query_pre_attn_scalar^-0.5`. transformers' config has the key;
   GGUF files don't (llama.cpp derives it from the model size). The definition reads
   `"from": { "hf": "query_pre_attn_scalar" }` with a `default` expression for GGUF
@@ -843,6 +864,49 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
 - **Tied output projections** (Llama 3.2, Gemma 2, Qwen2-0.5B): one param used by `nn.embedding`
   and `nn.linear`, chosen with a templated param name (`head` in §2); it stays quantized for both
   uses (graph-ir.md §2.2).
+- **Phi-3** (#154; `phi3.polyp` matches GGUF `general.architecture` `phi3` and HF `model_type`
+  `phi3`, neither of which `llama.polyp` or `mistral.polyp` matches):
+  - *Fused projections.* transformers' `qkv_proj` (rows `q`, `k`, `v`) and `gate_up_proj` (rows
+    `gate`, then `up`) stay fused in llama.cpp's GGUF files (`attn_qkv`, and `ffn_up` with twice the
+    rows; the `phi3` architecture has no `ffn_gate`), so both sources map them to one param each,
+    used by one `nn.linear` whose output a `core.split` on the last dim cuts into the parts
+    (graph-ir.md §3.4.3): no transform, and quantized weights stay quantized. (The split could also
+    be §10.4's dim-0 `split` views, three params from one tensor; one matmul per fused weight is
+    the transformers computation and needs no view.)
+  - *Partial rotary.* `rotary_dim` is the GGUF key `${arch}.rope.dimension_count` (the converter
+    writes `int(partial_rotary_factor · hidden) / heads`) and, for HF, a `default` expression
+    `int(head_dim * partial_rotary)` with `partial_rotary` from `rope_parameters.partial_rotary_factor`
+    or the older top-level `partial_rotary_factor` (default 1.0, transformers'
+    `int(head_dim * partial_rotary_factor)`); the rope nodes set `"rotary_dim": "${rotary_dim}"`,
+    and a check keeps it even and in `2 … head_dim` (graph-ir.md §3.4.1). Phi-3-mini has 96 of 96,
+    the tiny `phi3_fused` 48 of 64.
+  - *Long-context RoPE is rejected by `checks` (§8.5),* not by code (#129 D7, ADR-0016): the
+    hyperparameter `rope_type` reads `rope_parameters.rope_type`, `rope_scaling.rope_type` and
+    `rope_scaling.type` (in that order, default `default`), and the check `rope_type == 'default'`
+    fails with a message that names the type (`longrope`, or `su` in older configs), so the load is
+    `check_failed` (`UnsupportedModel`). Every type other than `default` is rejected, not only the
+    long-context ones (owner decision on PR 249). llama.cpp's converter at the D4 commit writes long-context
+    RoPE (`longrope`, `su`, also `yarn`) as the tensors `rope_factors_long.weight` and
+    `rope_factors_short.weight` (`F32`, `[rotary_dim / 2]`) and the key
+    `${arch}.rope.scaling.attn_factor`, and no scaling type: the GGUF check is
+    `!has_tensor('rope_factors_long.weight') && !has_tensor('rope_factors_short.weight')` with a
+    message that names `longrope`. These checks come first, so the message is the scaling type's
+    even where a later check would also fail.
+  - *Sliding window.* transformers applies `config.json`'s `sliding_window` to every Phi-3 layer
+    (Phi-3-mini-4k: 2047), so the HF window is read as in Mistral's item (null or absent: full
+    attention), with the same two attention variants. llama.cpp at the D4 commit reads
+    `${arch}.attention.sliding_window` but disables it for `phi3` ("Phi SWA is currently
+    disabled"), so GGUF files load as full attention, as llama.cpp loads them, like Mistral's
+    GGUF files (owner decision on PR 249). So the HF and GGUF files of one model can differ beyond
+    the window length (2047 positions for Phi-3-mini-4k), each following its own reference
+    implementation. The tiny `phi3_fused` has no window, so the window path is tested end to end
+    only through `mistral_swa`'s HF files (testing-strategy.md §3.13).
+  - *The padded vocabulary* (Phi-3's 32,011 tokens in 32,064 rows; the tiny model's 523 in 576):
+    `vocab` is the embedding's rows, and the logits have them all (§11.2: `V ≥
+    @tokenizer.vocab_size`). RoPE style `rotate_half` from both sources (the first item).
+  - *Tied output projections* are supported as in `llama.polyp` (`tied`, the templated `head`
+    param), though no Phi-3 model is tied and the path is untested for this family (owner
+    decision on PR 249).
 
 ## 10. `weights`
 
@@ -1063,7 +1127,7 @@ same name ([pipelines.md §2.1](pipelines.md#21-requests)): `max_tokens`, `tempe
 in `[1e-6, 100]`).
 
 **Values of the built-in definitions** (#150; owner decision on PR 232): `llama.polyp` and
-`mistral.polyp` set no `defaults`, so requests take the built-in defaults of pipelines.md §2.1,
+`mistral.polyp` (and `phi3.polyp`, #154) set no `defaults`, so requests take the built-in defaults of pipelines.md §2.1,
 which are llama.cpp's (llama.cpp has no per-model sampling defaults; the `defaults` of §2 equal
 two of them and are only an example). Their `context` is `limit` `${max_ctx}` and `default`
 `${min(max_ctx, 4096)}`.

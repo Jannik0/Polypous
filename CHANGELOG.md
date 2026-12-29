@@ -7,6 +7,20 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `polyps/qwen2.polyp`, the built-in definition of Qwen2 and Qwen2.5 (#152, polyp-format.md §9.6):
+  GGUF files of architecture `qwen2` and transformers checkpoints of `model_type` `qwen2`, with the
+  q/k/v biases, grouped-query attention, tied or separate output projections and `rotate_half`
+  RoPE from both sources; the tokenizer data and the ChatML fallback template of pipelines.md
+  §2.3.6–§2.3.8 and §2.4. A config that enables Qwen2's sliding window for any layer, or a RoPE
+  scaling (Qwen2.5's optional YaRN), fails with `UnsupportedModel`. Tested against the tiny
+  `qwen2_gqa` model's PyTorch f64 and llama.cpp references.
+- `polyps/phi3.polyp` (#154, step 2): Phi-3 from GGUF (`general.architecture` `phi3`) and HF
+  (`model_type` `phi3`) by `match`, a built-in. The fused `qkv_proj`/`gate_up_proj` are one
+  `nn.linear` each and a `core.split`, partial rotary from `partial_rotary_factor` or
+  `rope.dimension_count`, the HF sliding window, the padded vocabulary, Phi-3's tokenizer lists and
+  fallback chat template. Long-context RoPE (`longrope`, `su`, or a GGUF file's RoPE factor
+  tensors) fails as `UnsupportedModel` naming the scaling type (#129 D7). Tested against the tiny
+  `phi3_fused` model's PyTorch and llama.cpp references.
 - `polyps/gemma2.polyp` (`polypous.gemma2`, #153): Gemma 2 from transformers checkpoints and GGUF
   files, by `match`. A `repeat` body of two layers (sliding window, then full attention), the
   attention softcap and `scale` (`query_pre_attn_scalar^-0.5` from `config.json`, llama.cpp's rule

@@ -1,11 +1,14 @@
 //! The tiny LLM test models against their llama.cpp references (testing-strategy.md §3.13,
-//! "Against a llama.cpp case"; issues #150 part B, #153): every model (`llama_mha`, `llama_gqa`,
-//! `mistral_swa`, `gemma2_swa`) and every llama.cpp case (GGUF F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K), loaded with
+//! "Against a llama.cpp case"; issue #150 part B): every model (`llama_mha`, `llama_gqa`,
+//! `mistral_swa`, `qwen2_gqa` through `qwen2.polyp`, #152, and `phi3_fused` through `phi3.polyp`,
+//! #154, `gemma2_swa` through `gemma2.polyp`, #153) and every llama.cpp case (GGUF F16, Q8_0,
+//! Q4_K_M, Q5_K_M, Q6_K), loaded with
 //! `Engine::load` (compute dtype `f32`, f16 KV cache, the definition by `match`). The references
 //! are committed (`fixtures/small/llm/<model>/llamacpp_<format>.*`); llama.cpp doesn't run here.
 //!
 //! Per prompt:
-//! - the prompt request's tokens (`TextGeneration::render_prompt`) equal `tiny.json`'s ids;
+//! - the prompt request's tokens (`TextGeneration::render_prompt`) equal `tiny.json`'s ids (the
+//!   model's own tokenizer's for the v2 models: `qwen2_gqa`'s have no BOS);
 //! - greedy decoding from the prompt through `TextSession::generate` (`temperature: 0`,
 //!   `max_tokens: 32`): the first `robust_tokens` tokens equal the reference's `tokens`. The
 //!   llama.cpp program decodes 32 tokens without stopping at an end-of-generation id, and the tiny
@@ -19,10 +22,10 @@
 //!
 //! With the F16 rule `robust_tokens` is 32, and the test asserts that for every prompt of every
 //! model (testing-strategy.md §3.13). Every case prints a line, every device a `SUMMARY` line
-//! (`--nocapture`). The model files: `python tools/reference/fetch_fixtures.py 'llm-tiny-*'`;
-//! without them the tests print `SKIPPED` and pass. GPU devices run in a `#[ignore = "gpu"]` test
-//! with the `vulkan` or `cuda` feature; software rasterizers (lavapipe) only with
-//! `POLYPOUS_TEST_SOFTWARE_VULKAN=1`.
+//! (`--nocapture`). The model files: `python tools/reference/fetch_fixtures.py 'llm-tiny-*'`; a
+//! model without them prints `SKIPPED` and is left out (all missing: the tests pass). GPU devices
+//! run in a `#[ignore = "gpu"]` test with the `vulkan` or `cuda` feature; software rasterizers
+//! (lavapipe) only with `POLYPOUS_TEST_SOFTWARE_VULKAN=1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
 #![allow(clippy::result_large_err)] // `polypous::Error` is large by design (public-api.md §2 rule 7).
@@ -38,28 +41,14 @@ use polypous::{
 };
 use serde_json::{Value, json};
 
-const MODELS: [&str; 4] = ["llama_mha", "llama_gqa", "mistral_swa", "gemma2_swa"];
-
-/// A prompt's ids for a model: its tokenizer's `prompt_ids` in `tiny.json` (the v2 tokenizers), or
-/// the suite tokenizer's ids of `prompts`.
-fn prompt_ids(suite: &Value, model: &str, prompt: &Value) -> Vec<u32> {
-    let family = suite["tokenizers"].as_object().and_then(|t| {
-        t.values().find(|f| {
-            f["models"]
-                .as_array()
-                .is_some_and(|m| m.iter().any(|x| x == model))
-        })
-    });
-    let ids = match family {
-        Some(f) => &f["prompt_ids"][prompt["name"].as_str().unwrap()],
-        None => &prompt["ids"],
-    };
-    ids.as_array()
-        .unwrap()
-        .iter()
-        .map(|v| u32::try_from(v.as_u64().unwrap()).unwrap())
-        .collect()
-}
+const MODELS: [&str; 6] = [
+    "llama_mha",
+    "llama_gqa",
+    "mistral_swa",
+    "qwen2_gqa",
+    "phi3_fused",
+    "gemma2_swa",
+];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -67,6 +56,24 @@ fn root() -> PathBuf {
 
 fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// The prompt's ids for `model`: its own tokenizer's (`tiny.json`'s `tokenizers.<name>`, the v2
+/// models) or the suite tokenizer's (`q`, the prompt's entry of `prompts`).
+fn prompt_ids(suite: &Value, model: &str, q: &Value) -> Vec<u32> {
+    let own = suite["tokenizers"].as_object().and_then(|t| {
+        t.values()
+            .find(|t| t["models"].as_array().unwrap().iter().any(|m| m == model))
+    });
+    let ids = match own {
+        Some(t) => &t["prompt_ids"][q["name"].as_str().unwrap()],
+        None => &q["ids"],
+    };
+    ids.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| u32::try_from(v.as_u64().unwrap()).unwrap())
+        .collect()
 }
 
 /// One prompt of a llama.cpp case.
@@ -104,13 +111,14 @@ fn f32s(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
-/// Every llama.cpp case of `models`, or `None` (with a `SKIPPED` line) if a model file is not
-/// fetched.
+/// Every llama.cpp case of `models`; a model whose files aren't fetched prints a `SKIPPED` line
+/// and is left out. `None` if no model is left.
 fn cases(models: &[&str]) -> Option<Vec<Case>> {
     let llm = root().join("fixtures/small/llm");
     let suite = read_json(&llm.join("tiny.json"));
     let mut out = Vec::new();
-    for &model in models {
+    'models: for &model in models {
+        let first = out.len();
         let dir = llm.join(model);
         let mut names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
@@ -131,7 +139,8 @@ fn cases(models: &[&str]) -> Option<Vec<Case>> {
                     "SKIPPED: {} is not fetched (python tools/reference/fetch_fixtures.py 'llm-tiny-*')",
                     file.display()
                 );
-                return None;
+                out.truncate(first);
+                continue 'models;
             }
             let tensors = tensor_file::read(dir.join(n.replace(".json", ".safetensors"))).unwrap();
             let get = |name: &str| -> &TensorData {
@@ -187,7 +196,7 @@ fn cases(models: &[&str]) -> Option<Vec<Case>> {
             });
         }
     }
-    Some(out)
+    (!out.is_empty()).then_some(out)
 }
 
 /// Argmax, ties to the lowest id.
@@ -492,9 +501,21 @@ fn mistral_swa_matches_llama_cpp_on_the_cpu() {
 }
 
 #[test]
-fn gemma2_swa_matches_llama_cpp_on_the_cpu() {
+fn qwen2_gqa_matches_llama_cpp_on_the_cpu() {
     let engine = cpu_engine();
     run_all(&engine, &engine.devices(), &MODELS[3..4]);
+}
+
+#[test]
+fn phi3_fused_matches_llama_cpp_on_the_cpu() {
+    let engine = cpu_engine();
+    run_all(&engine, &engine.devices(), &MODELS[4..5]);
+}
+
+#[test]
+fn gemma2_swa_matches_llama_cpp_on_the_cpu() {
+    let engine = cpu_engine();
+    run_all(&engine, &engine.devices(), &MODELS[5..6]);
 }
 
 /// Every case on every available GPU device. Software rasterizers are probed only with
@@ -503,14 +524,7 @@ fn gemma2_swa_matches_llama_cpp_on_the_cpu() {
 #[test]
 #[ignore = "gpu"]
 fn tiny_models_match_llama_cpp_on_gpus() {
-    // The models' files are on two releases (v1, v2): a model whose files aren't fetched is
-    // skipped on its own (`SKIPPED` line), so the others still run.
-    let models: Vec<&str> = MODELS
-        .iter()
-        .copied()
-        .filter(|m| cases(&[*m]).is_some())
-        .collect();
-    if models.is_empty() {
+    if cases(&MODELS).is_none() {
         return;
     }
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("llm-tiny-llamacpp-gpu");
@@ -533,5 +547,5 @@ fn tiny_models_match_llama_cpp_on_gpus() {
         })
         .collect();
     assert!(!devices.is_empty(), "no available GPU device");
-    run_all(&engine, &devices, &models);
+    run_all(&engine, &devices, &MODELS);
 }

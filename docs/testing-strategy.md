@@ -711,7 +711,7 @@ unique.
 **Model-scale matmul cases.** A few `core.matmul` and `nn.linear` f32 cases with `k` 1024–4096 (within
 the size budget, for example `[1, 4096] × [4096, 16]`), with `scale` tensors, judged by the sum-relative class. Existing cases are not changed.
 
-**Model tests.** The tiny-model end-to-end tests of M3 (Llama and Mistral now; Qwen2, Gemma 2 and
+**Model tests.** The tiny-model end-to-end tests of M3 (Llama, Mistral and Qwen2 now; Gemma 2 and
 Phi-3 with their own tasks; against transformers in f64, owner decision D4) use the fixtures and
 comparison rules of §3.13; the tests themselves come with `polyps/` and the pipeline (T3). They use
 the same op semantics: a model with an f32 cache compares with the f64 reference directly; with an
@@ -1203,9 +1203,14 @@ calls), argmax in the program for the greedy token. It also tokenizes the prompt
   reference's token, and the greedy decoding continues from there through `Model::run` (f16
   caches as values) for the remaining tokens. The top-5 ids are compared in order (ties to the
   lowest id).
-- **The v2 models** (#152–#154 step 2) are compared the same way, each prompt with its tokenizer's
-  `prompt_ids` of `tiny.json`. Their files are on another release than the v1 models', so the GPU
-  tests skip a model whose files aren't fetched on its own (a `SKIPPED` line) and run the others.
+- **The v2 models** run in the same two files with the same rules, each through its definition
+  by `match`, with its own tokenizer's prompt ids (`tiny.json`'s `tokenizers.<name>.prompt_ids`):
+  `qwen2_gqa` through `qwen2.polyp` (#152; no BOS), `phi3_fused` through `phi3.polyp` (#154;
+  8 PyTorch and 5 llama.cpp cases per device), and `gemma2_swa` through `gemma2.polyp` (#153; with `<bos>`;
+  8 and 5 cases). A model whose files aren't fetched prints `SKIPPED`
+  and has no cases, so the others still run. `phi3_fused`'s HF directory with `config_longrope.json` or `config_su.json` must fail as `UnsupportedModel` naming
+  the scaling type, and `crates/polypous-polyp/tests/phi3.rs` checks the same for a copy of its
+  F16 file with the converter's `rope_factors_long`/`rope_factors_short` tensors added.
 
 | Comparison | Rule |
 |---|---|
@@ -1294,7 +1299,9 @@ C library** (`LLAMACPP_REFERENCE_LIBC`, `glibc 2.41`, recorded in `tiny.json`). 
 library a plain run keeps the committed files (or writes none) and says so, and `--check` reports
 each as `machine-dependent (reference glibc 2.41, this machine <libc>): not compared`; everything
 else is written and compared as before. `gemma2_swa`'s 10 llama.cpp files are therefore regenerated
-only on the reference machine. Its PyTorch references and the GGUF files don't depend on the C
+only on the reference machine. The committed ones are the reference machine's: Debian 13 with glibc
+2.41 regenerated them, byte for byte the same as in its earlier run, in commit `04134d8`. Its
+`--check` then matched all 165 files and 56 model files, with nothing left uncompared. Its PyTorch references and the GGUF files don't depend on the C
 library (PyTorch's pinned kernels, matched on both machines).
 
 **Regenerating and hosting.**
@@ -1309,9 +1316,11 @@ python tools/reference/gen_llm_tiny.py --check --torch-only                # wit
 
 The files to upload are exactly those of `fixtures/cache/llm-tiny/`, each to its model's release
 (v1: `fixtures-llm-tiny-v1`, v2: `fixtures-llm-tiny-v2`) under the last part of its manifest `url`.
-GitHub refuses release creation from cloud sessions, so `fixtures-llm-tiny-v2` is created by the
-owner's Debian reproduction of the v2 files (`--check --stage`, then the upload of its 29 v2
-assets), still to come (owner decision on PR 245, replacing D2's cloud upload).
+GitHub refuses release creation from cloud sessions, so the owner's Debian reproduction created
+`fixtures-llm-tiny-v2` from its own `--check --stage` output: 29 v2 assets, target `main`, after
+committing the reference machine's `gemma2_swa` llama.cpp files (commit `04134d8`, glibc 2.41;
+owner decision on PR 245, replacing D2's cloud upload). It then fetched all 56 `llm-tiny-*` entries
+back into a clean cache, each hash-checked.
 The manifest keeps v1's `llm-tiny-*` entries first and unchanged, then v2's. CI runs `check_fixtures.py` and the generators'
 standard-library tests, not the generator itself (§3.3: no PyTorch in CI, and llama.cpp's build takes
 minutes).
@@ -1610,7 +1619,7 @@ file's `templates`, so the spec, the copy and the expected values can't drift ap
   `{"definitions": {file name: its components.tokenizer object}, "families": {fixture family: file
   name, or {"gguf": file name, "hf": file name} where the family's sources load through different
   definitions (`mistral_v03`)}}`), each component parsed as the `.polyp`'s tokenizer component is. For every definition
-  that exists in `polyps/` (`llama.polyp` and `mistral.polyp` since #150, `gemma2.polyp` since #153), a test checks that its
+  that exists in `polyps/` (`llama.polyp` and `mistral.polyp` since #150, `qwen2.polyp` since #152, `gemma2.polyp` since #153), a test checks that its
   tokenizer component equals the copy, so the two can't drift; a family's fixture then tests its
   definition's lists against llama.cpp. A vocabulary built without lists (no definition) has only
   its metadata's EOG ids and token types.
