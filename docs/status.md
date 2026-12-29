@@ -304,10 +304,10 @@ Open items to keep in mind:
   test-only limit.
 - #154 (Phi-3, step 2): `polyps/phi3.polyp`, a built-in, with tests against `phi3_fused`
   (`polypous-polyp` `tests/phi3.rs`, `llm_tiny.rs`, `llm_tiny_llamacpp.rs`, `polyp validate`). In a
-  cloud session with the locally generated v2 files: all 8 PyTorch and 5 llama.cpp cases pass on the
-  CPU and on lavapipe; the long-context configs fail as `UnsupportedModel`. Not yet run: the
-  Windows GPUs, and CI with the files (the release `fixtures-llm-tiny-v2` doesn't exist yet, so
-  CI's tests print `SKIPPED`).
+  cloud session with the v2 files of the release `fixtures-llm-tiny-v2` (29 assets): all 8 PyTorch
+  and 5 llama.cpp cases pass on the CPU and on lavapipe; the long-context configs fail as
+  `UnsupportedModel`. CI fetches the files and runs the `phi3_fused` cases. Not yet run: the
+  Windows GPUs.
 - #64 (CUDA f32 `matmul`): a Burn upgrade task once Burn ships the precision switch. M3's exit
   compares greedy tokens within a documented logit tolerance on CUDA too, so check early which of its
   paths run f32 `matmul` on CUDA.
