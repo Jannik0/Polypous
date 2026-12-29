@@ -18,6 +18,11 @@ All notable changes to Polypous are documented here. The format follows
   `test-fault-injection`; runtime.md §2 step 9) and `crates/polypous/tests/device_oom.rs`, which
   forces an out-of-memory during a load, a session's creation and a generation on the CPU and on
   lavapipe.
+- `CODE_OF_CONDUCT.md` (the Contributor Covenant 2.1, with a section on AI agents: their output is
+  the conduct of the person who runs them; reports through GitHub's private reporting form until the
+  project has a dedicated contact) and `SECURITY.md` (private vulnerability reporting, scope from the
+  untrusted-input rules, response targets, latest `main` supported), linked from `README.md` and
+  `CONTRIBUTING.md`.
 - The M3 exit tests (#151 part B, testing-strategy.md §3.13, §3.16; `#[ignore = "llm"]`, named
   `llm_*`): Llama-3-8B-Instruct Q4_K_M against llama.cpp and its f64 reference on the CPU and every
   GPU (`crates/polypous/tests/llama3_8b.rs`, with tokens/s and peak memory), the 8B from its HF
@@ -682,6 +687,15 @@ All notable changes to Polypous are documented here. The format follows
   `tensor`; code that matches its fields without `..` needs them. The JSON only gains fields.
 - **Breaking (backend):** `TensorError` has a new variant `OutOfMemory` (the enum is
   `#[non_exhaustive]`).
+- Email rule (owner decision, 2026-12-26): commit authors use the address the contributor's git is
+  configured with (or the harness sets), not the owner's no-reply address; agents never change it.
+  File contents still hold no personal address except the owner's no-reply address.
+- Agent guide (owner decision, 2026-12-26): `AGENTS.md` is the entry point for every agent; `CLAUDE.md`
+  imports it and keeps only Claude Code specifics. The attribution rule is gone: commit trailers, PR
+  footers and model names are whatever the agent or harness writes. The PR-text check
+  (`tools/ci/check_pr_text.py`) still fails links outside Polypous and session links, and allows
+  only the harness footers in its `HARNESS_FOOTERS` list; it no longer requires a footer or rejects
+  model names. `.claude/settings.json` keeps only `"sessionUrl": false`.
 - **Breaking (facade):** `ModelInfo::params` holds `ParamSpec`s (a `TensorSpec` with `storage` and
   `quantized`) instead of `TensorSpec`s, and `ModelInfo` has the fields `definition` and `task`
   (null for `Engine::load_graph`); the JSON only gains fields (#150 part A).

@@ -4,7 +4,7 @@
 //! `polypous-ir` type appears here (`docs/architecture.md` §2). `polypous-runtime` maps IR nodes
 //! onto these functions, after validation has proven dtypes and shapes (graph-ir.md §2.3.4).
 //! The functions still check every argument and return a [`TensorError`] instead of panicking
-//! (CLAUDE.md, "No panics on untrusted input").
+//! (AGENTS.md, "No panics on untrusted input").
 //!
 //! # Layout
 //!

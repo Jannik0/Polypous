@@ -34,7 +34,7 @@ polypous-pipelines.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 # `EngineConfig::from_json`. MIT OR Apache-2.0; already in the lock file.
 serde_json = "1.0.157"
-# Error type (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
+# Error type (AGENTS.md conventions). MIT OR Apache-2.0; already in the lock file.
 thiserror = "2.0.21"
 # Logging (public-api.md §2 rule 9). MIT; already in the lock file through Burn.
 tracing = "0.1.44"

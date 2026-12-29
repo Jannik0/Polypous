@@ -248,8 +248,9 @@ to a redirect target, and never writes it anywhere. Read it without echoing it (
 
 ## Cloud environments for agents
 
-Agents can run as Claude Code cloud sessions (claude.ai/code, the Claude apps, or `claude --cloud`).
-A cloud session is an Ubuntu 24.04 VM with **4 vCPUs, 16 GB RAM, 30 GB disk and no GPU**. Rust and
+Agents can run in a cloud harness. This section describes Claude Code's cloud sessions
+(claude.ai/code, the Claude apps, or `claude --cloud`), the one used so far; another harness needs
+the same network access and setup. A Claude Code cloud session is an Ubuntu 24.04 VM with **4 vCPUs, 16 GB RAM, 30 GB disk and no GPU**. Rust and
 Python are pre-installed.
 
 **One-time setup**
