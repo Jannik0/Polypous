@@ -5,7 +5,9 @@
 //! dtype) through the built-in definitions. `mistral_swa`'s GGUF files are loaded twice: through
 //! `llama.polyp` (by `match`) and through `mistral.polyp` (chosen by id), both full attention
 //! (polyp-format.md §9.6). `llama_gqa`'s GGUF files carry `rope_freqs.weight`, so they test the
-//! `freq_factors` path (PR 157); its HF checkpoint tests `ntk_by_parts`.
+//! `freq_factors` path (PR 157); its HF checkpoint tests `ntk_by_parts`. `qwen2_gqa` (#152) loads
+//! through `qwen2.polyp` from both sources (the q/k/v biases, `rotate_half` RoPE from GGUF too)
+//! with its own tokenizer's prompt ids (no BOS).
 //!
 //! Per prompt, through `Model::run` with the KV caches given as values:
 //! - the prompt as one prefill, then the reference's tokens fed one at a time (31 teacher-forced
@@ -36,7 +38,7 @@ use polypous::{
 };
 use serde_json::{Value, json};
 
-const MODELS: [&str; 3] = ["llama_mha", "llama_gqa", "mistral_swa"];
+const MODELS: [&str; 4] = ["llama_mha", "llama_gqa", "mistral_swa", "qwen2_gqa"];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -44,6 +46,38 @@ fn root() -> PathBuf {
 
 fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// The prompt's ids for `model`: its own tokenizer's (`tiny.json`'s `tokenizers.<name>`, the v2
+/// models) or the suite tokenizer's.
+fn prompt_ids(suite: &Value, model: &str, prompt: &str) -> Vec<i64> {
+    let own = suite["tokenizers"].as_object().and_then(|t| {
+        t.values()
+            .find(|t| t["models"].as_array().unwrap().iter().any(|m| m == model))
+    });
+    let ids = match own {
+        Some(t) => &t["prompt_ids"][prompt],
+        None => &suite["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["name"] == prompt)
+            .unwrap()["ids"],
+    };
+    ids.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect()
+}
+
+/// The definition that `match` selects for `model`'s file (`hf`: its HF directory).
+fn matched_definition(model: &str, hf: bool) -> &'static str {
+    match model {
+        "mistral_swa" if hf => "polypous.mistral",
+        "qwen2_gqa" => "polypous.qwen2",
+        _ => "polypous.llama",
+    }
 }
 
 /// One prompt of a PyTorch case.
@@ -109,17 +143,7 @@ fn cases(models: &[&str]) -> Option<Vec<Case>> {
             let mut prompts = Vec::new();
             for p in sidecar["prompts"].as_array().unwrap() {
                 let name = p["name"].as_str().unwrap().to_string();
-                let ids: Vec<i64> = suite["prompts"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|q| q["name"] == name.as_str())
-                    .unwrap()["ids"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_i64().unwrap())
-                    .collect();
+                let ids = prompt_ids(&suite, model, &name);
                 assert_eq!(ids.len() as u64, p["n_prompt"].as_u64().unwrap());
                 let l = get(p["logits"].as_str().unwrap());
                 assert_eq!(l.dtype, Dtype::F32);
@@ -331,11 +355,7 @@ fn run_case(
         )
         .map_err(|e| format!("FAILED {label}: the load failed: {}", e.message))?;
     let info = model.info();
-    let want = if case.model == "mistral_swa" && case.file.is_dir() {
-        "polypous.mistral"
-    } else {
-        definition.unwrap_or("polypous.llama")
-    };
+    let want = definition.unwrap_or(matched_definition(&case.model, case.file.is_dir()));
     assert_eq!(info.definition.as_ref().unwrap().id, want, "{label}");
     let mut worst = Worst::default();
     for prompt in &case.prompts {
@@ -456,6 +476,12 @@ fn llama_gqa_matches_pytorch_on_the_cpu() {
 fn mistral_swa_matches_pytorch_on_the_cpu() {
     let engine = cpu_engine();
     run_all(&engine, &engine.devices(), &MODELS[2..3]);
+}
+
+#[test]
+fn qwen2_gqa_matches_pytorch_on_the_cpu() {
+    let engine = cpu_engine();
+    run_all(&engine, &engine.devices(), &MODELS[3..4]);
 }
 
 /// Every case on every available GPU device. Software rasterizers are probed only with

@@ -1,0 +1,164 @@
+{
+  "_comment": "Polypous' built-in definition of Qwen2 and Qwen2.5 (polyp-format.md §9.6): GGUF files with general.architecture qwen2 and transformers checkpoints with model_type qwen2, by match. GQA, the q/k/v biases (nn.linear with bias; o_proj has none), tied and separate output projections, rotate_half RoPE from both sources (llama.cpp's converter keeps transformers' q/k row order for qwen2). Full attention: transformers applies Qwen2's sliding window only with use_sliding_window true and only to the layers from max_window_layers on, or to the layers its layer_types marks sliding_attention; no Qwen2 or Qwen2.5 checkpoint enables it and llama.cpp ignores it, so a config with use_sliding_window true and a sliding_window fails a check unless max_window_layers (without layer_types) leaves every layer full, as does a RoPE scaling other than none (Qwen2.5's optional YaRN). The tokenizer lists, BOS/EOS defaults, the qwen2 pre-tokenizer pattern and the ChatML fallback chat template are pipelines.md §2.3.6–§2.3.8 and §2.4's values for qwen2.polyp.",
+  "format": "polypous.polyp",
+  "format_version": 1,
+  "id": "polypous.qwen2",
+  "version": "1.0.0",
+  "name": "Qwen2 decoder-only transformer",
+  "description": "Qwen2 and Qwen2.5 models from GGUF files (architecture `qwen2`) and transformers checkpoints (model_type `qwen2`).",
+  "license": "MIT",
+  "authors": ["Polypous contributors"],
+  "requires": { "polypous": ">=0.0.0", "opsets": { "core": 1, "nn": 1, "transformer": 1 } },
+
+  "match": [
+    { "source": "gguf", "metadata": { "general.architecture": ["qwen2"] } },
+    { "source": "hf", "config": { "model_type": ["qwen2"] } }
+  ],
+
+  "hyperparameters": {
+    "arch":           { "type": "string", "from": { "gguf": "general.architecture" }, "default": "qwen2" },
+    "n_layers":       { "type": "int",    "from": { "gguf": "${arch}.block_count", "hf": "num_hidden_layers" } },
+    "hidden":         { "type": "int",    "from": { "gguf": "${arch}.embedding_length", "hf": "hidden_size" } },
+    "ffn":            { "type": "int",    "from": { "gguf": "${arch}.feed_forward_length", "hf": "intermediate_size" } },
+    "n_heads":        { "type": "int",    "from": { "gguf": "${arch}.attention.head_count", "hf": "num_attention_heads" } },
+    "n_kv_heads":     { "type": "int",    "from": { "gguf": "${arch}.attention.head_count_kv", "hf": "num_key_value_heads" }, "default": "${n_heads}" },
+    "head_dim":       { "type": "int",    "from": { "gguf": "${arch}.attention.key_length", "hf": "head_dim" }, "default": "${hidden // n_heads}" },
+    "rms_eps":        { "type": "float",  "from": { "gguf": "${arch}.attention.layer_norm_rms_epsilon", "hf": "rms_norm_eps" } },
+    "rope_theta":     { "type": "float",  "from": { "gguf": "${arch}.rope.freq_base", "hf": ["rope_parameters.rope_theta", "rope_theta"] }, "default": 10000.0 },
+    "rope_scaling":   { "type": "string", "from": { "gguf": "${arch}.rope.scaling.type", "hf": ["rope_parameters.rope_type", "rope_scaling.rope_type", "rope_scaling.type"] }, "default": "none" },
+    "use_swa":        { "type": "bool",   "from": { "hf": "use_sliding_window" }, "default": false },
+    "swa_from":       { "type": "int",    "from": { "hf": "max_window_layers" }, "default": "${n_layers}" },
+    "embed_name":     { "type": "string", "expr": "source() == 'gguf' ? 'token_embd.weight' : 'model.embed_tokens.weight'" },
+    "vocab":          { "type": "int",    "expr": "has_tensor(embed_name) ? tensor_dim(embed_name, 0) : @tokenizer.vocab_size" },
+    "max_ctx":        { "type": "int",    "from": { "gguf": "${arch}.context_length", "hf": "max_position_embeddings" } },
+    "tied":           { "type": "bool",   "expr": "!has_tensor('output.weight') && !has_tensor('lm_head.weight')" }
+  },
+
+  "checks": [
+    { "expr": "n_heads % n_kv_heads == 0", "message": "${n_heads} query heads can't share ${n_kv_heads} key/value heads." },
+    { "expr": "head_dim % 2 == 0", "message": "RoPE needs an even head dim, not ${head_dim}." },
+    { "expr": "rope_scaling == 'none' || rope_scaling == 'default'", "message": "RoPE scaling '${rope_scaling}' is not supported for Qwen2 models." },
+    { "expr": "!use_swa || !has_meta('sliding_window') || (!has_meta('layer_types') && swa_from >= n_layers)", "message": "Sliding-window attention (use_sliding_window, from layer ${swa_from} of ${n_layers}) is not supported for Qwen2 models." },
+    { "expr": "vocab >= @tokenizer.vocab_size", "message": "The embedding has ${vocab} rows for ${@tokenizer.vocab_size} token ids." }
+  ],
+
+  "graphs": {
+    "decoder": {
+      "format": "polypous.graph", "format_version": 1,
+      "opsets": { "core": 1, "nn": 1, "transformer": 1 },
+      "dims": { "batch": { "max": 1 }, "seq": {}, "ctx": {} },
+      "inputs": [
+        { "name": "tokens", "dtype": "${@load.index_dtype}", "shape": ["batch", "seq"] },
+        { "name": "past", "dtype": "${@load.index_dtype}", "shape": [1] }
+      ],
+      "outputs": [ { "name": "logits", "value": "head" } ],
+      "params": [
+        { "name": "embed.weight", "dtype": "float", "shape": ["${vocab}", "${hidden}"] },
+        { "name": "layers.{i}.attn_norm.weight", "dtype": "float", "shape": ["${hidden}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.attn_q.weight", "dtype": "float", "shape": ["${n_heads * head_dim}", "${hidden}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.attn_q.bias", "dtype": "float", "shape": ["${n_heads * head_dim}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.attn_k.weight", "dtype": "float", "shape": ["${n_kv_heads * head_dim}", "${hidden}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.attn_k.bias", "dtype": "float", "shape": ["${n_kv_heads * head_dim}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.attn_v.weight", "dtype": "float", "shape": ["${n_kv_heads * head_dim}", "${hidden}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.attn_v.bias", "dtype": "float", "shape": ["${n_kv_heads * head_dim}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.attn_output.weight", "dtype": "float", "shape": ["${hidden}", "${n_heads * head_dim}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.ffn_norm.weight", "dtype": "float", "shape": ["${hidden}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.ffn_gate.weight", "dtype": "float", "shape": ["${ffn}", "${hidden}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.ffn_up.weight", "dtype": "float", "shape": ["${ffn}", "${hidden}"], "expand": "${n_layers}" },
+        { "name": "layers.{i}.ffn_down.weight", "dtype": "float", "shape": ["${hidden}", "${ffn}"], "expand": "${n_layers}" },
+        { "name": "norm.weight", "dtype": "float", "shape": ["${hidden}"] },
+        { "name": "head.weight", "dtype": "float", "shape": ["${vocab}", "${hidden}"], "when": "!tied" }
+      ],
+      "nodes": [
+        { "id": "pos_range", "op": "core.arange", "attrs": { "end": "seq", "dtype": "${@load.index_dtype}" } },
+        { "id": "pos_abs", "op": "core.add", "inputs": { "a": "pos_range", "b": "past" } },
+        { "id": "positions", "op": "core.unsqueeze", "inputs": { "x": "pos_abs" }, "attrs": { "dim": 0 } },
+        { "id": "embed", "op": "nn.embedding", "inputs": { "ids": "tokens" }, "params": { "weight": "embed.weight" } },
+        { "id": "layers", "op": "repeat", "count": "${n_layers}", "carry": { "h": "embed" },
+          "body": {
+            "params_prefix": "layers.{i}.",
+            "state_prefix": "layers.{i}.",
+            "state": [
+              { "name": "k", "dtype": "${@load.kv_cache_dtype}", "shape": ["batch", "${n_kv_heads}", "ctx", "${head_dim}"] },
+              { "name": "v", "dtype": "${@load.kv_cache_dtype}", "shape": ["batch", "${n_kv_heads}", "ctx", "${head_dim}"] }
+            ],
+            "nodes": [
+              { "id": "attn_norm", "op": "nn.rms_norm", "inputs": { "x": "h" }, "params": { "weight": "attn_norm.weight" }, "attrs": { "eps": "${rms_eps}" } },
+              { "id": "q_proj", "op": "nn.linear", "inputs": { "x": "attn_norm" }, "params": { "weight": "attn_q.weight", "bias": "attn_q.bias" } },
+              { "id": "k_proj", "op": "nn.linear", "inputs": { "x": "attn_norm" }, "params": { "weight": "attn_k.weight", "bias": "attn_k.bias" } },
+              { "id": "v_proj", "op": "nn.linear", "inputs": { "x": "attn_norm" }, "params": { "weight": "attn_v.weight", "bias": "attn_v.bias" } },
+              { "id": "q_heads", "op": "core.reshape", "inputs": { "x": "q_proj" }, "attrs": { "shape": ["batch", "seq", "${n_heads}", "${head_dim}"] } },
+              { "id": "k_heads", "op": "core.reshape", "inputs": { "x": "k_proj" }, "attrs": { "shape": ["batch", "seq", "${n_kv_heads}", "${head_dim}"] } },
+              { "id": "v_heads", "op": "core.reshape", "inputs": { "x": "v_proj" }, "attrs": { "shape": ["batch", "seq", "${n_kv_heads}", "${head_dim}"] } },
+              { "id": "q_t", "op": "core.transpose", "inputs": { "x": "q_heads" }, "attrs": { "dim0": 1, "dim1": 2 } },
+              { "id": "k_t", "op": "core.transpose", "inputs": { "x": "k_heads" }, "attrs": { "dim0": 1, "dim1": 2 } },
+              { "id": "v_t", "op": "core.transpose", "inputs": { "x": "v_heads" }, "attrs": { "dim0": 1, "dim1": 2 } },
+              { "id": "q_rope", "op": "transformer.rope",
+                "inputs": { "x": "q_t", "positions": "positions" }, "attrs": { "style": "rotate_half", "theta": "${rope_theta}" } },
+              { "id": "k_rope", "op": "transformer.rope",
+                "inputs": { "x": "k_t", "positions": "positions" }, "attrs": { "style": "rotate_half", "theta": "${rope_theta}" } },
+              { "id": "attn", "op": "transformer.attention",
+                "inputs": { "q": "q_rope", "k": "k_rope", "v": "v_t", "k_cache": "k", "v_cache": "v", "past": "past" },
+                "attrs": { "mask": "causal" } },
+              { "id": "attn_t", "op": "core.transpose", "inputs": { "x": "attn" }, "attrs": { "dim0": 1, "dim1": 2 } },
+              { "id": "attn_merged", "op": "core.reshape", "inputs": { "x": "attn_t" }, "attrs": { "shape": ["batch", "seq", "${n_heads * head_dim}"] } },
+              { "id": "attn_out", "op": "nn.linear", "inputs": { "x": "attn_merged" }, "params": { "weight": "attn_output.weight" } },
+              { "id": "resid_attn", "op": "core.add", "inputs": { "a": "h", "b": "attn_out" } },
+              { "id": "ffn_norm", "op": "nn.rms_norm", "inputs": { "x": "resid_attn" }, "params": { "weight": "ffn_norm.weight" }, "attrs": { "eps": "${rms_eps}" } },
+              { "id": "gate", "op": "nn.linear", "inputs": { "x": "ffn_norm" }, "params": { "weight": "ffn_gate.weight" } },
+              { "id": "up", "op": "nn.linear", "inputs": { "x": "ffn_norm" }, "params": { "weight": "ffn_up.weight" } },
+              { "id": "gate_act", "op": "nn.silu", "inputs": { "x": "gate" } },
+              { "id": "gated", "op": "core.mul", "inputs": { "a": "gate_act", "b": "up" } },
+              { "id": "down", "op": "nn.linear", "inputs": { "x": "gated" }, "params": { "weight": "ffn_down.weight" } },
+              { "id": "resid_ffn", "op": "core.add", "inputs": { "a": "resid_attn", "b": "down" } }
+            ],
+            "state_updates": { "k": "attn:k_cache", "v": "attn:v_cache" },
+            "carry_out": { "h": "resid_ffn" }
+          } },
+        { "id": "last", "op": "core.slice", "inputs": { "x": "layers:h" }, "attrs": { "dim": 1, "start": -1 } },
+        { "id": "norm", "op": "nn.rms_norm", "inputs": { "x": "last" }, "params": { "weight": "norm.weight" }, "attrs": { "eps": "${rms_eps}" } },
+        { "id": "head", "op": "nn.linear", "inputs": { "x": "norm" }, "params": { "weight": "${tied ? 'embed.weight' : 'head.weight'}" } }
+      ]
+    }
+  },
+
+  "weights": {
+    "decoder": {
+      "rules": [
+        { "param": "embed.weight", "gguf": "token_embd.weight", "hf": "model.embed_tokens.weight" },
+        { "param": "layers.{i}.attn_norm.weight", "gguf": "blk.{i}.attn_norm.weight", "hf": "model.layers.{i}.input_layernorm.weight" },
+        { "param": "layers.{i}.attn_q.weight", "gguf": "blk.{i}.attn_q.weight", "hf": "model.layers.{i}.self_attn.q_proj.weight" },
+        { "param": "layers.{i}.attn_q.bias", "gguf": "blk.{i}.attn_q.bias", "hf": "model.layers.{i}.self_attn.q_proj.bias" },
+        { "param": "layers.{i}.attn_k.weight", "gguf": "blk.{i}.attn_k.weight", "hf": "model.layers.{i}.self_attn.k_proj.weight" },
+        { "param": "layers.{i}.attn_k.bias", "gguf": "blk.{i}.attn_k.bias", "hf": "model.layers.{i}.self_attn.k_proj.bias" },
+        { "param": "layers.{i}.attn_v.weight", "gguf": "blk.{i}.attn_v.weight", "hf": "model.layers.{i}.self_attn.v_proj.weight" },
+        { "param": "layers.{i}.attn_v.bias", "gguf": "blk.{i}.attn_v.bias", "hf": "model.layers.{i}.self_attn.v_proj.bias" },
+        { "param": "layers.{i}.attn_output.weight", "gguf": "blk.{i}.attn_output.weight", "hf": "model.layers.{i}.self_attn.o_proj.weight" },
+        { "param": "layers.{i}.ffn_norm.weight", "gguf": "blk.{i}.ffn_norm.weight", "hf": "model.layers.{i}.post_attention_layernorm.weight" },
+        { "param": "layers.{i}.ffn_gate.weight", "gguf": "blk.{i}.ffn_gate.weight", "hf": "model.layers.{i}.mlp.gate_proj.weight" },
+        { "param": "layers.{i}.ffn_up.weight", "gguf": "blk.{i}.ffn_up.weight", "hf": "model.layers.{i}.mlp.up_proj.weight" },
+        { "param": "layers.{i}.ffn_down.weight", "gguf": "blk.{i}.ffn_down.weight", "hf": "model.layers.{i}.mlp.down_proj.weight" },
+        { "param": "norm.weight", "gguf": "output_norm.weight", "hf": "model.norm.weight" },
+        { "param": "head.weight", "gguf": "output.weight", "hf": "lm_head.weight", "when": "!tied" }
+      ]
+    }
+  },
+
+  "pipeline": {
+    "task": "text-generation",
+    "graph": "decoder",
+    "io": { "tokens": "tokens", "past": "past", "logits": "logits" },
+    "context": { "dim": "ctx", "limit": "${max_ctx}", "default": "${min(max_ctx, 4096)}" },
+    "components": {
+      "tokenizer": { "kind": "auto", "eog_tokens": ["<|im_end|>", "<|endoftext|>", "</s>"],
+                     "fim_tokens": { "pre": ["<|fim_prefix|>"], "suf": ["<|fim_suffix|>"], "mid": ["<|fim_middle|>"],
+                                     "pad": ["<|fim_pad|>"], "rep": ["<|repo_name|>"], "sep": ["<|file_sep|>"] },
+                     "add_bos": false, "add_eos": false,
+                     "pre_tokenizers": {
+                       "qwen2": { "pattern": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+", "ignore_merges": false }
+                     } },
+      "chat_template": { "kind": "from_model", "fallback": { "template": "{% for m in messages %}{{ '<|im_start|>' + m['role'] + '\\n' + m['content'] + '<|im_end|>\\n' }}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant\\n' }}{% endif %}" } },
+      "sampler": { "kind": "standard" }
+    }
+  }
+}

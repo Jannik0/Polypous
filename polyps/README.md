@@ -10,12 +10,12 @@ created, and are also valid standalone files (`polyp validate polyps/llama.polyp
 |---|---|---|---|---|
 | `llama.polyp` | `polypous.llama` | Llama 2, 3, 3.1 and 3.2; also Mistral GGUF files, which the converter writes as `llama` (loaded as full attention, as llama.cpp does) | GGUF `general.architecture` `llama`, HF `model_type` `llama` | M3 (#150) |
 | `mistral.polyp` | `polypous.mistral` | Mistral (HF, with its sliding window; GGUF when chosen explicitly, full attention) | HF `model_type` `mistral` | M3 (#150) |
+| `qwen2.polyp` | `polypous.qwen2` | Qwen2 and Qwen2.5 (q/k/v biases, GQA, tied or separate output; full attention: a sliding window or RoPE scaling fails a check) | GGUF `general.architecture` `qwen2`, HF `model_type` `qwen2` | M3 (#152) |
 
 Planned (see [roadmap](../docs/roadmap.md)):
 
 | File | Families | Milestone |
 |---|---|---|
-| `qwen2.polyp` | Qwen2 / Qwen2.5 | M3 |
 | `gemma2.polyp` | Gemma 2 | M3 |
 | `phi3.polyp` | Phi-3 | M3 |
 | `whisper.polyp` | Whisper | M5 |
@@ -25,7 +25,8 @@ Planned (see [roadmap](../docs/roadmap.md)):
 Rules:
 - Every definition here must have a model reference test ([testing strategy](../docs/testing-strategy.md)):
   `llama.polyp` and `mistral.polyp` against the tiny LLM models of §3.13
-  (`crates/polypous/tests/llm_tiny.rs`, `crates/polypous-polyp/tests/models.rs`).
+  (`crates/polypous/tests/llm_tiny.rs`, `crates/polypous-polyp/tests/models.rs`), `qwen2.polyp`
+  against `qwen2_gqa` (the same `llm_tiny*.rs`, `crates/polypous-polyp/tests/qwen2.rs`).
 - A new file must be added to `BUILTINS` (`crates/polypous-polyp/src/builtins.rs`); a test checks
   that every file here is there and validates.
 - Their tokenizer and chat-template components are checked against

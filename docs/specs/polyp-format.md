@@ -764,8 +764,7 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
 
   This needs no IR change. The per-layer KV caches are four body state entries (`a_k`, `a_v`,
   `b_k`, `b_v`) with `state_prefix` `layers.{i}.`.
-- **Attributes that exist only in some models** (Mistral v0.1's sliding window, Qwen2's optional
-  window): the Graph IR rejects `window` without `mask: "sliding"`, so the template has two
+- **Attributes that exist only in some models** (Mistral v0.1's sliding window): the Graph IR rejects `window` without `mask: "sliding"`, so the template has two
   attention nodes, one with `"when": "sliding_window > 0"` and one with `"when": "sliding_window == 0"`,
   each with `else` naming the other.
 - **Mistral** (owner decision on PR 206): `mistral.polyp` matches HF only
@@ -782,6 +781,28 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   (§8.2); GGUF files have no window key, so a GGUF loads as full attention, which is what llama.cpp
   does with them (testing-strategy.md §3.13). The two attention variants are those of the previous
   item.
+- **Qwen2 and Qwen2.5** (`qwen2.polyp`, #152; the window, RoPE-scaling and `vocab` rules below are
+  owner decisions on PR 246): `match` GGUF `general.architecture` `qwen2` and HF
+  `model_type` `qwen2` (neither is Llama's or Mistral's, so the definitions never select each
+  other's files; Qwen2-MoE and Qwen2-VL have other values and aren't matched). The `q`/`k`/`v`
+  projections have biases (`nn.linear`'s `bias`, GGUF `blk.{i}.attn_q.bias`, HF
+  `…self_attn.q_proj.bias`), `o_proj` has none; RoPE is `rotate_half` from both sources (the item
+  above); `head_dim` is `hidden // n_heads` (neither source has a key). **Full attention only:**
+  transformers applies Qwen2's sliding window only when `use_sliding_window` is true and
+  `sliding_window` is set, and then to the layers that `layer_types` marks `sliding_attention`
+  (by default those from `max_window_layers` on), so a model can mix full and sliding layers.
+  No Qwen2 or Qwen2.5 checkpoint enables it (their configs have `use_sliding_window: false` with a
+  `sliding_window` value) and llama.cpp ignores it, so the definition has one attention node and a
+  check, `!use_swa || !has_meta('sliding_window') || (!has_meta('layer_types') && swa_from >= n_layers)`
+  (`use_swa` from `use_sliding_window`, default `false`; `swa_from` from `max_window_layers`,
+  default `n_layers`), that refuses every config that could have a sliding layer with
+  `check_failed` (`UnsupportedModel`) instead of computing full attention for it (`layer_types` is
+  an array of strings, which no hyperparameter type reads, so its presence is refused). In the
+  same way, a RoPE scaling (HF `rope_type`/`rope_scaling.type`, GGUF `${arch}.rope.scaling.type`)
+  other than `default`/`none`, such as Qwen2.5's optional YaRN, is `check_failed`. Its `vocab` is
+  the embedding's rows when the file has the tensor and `@tokenizer.vocab_size` otherwise, so a
+  vocabulary-only GGUF (testing-strategy.md §3.14) gets through the hyperparameters and checks
+  and reports its missing tensors as `missing_tensor`.
 - **Gemma 2's attention scale** is `query_pre_attn_scalar^-0.5`. transformers' config has the key;
   GGUF files don't (llama.cpp derives it from the model size). The definition reads
   `"from": { "hf": "query_pre_attn_scalar" }` with a `default` expression for GGUF

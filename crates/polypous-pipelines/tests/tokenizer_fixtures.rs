@@ -473,7 +473,7 @@ fn definitions_match_the_test_data() {
         .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
         .collect();
     names.sort_unstable();
-    assert_eq!(names, ["llama.polyp", "mistral.polyp"]);
+    assert_eq!(names, ["llama.polyp", "mistral.polyp", "qwen2.polyp"]);
     for path in &files {
         let name = path.file_name().and_then(|n| n.to_str()).expect("name");
         let bytes = std::fs::read(path).expect("read");

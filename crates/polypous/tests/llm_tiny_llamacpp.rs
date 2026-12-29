@@ -1,11 +1,13 @@
 //! The tiny LLM test models against their llama.cpp references (testing-strategy.md §3.13,
 //! "Against a llama.cpp case"; issue #150 part B): every model (`llama_mha`, `llama_gqa`,
-//! `mistral_swa`) and every llama.cpp case (GGUF F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K), loaded with
-//! `Engine::load` (compute dtype `f32`, f16 KV cache, the definition by `match`). The references
+//! `mistral_swa`, and `qwen2_gqa` through `qwen2.polyp`, #152) and every llama.cpp case (GGUF F16,
+//! Q8_0, Q4_K_M, Q5_K_M, Q6_K), loaded with `Engine::load` (compute dtype `f32`, f16 KV cache, the
+//! definition by `match`). The references
 //! are committed (`fixtures/small/llm/<model>/llamacpp_<format>.*`); llama.cpp doesn't run here.
 //!
 //! Per prompt:
-//! - the prompt request's tokens (`TextGeneration::render_prompt`) equal `tiny.json`'s ids;
+//! - the prompt request's tokens (`TextGeneration::render_prompt`) equal `tiny.json`'s ids (the
+//!   model's own tokenizer's for the v2 models: `qwen2_gqa`'s have no BOS);
 //! - greedy decoding from the prompt through `TextSession::generate` (`temperature: 0`,
 //!   `max_tokens: 32`): the first `robust_tokens` tokens equal the reference's `tokens`. The
 //!   llama.cpp program decodes 32 tokens without stopping at an end-of-generation id, and the tiny
@@ -38,7 +40,7 @@ use polypous::{
 };
 use serde_json::{Value, json};
 
-const MODELS: [&str; 3] = ["llama_mha", "llama_gqa", "mistral_swa"];
+const MODELS: [&str; 4] = ["llama_mha", "llama_gqa", "mistral_swa", "qwen2_gqa"];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -46,6 +48,24 @@ fn root() -> PathBuf {
 
 fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// The prompt's ids for `model`: its own tokenizer's (`tiny.json`'s `tokenizers.<name>`, the v2
+/// models) or the suite tokenizer's (`q`, the prompt's entry of `prompts`).
+fn prompt_ids(suite: &Value, model: &str, q: &Value) -> Vec<u32> {
+    let own = suite["tokenizers"].as_object().and_then(|t| {
+        t.values()
+            .find(|t| t["models"].as_array().unwrap().iter().any(|m| m == model))
+    });
+    let ids = match own {
+        Some(t) => &t["prompt_ids"][q["name"].as_str().unwrap()],
+        None => &q["ids"],
+    };
+    ids.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| u32::try_from(v.as_u64().unwrap()).unwrap())
+        .collect()
 }
 
 /// One prompt of a llama.cpp case.
@@ -126,12 +146,7 @@ fn cases(models: &[&str]) -> Option<Vec<Case>> {
                     .iter()
                     .find(|q| q["name"] == name.as_str())
                     .unwrap();
-                let ids: Vec<u32> = q["ids"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| u32::try_from(v.as_u64().unwrap()).unwrap())
-                    .collect();
+                let ids = prompt_ids(&suite, model, q);
                 assert_eq!(ids.len() as u64, p["n_prompt"].as_u64().unwrap());
                 let l = get(p["logits"].as_str().unwrap());
                 assert_eq!((l.dtype, l.shape.len()), (Dtype::F32, 1));
@@ -473,6 +488,12 @@ fn llama_gqa_matches_llama_cpp_on_the_cpu() {
 fn mistral_swa_matches_llama_cpp_on_the_cpu() {
     let engine = cpu_engine();
     run_all(&engine, &engine.devices(), &MODELS[2..3]);
+}
+
+#[test]
+fn qwen2_gqa_matches_llama_cpp_on_the_cpu() {
+    let engine = cpu_engine();
+    run_all(&engine, &engine.devices(), &MODELS[3..4]);
 }
 
 /// Every case on every available GPU device. Software rasterizers are probed only with

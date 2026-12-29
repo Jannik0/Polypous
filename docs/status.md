@@ -302,6 +302,12 @@ Open items to keep in mind:
   the real `BufferTooBig` as out of memory on `cuda:0` and the Iris Xe. A real driver out-of-memory
   at load wasn't reached on real hardware (the 8B fits now), so that path is tested only with the
   test-only limit.
+- #152 step 2: `polyps/qwen2.polyp` (Qwen2 and Qwen2.5, polyp-format.md §9.6) is a built-in;
+  `qwen2_gqa` passes its 8 PyTorch and 5 llama.cpp cases on the CPU and on lavapipe in a cloud
+  session (2026-12-23 with the v2 files generated locally, and 2026-12-29 with them fetched from the
+  release `fixtures-llm-tiny-v2`, byte-identical), and `polyp validate --weights` on its files and on
+  the Qwen2 vocabulary fixtures. CI fetches the release and runs these cases. Waits for the Windows
+  run (`cuda:0`, both Vulkan GPUs).
 - #64 (CUDA f32 `matmul`): a Burn upgrade task once Burn ships the precision switch. M3's exit
   compares greedy tokens within a documented logit tolerance on CUDA too, so check early which of its
   paths run f32 `matmul` on CUDA.
