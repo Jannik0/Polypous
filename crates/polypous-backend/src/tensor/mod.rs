@@ -61,9 +61,13 @@
 
 mod autodiff;
 mod data;
+pub(crate) mod device_error;
 mod dtype;
 mod dyn_tensor;
 mod error;
+// TEST ONLY (feature `test-fault-injection`): the device memory limit of runtime.md §2 step 9.
+#[cfg(feature = "test-fault-injection")]
+pub mod memory_limit;
 
 pub use autodiff::Gradients;
 pub use data::TensorData;

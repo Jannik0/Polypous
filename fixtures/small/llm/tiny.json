@@ -570,5 +570,12 @@
         ]
       }
     }
+  },
+  "llamacpp_libm": {
+    "reference_libc": "glibc 2.41",
+    "models": [
+      "gemma2_swa"
+    ],
+    "rule": "the llama.cpp cases of models whose llama.cpp graph evaluates tanh (a softcap or the tanh GELU) depend on the C library's tanhf; they are written and compared only on reference_libc"
   }
 }

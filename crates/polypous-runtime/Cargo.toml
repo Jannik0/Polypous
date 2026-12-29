@@ -29,9 +29,9 @@ polypous-formats.workspace = true
 # (`apply_host_transform`), taken as they are (owner decision for #146: no second entry type, no
 # copy of the transform code). Workspace crate below the runtime; it brings no new external crate.
 polypous-polyp.workspace = true
-# Error enums (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
+# Error enums (AGENTS.md conventions). MIT OR Apache-2.0; already in the lock file.
 thiserror = "2.0.21"
-# Logging of plan building and weight loading (CLAUDE.md conventions). MIT; already in the lock file.
+# Logging of plan building and weight loading (AGENTS.md conventions). MIT; already in the lock file.
 tracing = "0.1.44"
 
 # The reference tests build graphs from the op fixtures' JSON sidecars and reuse the backend's

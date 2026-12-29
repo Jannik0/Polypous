@@ -691,8 +691,10 @@ Details settled with #150 part A (owner decision on PR 232):
 {"event": "warning", "code": "unmapped_tensor", "message": "…", "tensor": "blk.0.attn_rot_embd"}
     // codes: unmapped_tensor, dequantized_weight (polyp-format.md §10), no_chat_template,
     // chat_template_fallback, eog_empty, special_token_ignored (pipelines.md §2.3, §2.4); tensor may be null
-{"event": "weights_progress", "params_done": 12, "params_total": 291, "bytes_done": 104857600, "bytes_total": 4920734720}
-    // after each uploaded param, during upload_weights
+{"event": "weights_progress", "param": "blk.1.attn_q.weight", "tensor": "blk.1.attn_q.weight",
+ "params_done": 12, "params_total": 291, "bytes_done": 104857600, "bytes_total": 4920734720}
+    // after each uploaded param, during upload_weights, once the param's buffers are checked
+    // (runtime.md §2 step 9); param: the graph's name, tensor: the model file's (null if none)
 {"event": "loaded", "info": { /* ModelInfo */ }}     // last, on success only
 ```
 
@@ -775,7 +777,7 @@ pointer in `context.pointer`, the `.polyp` file in `context.file` and every diag
 | The definition is invalid; ambiguous or unknown definition; registration failures | `InvalidInput` (polyp-format.md §3.4) | `file`, `pointer`, `details` |
 | No definition matches; the model doesn't fit the definition (metadata, checks, instantiated graph, tensors, dtypes, shapes, tokenizer, chat template); the definition needs a newer Polypous | `UnsupportedModel` (polyp-format.md §3.4) | `file`, `pointer`, `tensor`, `details` |
 | Compute, KV cache or value dtype unsupported by the device | `UnsupportedOperation` | `device`, `node` |
-| A weight or a session's KV cache too large for the device, or out of memory | `OutOfMemory` | `tensor`, `device` |
+| A weight or a session's KV cache too large for the device, or out of memory | `OutOfMemory` | `tensor`, `device`. A device that runs out of memory while the weights upload ends `Engine::load` with this error, naming the param's file tensor, after each param's buffer check (runtime.md §2 step 9, #240), and frees what was uploaded |
 | `text_generation()` on a model of another task; `save` on a definition-loaded model | `UnsupportedOperation` | |
 | `max_context` or `prefill_chunk` out of range | `InvalidInput` | |
 | Text generation | pipelines.md §2.8 | |

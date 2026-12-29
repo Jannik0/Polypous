@@ -241,6 +241,12 @@ python tools/reference/gen_llm_tiny.py --llama-cpp ../llama.cpp --check
   converter and quantizer, and llama.cpp results that don't depend on the thread count (checked
   with 1, 3 and 4 threads), and the PyTorch configuration below. `--check` regenerates everything and compares the references byte for
   byte and the model files with the manifest's SHA-256.
+- **llama.cpp outputs that depend on the C library.** ggml takes tanh from the C library, and
+  `gemma2_swa`'s llama.cpp references differ between the cloud (glibc 2.39) and the Debian
+  reference machine (glibc 2.41; the cause is likely, not verified). The llama.cpp cases of models
+  whose llama.cpp graph evaluates tanh (`libm_dependent`) are written and compared only on
+  `LLAMACPP_REFERENCE_LIBC`. Elsewhere a plain run leaves them as committed and `--check` reports
+  them as not compared. Regenerate them on the reference machine (testing-strategy.md §3.13).
 - **CPU-independent PyTorch numerics.** Run as programs, `gen_llm_tiny.py` and `gen_llama32_ref.py`
   set `ATEN_CPU_CAPABILITY=default`, `MKL_CBWR=COMPATIBLE` and 4 threads before importing PyTorch
   (`fixturelib.TORCH_CPU_ENV`), because their f64 results feed f16 and f32 roundings inside the
