@@ -316,7 +316,25 @@ pub(crate) fn runtime_error(prefix: &str, error: RuntimeError, weights: Option<&
     {
         out = out.with_file(path);
     }
+    if out.context.device.is_none()
+        && let Some(device) = out_of_memory_device(&error)
+    {
+        out = out.with_device(device.to_owned());
+    }
     out
+}
+
+/// The device of a device out-of-memory error (runtime.md §5, "Device out of memory") anywhere in
+/// `error`'s source chain: a weight upload, a node, a quantized op.
+fn out_of_memory_device<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a str> {
+    let mut next = Some(error);
+    while let Some(e) = next {
+        if let Some(TensorError::OutOfMemory { device, .. }) = e.downcast_ref::<TensorError>() {
+            return Some(device);
+        }
+        next = e.source();
+    }
+    None
 }
 
 /// The kind of a backend error while uploading a call value or reading a result back.
@@ -325,6 +343,7 @@ fn tensor_error_kind(error: &TensorError) -> ErrorKind {
         TensorError::UnsupportedDType { .. } => ErrorKind::UnsupportedOperation,
         TensorError::DeviceUnavailable { .. } => ErrorKind::BackendUnavailable,
         TensorError::Backend { .. } => ErrorKind::Backend,
+        TensorError::OutOfMemory { .. } => ErrorKind::OutOfMemory,
         _ => ErrorKind::InvalidInput,
     }
 }

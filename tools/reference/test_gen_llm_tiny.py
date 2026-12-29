@@ -13,6 +13,7 @@ import math
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -138,6 +139,97 @@ class ConstantsTest(unittest.TestCase):
         self.assertTrue(phi["add_dummy_prefix"])
         self.assertEqual(g.SPM_COMMON["num_threads"], 1)  # deterministic training
         self.assertEqual(len(g.PHI3_ADDED), 11)
+
+
+class LibmPolicyTest(unittest.TestCase):
+    """The llama.cpp cases that depend on the C library (owner decision on PR 245): written and
+    compared only on the reference C library."""
+
+    SMALL = {
+        "gemma2_swa/llamacpp_f16.json": b"new-json", "gemma2_swa/llamacpp_f16.safetensors": b"new-st",
+        "gemma2_swa/torch_hf_kvf32.json": b"torch", "qwen2_gqa/llamacpp_f16.json": b"qwen", "tiny.json": b"suite",
+    }
+
+    def test_dependence_is_a_property_of_the_graph(self) -> None:
+        by = {m.name: m for m in g.MODELS}
+        self.assertEqual([m.name for m in g.MODELS if g.libm_dependent(m)], ["gemma2_swa"])
+        import dataclasses
+        self.assertTrue(g.libm_dependent(dataclasses.replace(by["llama_mha"], final_softcap=30.0)))
+        self.assertTrue(g.libm_dependent(dataclasses.replace(by["qwen2_gqa"], activation="gelu_pytorch_tanh")))
+        self.assertFalse(g.libm_dependent(dataclasses.replace(by["gemma2_swa"], attn_softcap=None, final_softcap=None,
+                                                              activation="silu")))
+        self.assertEqual(suite()["llamacpp_libm"], g.libm_record())
+
+    def test_held_files(self) -> None:
+        self.assertEqual(g.held_files(self.SMALL, g.LLAMACPP_REFERENCE_LIBC), [])
+        self.assertEqual(g.held_files(self.SMALL, "glibc 2.39"),
+                         ["gemma2_swa/llamacpp_f16.json", "gemma2_swa/llamacpp_f16.safetensors"])
+
+    def test_keep_committed(self) -> None:
+        with tempfile.TemporaryDirectory() as out:
+            os.makedirs(os.path.join(out, "gemma2_swa"))
+            with open(os.path.join(out, "gemma2_swa", "llamacpp_f16.json"), "wb") as fh:
+                fh.write(b"committed")
+            held = g.held_files(self.SMALL, "glibc 2.39")
+            kept = g.keep_committed(out, self.SMALL, held)
+            self.assertEqual(kept["gemma2_swa/llamacpp_f16.json"], b"committed")
+            self.assertNotIn("gemma2_swa/llamacpp_f16.safetensors", kept)  # none committed: not written
+            self.assertEqual(kept["qwen2_gqa/llamacpp_f16.json"], b"qwen")
+            self.assertEqual(g.keep_committed(out, self.SMALL, []), self.SMALL)
+
+    def run_main(self, out: str, libc: str, *flags: str) -> tuple[int, str]:
+        """main() on a fake generation (SMALL, no hosted files) with this machine's C library `libc`."""
+        import contextlib
+        import io
+        from unittest import mock
+
+        result = g.Output(hosted={}, small=dict(self.SMALL), report=[])
+        err = io.StringIO()
+        with mock.patch.multiple(g, IMPORT_ERROR=None, version_problems=lambda: [], reproducibility_problems=lambda: [],
+                                 generate=lambda *a, **k: result, this_libc=lambda: libc, update_manifest=lambda *a: None,
+                                 compare_hosted=lambda h: []), contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = g.main(["--llama-cpp", out, "--out", out, "--cache", out, *flags])
+        return code, err.getvalue()
+
+    def committed(self, out: str) -> None:
+        for rel, data in self.SMALL.items():
+            os.makedirs(os.path.dirname(os.path.join(out, rel)) or out, exist_ok=True)
+            with open(os.path.join(out, rel), "wb") as fh:
+                fh.write(b"committed" if rel.startswith("gemma2_swa/llamacpp_") else data)
+
+    def read(self, out: str, rel: str) -> bytes:
+        with open(os.path.join(out, rel), "rb") as fh:
+            return fh.read()
+
+    def test_plain_run_keeps_the_reference_files_elsewhere(self) -> None:
+        with tempfile.TemporaryDirectory() as out:
+            self.committed(out)
+            code, err = self.run_main(out, "glibc 2.39")
+            self.assertEqual(code, 0)
+            self.assertEqual(self.read(out, "gemma2_swa/llamacpp_f16.json"), b"committed")
+            self.assertEqual(self.read(out, "qwen2_gqa/llamacpp_f16.json"), b"qwen")
+            self.assertIn("machine-dependent (reference glibc 2.41, this machine glibc 2.39): left as committed", err)
+
+    def test_plain_run_writes_everything_on_the_reference(self) -> None:
+        with tempfile.TemporaryDirectory() as out:
+            self.committed(out)
+            self.assertEqual(self.run_main(out, g.LLAMACPP_REFERENCE_LIBC)[0], 0)
+            self.assertEqual(self.read(out, "gemma2_swa/llamacpp_f16.json"), b"new-json")
+
+    def test_check_skips_the_reference_files_elsewhere(self) -> None:
+        with tempfile.TemporaryDirectory() as out:
+            self.committed(out)
+            code, err = self.run_main(out, "glibc 2.39", "--check")
+            self.assertEqual(code, 0, err)
+            self.assertIn("machine-dependent (reference glibc 2.41, this machine glibc 2.39): not compared", err)
+
+    def test_check_compares_everything_on_the_reference(self) -> None:
+        with tempfile.TemporaryDirectory() as out:
+            self.committed(out)
+            code, err = self.run_main(out, g.LLAMACPP_REFERENCE_LIBC, "--check")
+            self.assertEqual(code, 1)
+            self.assertIn("llamacpp_f16.json", err)
 
 
 class TorchEnvironmentTest(unittest.TestCase):

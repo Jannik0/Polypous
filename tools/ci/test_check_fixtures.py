@@ -1206,7 +1206,8 @@ class LlmValidationTest(unittest.TestCase):
             shutil.copy(os.path.join(LLM, self.MODEL, name), os.path.join(self.dir, name))
         self.suite = os.path.join(self.llm, "tiny.json")
         shutil.copy(os.path.join(LLM, "tiny.json"), self.suite)
-        self.edit(self.suite, lambda d: d.update(models=[self.MODEL], tokenizers={}))
+        self.edit(self.suite, lambda d: d.update(models=[self.MODEL], tokenizers={},
+                                                 llamacpp_libm=dict(d["llamacpp_libm"], models=[])))
 
     def edit(self, path: str, change) -> None:
         with open(path, encoding="utf-8") as f:
@@ -1298,6 +1299,10 @@ class LlmValidationTest(unittest.TestCase):
     def test_prompt_ids_in_vocabulary(self) -> None:
         self.edit(self.suite, lambda d: d["prompts"][0]["ids"].append(512))
         self.assert_problem("ids in the vocabulary")
+
+    def test_libm_models_are_suite_models(self) -> None:
+        self.edit(self.suite, lambda d: d["llamacpp_libm"].update(models=["nope"]))
+        self.assert_problem("llamacpp_libm must be")
 
 
 class LlmV2ValidationTest(LlmValidationTest):
