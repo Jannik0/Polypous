@@ -122,6 +122,7 @@ upstream state in the [upstream findings register](upstream-findings.md); the ID
   - The M1 exit check confirmed it on Windows and Debian: 16 op cases (in the backend and the runtime tests) and the f32 cases of both end-to-end models (1.5–5.2× the allowed error) fail on `cuda:0`; nothing else does.
   - The M2 exit check (#85) found it in M2's tests too, on both systems and only on `cuda:0` f32: the gradients of `core.matmul` (6 of 6) and `nn.linear` (5 of 5); 3 `matmul` checks of `autodiff_gpu` (`tests/autodiff.rs`); the 3 cases of `training_graphs_match_pytorch_gpu` (two outputs, and a `conv.weight` gradient that flows back through four `nn.linear`s); and the MNIST reference losses (worst 1.98e-3 relative, reported only, testing-strategy.md §3.8). With the M1 cases that makes 9 failing tests; nothing else fails. MNIST still trains to 0.9863 on CUDA.
   - **#150 on Windows (2026-12-22, `a988744`):** the tiny LLM PyTorch comparisons (testing-strategy.md §3.13) fail on `cuda:0` in 26 of 30 cases, with the tolerances unchanged (owner decision, 2026-12-22). All 23 f32-cache cases fail (33–77× the tolerance; one argmax mismatch, `mistral_swa` HF), and so do the 3 f16-cache cases of the HF checkpoints (1.26–1.46×): loaded from HF files, every `nn.linear` runs f32 `matmul`, and its TF32 error of about 2e-2 crosses the f16-cache tolerance (`atol 2e-2`) too. The 4 f16-cache cases of the Q4_K_M GGUF files pass (at most 0.70×): their linear layers run Polypous's quantized kernels, which don't use TF32. The llama.cpp comparisons (f16 cache, their own rules) pass on `cuda:0`, and `polyp generate`'s greedy tokens are the same on `cuda:0` as on the CPU and both Vulkan GPUs.
+  - **#152–#154 on Windows (2026-12-29, `main` `2bd8e2d`):** with all six tiny models, `cuda:0` passes 7 of 54 PyTorch cases and fails 47, each attributed to #64: every f32-cache case and every HF f16-cache case; the quantized f16-cache cases pass (Polypous's own quantized kernels). `gemma2_swa` misses most: 70–143× the tolerance with an f32 cache and 2.9× (1,387 logits over) with its HF f16 cache, against 32–77× and 1.1–1.5× for the other models. Likely, but not verified, because it has 4 layers and a head dim of 128 (2 and 64 for the others), so TF32's rounding accumulates over longer dot products and more layers. Its Vulkan and CPU runs pass everything. A fix of #64 must be checked on `gemma2_swa` in particular. The llama.cpp cases pass on `cuda:0` (30 of 30).
 
 - **Burn 0.22.1 bool bug** in `bool_to_device` across Dispatch backends (M0-1):
   - Burn hands native bool storage to CubeCL, which panics on storage that isn't its own.
@@ -231,8 +232,9 @@ upstream state in the [upstream findings register](upstream-findings.md); the ID
   - A `cuda` build on Windows with no NVIDIA driver installed: approximated with `CUDA_VISIBLE_DEVICES=-1`.
   - The "driver library is not installed" reason on Windows: `nvcuda.dll` can't be hidden without admin rights. It is unit-tested, and verified on Debian.
 - **macOS driver fingerprint:** unknown, so macOS takes the enumerate-only probe path.
-- **Dependabot alerts 1 and 2** (M0-14):
-  - Both concern `zip` 0.6.6 (one critical, one moderate). It enters `Cargo.lock` only through Burn's optional LibTorch backend (`burn-tch` → `tch`/`torch-sys`), which Polypous never compiles: `cargo tree --all-features --target all` doesn't list it.
+- **Dependabot alerts** (owner decision, 2026-12-29: all three are ignored):
+  - **The third alert** (high) concerns `transformers` before 5.25.0: its `transformers serve` HTTP server doesn't enforce the `force_model` pin. `transformers` is only in the Python reference environment (`tools/reference/requirements.txt`, pinned 5.24.1), which never runs `transformers serve`; nothing in Polypous depends on it. The pin is bumped with the next planned regeneration of the reference fixtures (every sidecar records the version, so a bump regenerates them all, partly on the Debian reference machine).
+  - **Alerts 1 and 2** (M0-14) concern `zip` 0.6.6 (one critical, one moderate). It enters `Cargo.lock` only through Burn's optional LibTorch backend (`burn-tch` → `tch`/`torch-sys`), which Polypous never compiles: `cargo tree --all-features --target all` doesn't list it.
   - There's no fix through an update while Burn is pinned at 0.22.1.
   - If cargo-deny starts failing once RustSec publishes the advisories, add a `deny.toml` ignore entry with this reason. The owner decides whether to dismiss the GitHub alerts.
 - **`target/` size:** debug test binaries with `cuda` or `vulkan` are about 1.2 GB each. Plan for 20 GB.
@@ -253,9 +255,6 @@ Specs to refine first: [formats.md](specs/formats.md) (GGUF), [quantization.md](
 graph-ir.md for the transformer ops; runtime.md for sessions and KV caches. M3 starts with the spike #129, which also records the owner's decisions for M3 (D1–D11). Every M3 task is filed on the M3 milestone (#129, #133, #135, #136–#155).
 
 Open items to keep in mind:
-- #153 (step 2 of #152–#154): `polyps/gemma2.polyp` with its tests, run in the cloud on the CPU and
-  lavapipe with the files of `fixtures-llm-tiny-v2` and the reference machine's llama.cpp
-  references; the Windows verification follows.
 - #150 is done (PR 232, PR 233) and verified on Windows (2026-12-22; §2's facade and CLI rows,
   §4's #64 entry). Its one finding, that `polyp devices` didn't print the device ids that
   `--device` takes, is fixed: the table's `ID` column shows them (owner decision, 2026-12-22).
@@ -272,6 +271,7 @@ Open items to keep in mind:
   | Windows, `cuda:0` | 3 of 3 (f64 bound included: 1 − cos ≤ 1.5e-7) | 6.41–6.89 tokens/s | 0.77–0.78 tokens/s | 4.58 GiB in the pools, 5571 MiB in `nvidia-smi` |
   | Windows, Vulkan Iris Xe (information) | 3 of 3 | 5.58 tokens/s | 0.17 tokens/s | 4.58 GiB in the pools |
   | Windows, Vulkan RTX 3060 | **0 of 3: out of device memory** for `output.weight` (430,940,160 bytes) with 4.17 GiB in use (#239), reported at the first `generate` as `backend` (#240) | | | |
+  | Debian reference machine, CPU (`e71c375`, 2026-12-29) | 3 of 3 | 9.18 tokens/s | 4.51 tokens/s | 4.48 GiB peak resident |
   | Windows, Vulkan RTX 3060, PR 244 (`e6171ab`, 2026-12-29) | 3 of 3 (32 of 32 tokens, f64 bound held) | | | 4.58 GiB in the pools, `nvidia-smi` peak 5,526 MiB on a 620 MiB baseline (the full run: 4,920,221,696 B reserved after the load, peak 5,957 MiB on a 790–820 MiB baseline) |
 
   Every passing device has all 32 tokens of every prompt identical to llama.cpp, first-step
@@ -282,9 +282,12 @@ Open items to keep in mind:
   2.6× the tolerance). With every GPU in one process, a Vulkan device was lost after the RTX
   3060's run, wgpu panicked in a background thread and the test hung (#241); with each device in
   its own process this didn't happen, and no TDR was logged. GPU decoding is slower than the CPU's
-  (#242, M4). Not run yet: the Debian CPU run, the 8B HF validation (gated, Debian), and the
-  regular GPU command with `--no-fail-fast` (the first run stopped after the first failing test
-  binary, the known #64 cases of `llm_tiny`). #239, #240 and #241 block #155; PR 244 fixes #239
+  (#242, M4). **On Debian (2026-12-29, `e71c375`):** the 8B passes on the CPU (table above), the 8B's
+  HF weight map from the publisher's repository is valid (`llm_llama3_8b_hf_weights_validate`: 291
+  tensors mapped, 0 unmapped, 16.06 GB of BF16), and Llama-3.2-1B passes on the CPU (worst 0.48 of
+  the tolerance); `--ignored llm` runs exactly these three tests. Not run yet: the regular GPU
+  command with `--no-fail-fast` (the first run stopped after the first failing test binary, the
+  known #64 cases of `llm_tiny`). #239, #240 and #241 block #155; PR 244 fixes #239
   and #240, so #241 remains.
 - #239 and #240, fixed by PR 244 (owner decision, 2026-12-29: no step 2). **The 8B now passes on
   every GPU of the reference machine**: `cuda:0`, the Vulkan RTX 3060 and the Iris Xe (information).
@@ -305,18 +308,15 @@ Open items to keep in mind:
   the real `BufferTooBig` as out of memory on `cuda:0` and the Iris Xe. A real driver out-of-memory
   at load wasn't reached on real hardware (the 8B fits now), so that path is tested only with the
   test-only limit.
-- #152 step 2: `polyps/qwen2.polyp` (Qwen2 and Qwen2.5, polyp-format.md §9.6) is a built-in;
-  `qwen2_gqa` passes its 8 PyTorch and 5 llama.cpp cases on the CPU and on lavapipe in a cloud
-  session (2026-12-23 with the v2 files generated locally, and 2026-12-29 with them fetched from the
-  release `fixtures-llm-tiny-v2`, byte-identical), and `polyp validate --weights` on its files and on
-  the Qwen2 vocabulary fixtures. CI fetches the release and runs these cases. Waits for the Windows
-  run (`cuda:0`, both Vulkan GPUs).
-- #154 (Phi-3, step 2): `polyps/phi3.polyp`, a built-in, with tests against `phi3_fused`
-  (`polypous-polyp` `tests/phi3.rs`, `llm_tiny.rs`, `llm_tiny_llamacpp.rs`, `polyp validate`). In a
-  cloud session with the v2 files of the release `fixtures-llm-tiny-v2` (29 assets): all 8 PyTorch
-  and 5 llama.cpp cases pass on the CPU and on lavapipe; the long-context configs fail as
-  `UnsupportedModel`. CI fetches the files and runs the `phi3_fused` cases. Not yet run: the
-  Windows GPUs.
+- #152, #153 and #154 are done: `polyps/qwen2.polyp` (PR 246), `polyps/gemma2.polyp` (PR 247) and
+  `polyps/phi3.polyp` (PR 249) are built-ins, with the tiny models `qwen2_gqa`, `gemma2_swa` and
+  `phi3_fused` of PR 245 on the release `fixtures-llm-tiny-v2` (29 assets; created by the Debian
+  reference machine, whose `gemma2_swa` llama.cpp references are authoritative, owner decision on
+  #153). **Verified on Windows (2026-12-29, `main` `2bd8e2d`):** all six tiny models pass every case
+  on the CPU and both Vulkan GPUs (54 PyTorch and 30 llama.cpp cases per GPU); on `cuda:0` the
+  llama.cpp cases pass (30 of 30) and 47 of 54 PyTorch cases fail through #64 (§4). `polyp
+  validate --weights` reports all three definitions valid on their tiny files. Open: string arrays
+  for transformers' `layer_types` (#248), five op fixtures that don't reproduce on Debian (#254).
 - #64 (CUDA f32 `matmul`): a Burn upgrade task once Burn ships the precision switch. M3's exit
   compares greedy tokens within a documented logit tolerance on CUDA too, so check early which of its
   paths run f32 `matmul` on CUDA.

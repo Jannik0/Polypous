@@ -294,6 +294,7 @@ CI log when a report doesn't match).
   - Refresh `PATH` before `cargo`: `$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")`.
   - Piping `cargo` into `Select-Object -First N` cuts the pipeline short and distorts the exit code. Write logs to a file instead.
   - Windows PowerShell 5.1 writes `*>` redirections as UTF-16 and wraps stderr lines. Capture logs with `cmd /c "… > log 2>&1"`.
+  - In `cmd /c "a && b > log 2>&1"`, cmd redirects only the last command. For a chain, group it: `cmd /c "(a && b) > log 2>&1"`.
 - **Debian:** the local user can't read the kernel log; `sudo journalctl -k --since "…"` needs the
   owner. An empty result is only evidence if kernel logging works on that boot
   (`sudo journalctl -k -b | tail`). `uv` and the pinned Python 3.14 may be missing; then say so.
@@ -396,7 +397,7 @@ out of it:
   description or the spec. Small choices the lead can make itself are listed under "Decisions".
 - Don't start sessions, file issues outside the task's needs, or change the roadmap without being
   asked (ONNX import stays under "Later", owner decision in M1).
-- Dependabot alerts 1 and 2 stay open until Burn fixes them (status.md §4).
+- Dependabot alerts: all three open ones are ignored (owner decision, 2026-12-29; status.md §4).
 - **M2:**
   - No technical debt carried into the next milestone (§8.6).
   - Final exit checks by fresh, independent local workers (§8.6).
