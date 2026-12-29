@@ -17,7 +17,9 @@ All notable changes to Polypous are documented here. The format follows
   reference commit on the new release `fixtures-llm-tiny-v2`, with PyTorch f64 and llama.cpp
   references in `fixtures/small/llm/`, and two Phi-3 configs with long-context RoPE (`longrope`,
   `su`). The v1 models, their files and their release are unchanged. `tiny.json` gains `tokenizers`
-  (the new tokenizers and their prompt ids).
+  (the new tokenizers and their prompt ids) and `llamacpp_libm`: llama.cpp references of models
+  whose llama.cpp graph evaluates tanh (`gemma2_swa`'s) depend on the C library and are written
+  and compared only on the reference machine's (glibc 2.41).
 - The M3 exit tests (#151 part B, testing-strategy.md §3.13, §3.16; `#[ignore = "llm"]`, named
   `llm_*`): Llama-3-8B-Instruct Q4_K_M against llama.cpp and its f64 reference on the CPU and every
   GPU (`crates/polypous/tests/llama3_8b.rs`, with tokens/s and peak memory), the 8B from its HF

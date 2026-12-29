@@ -231,7 +231,9 @@ themselves (testing-strategy.md §3.13) and refuse to run if the shell sets `ATE
 `MKL_CBWR`, `OMP_NUM_THREADS` or `MKL_NUM_THREADS` to other values. Measured in the cloud (4 vCPU,
 16 GB) for all six models: about 3.5 minutes after llama.cpp's first build (about 3.5 minutes on its
 own), peak 720 MiB resident; it trains the v2 models' SentencePiece tokenizers with the pinned
-`sentencepiece` itself.
+`sentencepiece` itself. `gemma2_swa`'s llama.cpp references depend on the C library's tanhf and
+are written and compared only on the reference machine's (glibc 2.41, Debian 13): elsewhere the
+generator leaves them as committed and `--check` doesn't compare them (testing-strategy.md §3.13).
 
 `gen_llama3_8b_ref.py` (the M3 exit reference, testing-strategy.md §3.16) uses the same llama.cpp
 build and PyTorch configuration, and the model file of the manifest entry

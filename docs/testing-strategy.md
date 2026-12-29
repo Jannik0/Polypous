@@ -1110,7 +1110,8 @@ PyTorch cases: every format with an f32 cache (the strict check of each file), a
   models' tokenizers by name, each with `models`, `files` (SHA-256), `vocab_size`, `bos`, `eos`,
   `add_bos`, `special_tokens`, `gguf_model`, `gguf_pre`, `training` and `prompt_ids` by prompt
   name). `tokenizer` and `prompts[].ids` are the suite tokenizer's, which every model not listed
-  in `tokenizers` uses; a model's cases use its tokenizer's ids. The v1 keys are unchanged.
+  in `tokenizers` uses; a model's cases use its tokenizer's ids. Then `llamacpp_libm`
+  (`reference_libc`, the libm-dependent `models`, the `rule`; below). The v1 keys are unchanged.
 - `model.json`: `schema_version`, `model`, `description`, `architecture`, `config`, `init`, `files`,
   `gguf` (per format: `file`, `command`, `type_counts`, `tensor_types`), `release`, `generator`,
   `versions`.
@@ -1269,6 +1270,27 @@ a tolerance), with the same tokens. **Nothing in `tiny.json` depends on the mach
 llama.cpp record holds the commit, the CMake flags and the program, not the compiler's version
 string (which the generator prints; gcc 13 and 14 gave the same bytes), and every other field comes
 from the generator's constants or from hashes of reproducible files.
+
+**llama.cpp references that depend on the C library** (`tiny.json`'s `llamacpp_libm`; owner decision
+of 2026-12-29 on PR 245, from #129 D4: the Debian reference machine is authoritative for the
+llama.cpp references). The Debian reproduction of the v2 models matched every file but
+`gemma2_swa`'s 10 llama.cpp files (`llamacpp_{f16,q8_0,q4_k_m,q5_k_m,q6_k}.{json,safetensors}`).
+Every Qwen2 and Phi-3 file, every Gemma 2 PyTorch file and all 56 model files were the same, and
+Debian regenerated the 10 byte for byte twice. Against the first files (cloud) the logits differ by
+3.4e-3 (F16), 9.5e-7 (Q8_0), 0.17 (Q4_K_M), 0.19 (Q5_K_M, where `medium`'s tokens differ) and 0.24
+(Q6_K, where `long`'s differ); in the JSON only `top_k_margin` values differ. The likely cause, **not
+verified**: `gemma2_swa` is the only model whose llama.cpp graph evaluates tanh (both softcaps, and
+ggml's GELU table, which is filled with tanhf values), ggml takes tanhf from the C library, and the
+cloud's (Ubuntu 24.04, glibc 2.39) and the reference machine's (Debian 13, glibc 2.41) round it
+differently (glibc 2.41's tanhf is believed to be correctly rounded). So the generator marks a
+model's llama.cpp cases as machine-dependent by a property of the model (`libm_dependent`: a
+softcap or the tanh GELU in llama.cpp's graph) and **writes and compares them only on the reference
+C library** (`LLAMACPP_REFERENCE_LIBC`, `glibc 2.41`, recorded in `tiny.json`). On any other C
+library a plain run keeps the committed files (or writes none) and says so, and `--check` reports
+each as `machine-dependent (reference glibc 2.41, this machine <libc>): not compared`; everything
+else is written and compared as before. `gemma2_swa`'s 10 llama.cpp files are therefore regenerated
+only on the reference machine. Its PyTorch references and the GGUF files don't depend on the C
+library (PyTorch's pinned kernels, matched on both machines).
 
 **Regenerating and hosting.**
 

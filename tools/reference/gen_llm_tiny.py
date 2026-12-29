@@ -209,6 +209,7 @@ class ModelSpec:
     final_softcap: float | None = None
     gguf_window: bool = False  # the GGUF files keep the sliding window (llama.cpp's gemma2 does)
     gguf_notes: str = ""  # what the GGUF files can't carry, for the GGUF cases' notes
+    activation: str = "silu"  # the MLP's activation (transformers' name)
 
 
 MODELS = (
@@ -269,7 +270,7 @@ MODELS = (
         rope={"rope_type": "default", "rope_theta": 10000.0}, tied=True, sliding_window=8,
         release="fixtures-llm-tiny-v2", tokenizer="gemma2", embed_std=0.016, norm_offset=True,
         final_norm_range=(12.0, 20.0), qk_gain=1.5, query_pre_attn_scalar=96, attn_softcap=10.0, final_softcap=30.0,
-        gguf_window=True,
+        gguf_window=True, activation="gelu_pytorch_tanh",
         gguf_notes="the GGUF file has no query_pre_attn_scalar (llama.cpp's converter doesn't write it): the "
                    "reference scales the queries by 1/sqrt(head_dim) as llama.cpp does for every Gemma 2 model "
                    "but the 46-layer one (graph-ir.md 3.4, scale)",
@@ -324,6 +325,60 @@ LLAMACPP_RULES = {
     "quant": {"gap_threshold": 4.0, "cosine_min": 0.995, "top_k": 5},
 }
 MIN_DISTINCT_TOKENS = 10  # the generator refuses a model whose greedy output is more repetitive
+
+# llama.cpp outputs that depend on the C library (owner decision of 2026-12-29 on PR 245; #129 D4:
+# the Debian reference machine is authoritative for the llama.cpp references). ggml's CPU backend
+# computes tanh with the C library's tanhf (the softcaps; the f16 GELU table is filled from
+# tanhf), and C libraries round it differently: gemma2_swa's llama.cpp references from the cloud
+# (Ubuntu 24.04, glibc 2.39) and the reference machine (Debian 13, glibc 2.41) differ (F16 logits
+# by 3.4e-3, Q4_K_M to Q6_K by up to 0.24), every other output is the same on both. The likely
+# cause, not verified, is glibc 2.41's correctly rounded tanhf. So the llama.cpp cases of a model
+# whose llama.cpp graph evaluates tanh (`libm_dependent`) are written and compared only on this C
+# library; elsewhere a plain run keeps the committed files and `--check` doesn't compare them.
+LLAMACPP_REFERENCE_LIBC = "glibc 2.41"
+TANH_ACTIVATIONS = ("gelu_pytorch_tanh",)  # ggml's GELU is the tanh form, through a table of tanhf values
+
+
+def libm_dependent(spec: ModelSpec) -> bool:
+    """Whether llama.cpp's CPU graph for the model evaluates tanh (a softcap or the tanh GELU)."""
+    return spec.attn_softcap is not None or spec.final_softcap is not None or spec.activation in TANH_ACTIVATIONS
+
+
+def this_libc() -> str:
+    """The C library of this machine as `<name> <version>` (`platform.libc_ver`)."""
+    name, version = platform.libc_ver()
+    return f"{name} {version}".strip() or "unknown"
+
+
+def held_files(small: dict[str, Any], libc: str) -> list[str]:
+    """The generated fixtures this machine may not write or compare: the llama.cpp cases of the
+    libm-dependent models, unless the machine has the reference C library."""
+    if libc == LLAMACPP_REFERENCE_LIBC:
+        return []
+    models = {m.name for m in MODELS if libm_dependent(m)}
+    return sorted(rel for rel in small if rel.split("/")[0] in models and rel.split("/")[-1].startswith("llamacpp_"))
+
+
+def keep_committed(out: str, small: dict[str, bytes], held: list[str]) -> dict[str, bytes]:
+    """`small` with each held file replaced by the committed one in `out` (dropped if there is
+    none): what a plain run writes and what `--check` compares against on another C library."""
+    kept = {rel: data for rel, data in small.items() if rel not in held}
+    for rel in held:
+        path = os.path.join(out, rel)
+        if os.path.isfile(path):
+            with open(path, "rb") as fh:
+                kept[rel] = fh.read()
+    return kept
+
+
+def libm_record() -> dict[str, Any]:
+    """What tiny.json records of the C-library rule (the same on every machine)."""
+    return {
+        "reference_libc": LLAMACPP_REFERENCE_LIBC,
+        "models": [m.name for m in MODELS if libm_dependent(m)],
+        "rule": "the llama.cpp cases of models whose llama.cpp graph evaluates tanh (a softcap or the tanh GELU) "
+                "depend on the C library's tanhf; they are written and compared only on reference_libc",
+    }
 
 
 def sha256_hex(data: bytes) -> str:
@@ -712,7 +767,7 @@ def hf_config_v2(spec: ModelSpec, rope: dict[str, Any] | None = None, max_positi
                                        sliding_window=None)
     if spec.arch == "Gemma2ForCausalLM":
         return transformers.Gemma2Config(
-            **common, head_dim=spec.head_dim, hidden_activation="gelu_pytorch_tanh", query_pre_attn_scalar=spec.query_pre_attn_scalar,
+            **common, head_dim=spec.head_dim, hidden_activation=spec.activation, query_pre_attn_scalar=spec.query_pre_attn_scalar,
             sliding_window=spec.sliding_window, attn_logit_softcapping=spec.attn_softcap,
             final_logit_softcapping=spec.final_softcap, pad_token_id=special["<pad>"], eos_token_id=special["<eos>"],
             bos_token_id=special["<bos>"])
@@ -1522,6 +1577,7 @@ def suite_sidecar(tok_files: dict[str, bytes], prompt_ids: dict[str, list[int]],
         "generator": GENERATOR,
         "versions": versions,
         "tokenizers": others,
+        "llamacpp_libm": libm_record(),
     }
 
 
@@ -1921,20 +1977,31 @@ def main(argv: list[str] | None = None) -> int:
     result = generate(args.cache, llama, args.torch_only, args.report)
     for line in result.report if (args.report or not args.check) else []:
         print(line)
+    libc = this_libc()
+    held = held_files(result.small, libc)
+    note = f"machine-dependent (reference {LLAMACPP_REFERENCE_LIBC}, this machine {libc})"
     if not args.check:
+        small = keep_committed(args.out, result.small, held)
+        for rel in held:
+            print(f"{os.path.join(args.out, rel)}: {note}: "
+                  + ("left as committed" if rel in small else "not written (none committed)"), file=sys.stderr)
         if os.path.isdir(args.out):
             shutil.rmtree(args.out)
-        for rel, data in result.small.items():
+        for rel, data in small.items():
             write_bytes(os.path.join(args.out, rel), data)
         for rel, data in result.hosted.items():
             write_bytes(os.path.join(args.cache, rel), data)
         update_manifest(DEFAULT_MANIFEST, manifest_entries(result.hosted))
-        print(f"wrote {len(result.small)} files to {args.out} and {len(result.hosted)} model files to "
+        print(f"wrote {len(small) - len([r for r in held if r in small])} files to {args.out}"
+              + (f" (and kept {len([r for r in held if r in small])} machine-dependent ones)" if held else "")
+              + f" and {len(result.hosted)} model files to "
               f"{os.path.join(args.cache, CACHE_DIR)}; updated the llm-tiny-* entries of {DEFAULT_MANIFEST}")
         stage(args.stage, result.hosted)
         return 0
+    for rel in held:
+        print(f"{os.path.join(args.out, rel)}: {note}: not compared", file=sys.stderr)
     with tempfile.TemporaryDirectory() as tmp:
-        for rel, data in result.small.items():
+        for rel, data in keep_committed(args.out, result.small, held).items():
             write_bytes(os.path.join(tmp, rel), data)
         if args.torch_only:  # the llama.cpp references were not regenerated: compare the rest only
             for rel in fixturelib.list_files(args.out):
@@ -1948,6 +2015,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(problems)} problem(s); run python {GENERATOR} --llama-cpp <dir> and commit the result", file=sys.stderr)
         return 1
     skipped = " (llama.cpp references not regenerated: --torch-only)" if args.torch_only else ""
+    if held and not args.torch_only:
+        skipped += f" ({len(held)} {note} files not compared)"
     print(f"ok: {len(result.small)} files match {args.out}, {len(result.hosted)} model files match the manifest{skipped}")
     stage(args.stage, result.hosted)
     return 0

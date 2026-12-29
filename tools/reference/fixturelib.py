@@ -1195,6 +1195,7 @@ LLM_MODEL = "model.json"
 LLM_SUITE_KEYS = (
     "schema_version", "description", "models", "formats", "tokenizer", "prompts", "n_predict",
     "torch_tolerances", "llamacpp_rules", "llama_cpp", "torch_config", "generator", "versions", "tokenizers",
+    "llamacpp_libm",
 )
 # A tokenizer of `tokenizers` (the models of fixtures-llm-tiny-v2 that don't use the suite's).
 LLM_TOKENIZER_KEYS = (
@@ -1263,6 +1264,11 @@ def _llm_suite(path: str) -> tuple[dict[str, Any] | None, list[str]]:
     if not ok:
         problems.append(f"{path}: prompts must be a non-empty list of {{name, text, ids}} with ids in the vocabulary")
     problems += _llm_tokenizers(path, suite)
+    libm = suite["llamacpp_libm"]
+    if not (isinstance(libm, dict) and list(libm) == ["reference_libc", "models", "rule"]
+            and isinstance(libm["reference_libc"], str) and libm["reference_libc"] and isinstance(libm["rule"], str)
+            and isinstance(libm["models"], list) and all(m in (models or []) for m in libm["models"])):
+        problems.append(f"{path}: llamacpp_libm must be {{reference_libc, models (of the suite), rule}}")
     tols = suite["torch_tolerances"]
     if not (isinstance(tols, dict) and list(tols) == list(LLM_KV_CACHES)):
         problems.append(f"{path}: torch_tolerances must have the keys {list(LLM_KV_CACHES)}")
