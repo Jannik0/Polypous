@@ -252,6 +252,7 @@ pub(crate) fn tensor_kind(e: &TensorError) -> TrainErrorKind {
         }
         TensorError::DeviceUnavailable { .. } => TrainErrorKind::BackendUnavailable,
         TensorError::Backend { .. } => TrainErrorKind::Backend,
+        TensorError::OutOfMemory { .. } => TrainErrorKind::OutOfMemory,
         _ => TrainErrorKind::Internal,
     }
 }

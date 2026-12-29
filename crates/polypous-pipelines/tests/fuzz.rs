@@ -1,7 +1,7 @@
 //! Fuzz-style robustness tests (`docs/testing-strategy.md` §1, "Fuzz / robustness"): malformed or
 //! hostile GGUF tokenizer metadata and `tokenizer.json` files give a [`TokenizerError`] or a
 //! working tokenizer, never a panic; a built tokenizer encodes and decodes random input without
-//! panicking (`docs/specs/pipelines.md` §2.3, CLAUDE.md "No panics on untrusted input").
+//! panicking (`docs/specs/pipelines.md` §2.3, AGENTS.md "No panics on untrusted input").
 //!
 //! Deterministic (fixed seeds, own PRNG). The short loops run in CI; the long ones are `#[ignore]`
 //! (named `long_fuzz_*`, which the lavapipe job skips):
