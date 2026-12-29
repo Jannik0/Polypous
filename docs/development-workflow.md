@@ -282,6 +282,11 @@ CI log when a report doesn't match).
   - **Not available in cloud sessions:** a `cuda` build (the LLVM bundle download fails on the
     proxy's certificate), CodeQL alert lists (HTTP 403; the CodeQL check result is enough), and
     `gh` GraphQL commands. The GitHub MCP server sometimes disconnects for a while; wait and retry.
+  - **Lavapipe crashing with SIGILL after a machine change** (M3-14): Mesa's on-disk shader cache
+    (`~/.cache/mesa_shader_cache`) can hold machine code compiled for another CPU when a cloud
+    session's home directory moves to a new VM. Move it aside (`mv ~/.cache/mesa_shader_cache
+    ~/.cache/mesa_shader_cache.old`) or set `MESA_SHADER_CACHE_DISABLE=true`, then rerun. CI isn't
+    affected.
   - **CI:** the macOS job sometimes gets no runner and is cancelled after 15 minutes; rerun it once.
     Cargo-deny occasionally fails on a Docker pull; rerun it.
 - **Safety checks:** auto-mode safety checks can block destructive git operations (deleting a remote branch, force pushes) and file deletions inside scripts. Don't work around them; ask the owner.
