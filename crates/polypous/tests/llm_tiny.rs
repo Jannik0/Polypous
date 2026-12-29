@@ -1,12 +1,14 @@
 //! The tiny LLM test models against their PyTorch f64 references (testing-strategy.md §3.13,
-//! "Against a PyTorch case"; issue #150): every model (`llama_mha`, `llama_gqa`, `mistral_swa`,
-//! `phi3_fused`), every PyTorch case (GGUF F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K and HF, with the f32 and
-//! f16 KV caches the fixtures have), loaded with `Engine::load` (compute dtype `f32`, the case's
-//! cache dtype) through the built-in definitions. `mistral_swa`'s GGUF files are loaded twice:
-//! through `llama.polyp` (by `match`) and through `mistral.polyp` (chosen by id), both full
-//! attention (polyp-format.md §9.6). `llama_gqa`'s GGUF files carry `rope_freqs.weight`, so they
-//! test the `freq_factors` path (PR 157); its HF checkpoint tests `ntk_by_parts`. `phi3_fused`
-//! (#154) loads through `phi3.polyp`, and its long-context RoPE configs fail as `UnsupportedModel`.
+//! "Against a PyTorch case"; issue #150): every model (`llama_mha`, `llama_gqa`, `mistral_swa`),
+//! every PyTorch case (GGUF F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K and HF, with the f32 and f16 KV
+//! caches the fixtures have), loaded with `Engine::load` (compute dtype `f32`, the case's cache
+//! dtype) through the built-in definitions. `mistral_swa`'s GGUF files are loaded twice: through
+//! `llama.polyp` (by `match`) and through `mistral.polyp` (chosen by id), both full attention
+//! (polyp-format.md §9.6). `llama_gqa`'s GGUF files carry `rope_freqs.weight`, so they test the
+//! `freq_factors` path (PR 157); its HF checkpoint tests `ntk_by_parts`. `qwen2_gqa` (#152) loads
+//! through `qwen2.polyp` from both sources (the q/k/v biases, `rotate_half` RoPE from GGUF too)
+//! with its own tokenizer's prompt ids (no BOS). `phi3_fused` (#154) loads through `phi3.polyp`,
+//! and its long-context RoPE configs fail as `UnsupportedModel`.
 //!
 //! Per prompt, through `Model::run` with the KV caches given as values:
 //! - the prompt as one prefill, then the reference's tokens fed one at a time (31 teacher-forced
@@ -38,7 +40,13 @@ use polypous::{
 };
 use serde_json::{Value, json};
 
-const MODELS: [&str; 4] = ["llama_mha", "llama_gqa", "mistral_swa", "phi3_fused"];
+const MODELS: [&str; 5] = [
+    "llama_mha",
+    "llama_gqa",
+    "mistral_swa",
+    "qwen2_gqa",
+    "phi3_fused",
+];
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -46,6 +54,39 @@ fn root() -> PathBuf {
 
 fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// The prompt's ids for `model`: its own tokenizer's (`tiny.json`'s `tokenizers.<name>`, the v2
+/// models) or the suite tokenizer's.
+fn prompt_ids(suite: &Value, model: &str, prompt: &str) -> Vec<i64> {
+    let own = suite["tokenizers"].as_object().and_then(|t| {
+        t.values()
+            .find(|t| t["models"].as_array().unwrap().iter().any(|m| m == model))
+    });
+    let ids = match own {
+        Some(t) => &t["prompt_ids"][prompt],
+        None => &suite["prompts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["name"] == prompt)
+            .unwrap()["ids"],
+    };
+    ids.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect()
+}
+
+/// The definition that `match` selects for `model`'s file (`hf`: its HF directory).
+fn matched_definition(model: &str, hf: bool) -> &'static str {
+    match model {
+        "mistral_swa" if hf => "polypous.mistral",
+        "qwen2_gqa" => "polypous.qwen2",
+        "phi3_fused" => "polypous.phi3",
+        _ => "polypous.llama",
+    }
 }
 
 /// One prompt of a PyTorch case.
@@ -68,38 +109,6 @@ struct Case {
     atol: f64,
     rtol: f64,
     prompts: Vec<Prompt>,
-}
-
-/// The ids of prompt `name` for `model`: its own tokenizer's (`tiny.json`'s `tokenizers`, the v2
-/// models), else the suite tokenizer's.
-fn prompt_ids(suite: &Value, model: &str, name: &str) -> Vec<i64> {
-    let own = suite["tokenizers"].as_object().and_then(|t| {
-        t.values()
-            .find(|t| t["models"].as_array().unwrap().iter().any(|m| m == model))
-    });
-    let ids = match own {
-        Some(t) => &t["prompt_ids"][name],
-        None => &suite["prompts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|q| q["name"] == name)
-            .unwrap()["ids"],
-    };
-    ids.as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_i64().unwrap())
-        .collect()
-}
-
-/// The definition `match` selects for a model's file or HF directory (polyp-format.md §9.6).
-fn matched_definition(model: &str, hf: bool) -> &'static str {
-    match model {
-        "mistral_swa" if hf => "polypous.mistral",
-        "phi3_fused" => "polypous.phi3",
-        _ => "polypous.llama",
-    }
 }
 
 /// Every PyTorch case of every model; a model whose files aren't fetched prints a `SKIPPED`
@@ -481,9 +490,15 @@ fn mistral_swa_matches_pytorch_on_the_cpu() {
 }
 
 #[test]
-fn phi3_fused_matches_pytorch_on_the_cpu() {
+fn qwen2_gqa_matches_pytorch_on_the_cpu() {
     let engine = cpu_engine();
     run_all(&engine, &engine.devices(), &MODELS[3..4]);
+}
+
+#[test]
+fn phi3_fused_matches_pytorch_on_the_cpu() {
+    let engine = cpu_engine();
+    run_all(&engine, &engine.devices(), &MODELS[4..5]);
 }
 
 /// #129 D7: `phi3_fused`'s HF directory with `config_longrope.json` or `config_su.json`
