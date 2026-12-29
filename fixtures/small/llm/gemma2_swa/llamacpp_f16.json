@@ -16,7 +16,7 @@
       "tokens": "tokens_short",
       "gaps": "gaps_short",
       "robust_tokens": 32,
-      "top_k_margin": 0.033226,
+      "top_k_margin": 0.031605,
       "compare_top_k": true
     },
     {
@@ -26,7 +26,7 @@
       "tokens": "tokens_medium",
       "gaps": "gaps_medium",
       "robust_tokens": 32,
-      "top_k_margin": 0.248634,
+      "top_k_margin": 0.247739,
       "compare_top_k": true
     },
     {
@@ -36,7 +36,7 @@
       "tokens": "tokens_long",
       "gaps": "gaps_long",
       "robust_tokens": 32,
-      "top_k_margin": 0.033623,
+      "top_k_margin": 0.032808,
       "compare_top_k": true
     }
   ],
