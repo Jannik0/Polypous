@@ -388,8 +388,8 @@ pub enum LoadStage {
 ///
 /// JSON: `{"event": "stage_started", "stage": "open_source"}`, `{"event":
 /// "definition_selected", "id", "version", "origin", "file", "score"}`, `{"event": "warning",
-/// "code", "message", "tensor"}`, `{"event": "weights_progress", "params_done", "params_total",
-/// "bytes_done", "bytes_total"}`, `{"event": "loaded", "info": ModelInfo}`. Readers must accept
+/// "code", "message", "tensor"}`, `{"event": "weights_progress", "param", "tensor", "params_done",
+/// "params_total", "bytes_done", "bytes_total"}`, `{"event": "loaded", "info": ModelInfo}`. Readers must accept
 /// new events and fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -426,6 +426,14 @@ pub enum LoadEvent {
     },
     /// A param is on the device.
     WeightsProgress {
+        /// The param just uploaded (or skipped as unused), as the graph names it (empty when
+        /// read from JSON that has no `param`).
+        #[serde(default)]
+        param: String,
+        /// The model file's tensor that holds it (the name a load error's `context.tensor`
+        /// gives), or null.
+        #[serde(default)]
+        tensor: Option<String>,
         /// Params uploaded (or skipped as unused) so far.
         params_done: u64,
         /// Declared params.
@@ -752,7 +760,12 @@ impl Engine {
             if progress_error.borrow().is_some() {
                 return;
             }
+            let tensor = map
+                .and_then(|m| m.entries.iter().find(|e| e.param == p.param))
+                .map(|e| e.tensor.clone());
             if let Err(e) = emit(LoadEvent::WeightsProgress {
+                param: p.param.to_owned(),
+                tensor,
                 params_done: p.index as u64 + 1,
                 params_total: p.count as u64,
                 bytes_done: p.bytes_done,

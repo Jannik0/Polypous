@@ -16,10 +16,13 @@
 //! (load time, prefill and decode tokens/s, memory) and a `SUMMARY` line (`--nocapture`).
 //!
 //! `cpu` runs in `llm_llama3_8b_matches_llama_cpp_on_the_cpu`. With the `cuda` or `vulkan`
-//! feature, `llm_llama3_8b_matches_llama_cpp_on_gpus` covers every available GPU device: `cuda:0`
+//! feature, `llm_llama3_8b_matches_llama_cpp_on_gpus` covers every available GPU device, each in
+//! its own child process (the test binary re-run with `POLYPOUS_LLM_CHILD_DEVICE`; #239): `cuda:0`
 //! keeps the same checks (a failure there prints its worst value and is attributed to #64, and
 //! fails the test); an integrated GPU (the reference machine's Iris Xe, #129 D3) is information
-//! only. One model at a time: each device's model is closed before the next opens.
+//! only. A child that hangs is stopped after its timeout and fails its device.
+//! `llm_llama3_8b_memory_diagnostic_on_gpus` prints the device-memory diagnostic of #239 (its
+//! `MEMORY` lines, testing-strategy.md §3.16).
 //!
 //! The model (4.9 GB): `python tools/reference/fetch_fixtures.py tokenizer-llama3-model.gguf`.
 //! Without it the tests **fail** (#151 D4). All tests here are `#[ignore = "llm"]` and named
@@ -407,15 +410,67 @@ fn llm_llama3_8b_matches_llama_cpp_on_the_cpu() {
     run_all(&engine, &engine.devices());
 }
 
-/// Every available CUDA and Vulkan device (no software rasterizers).
+/// A child's timeout in the GPU tests (testing-strategy.md §3.16, "One process per device"): the
+/// slowest device of the Windows runs, the Iris Xe at 0.17 decode tokens/s (docs/status.md), needs
+/// about 12 min for the 3 prompts; 40 min is about 3 times that.
+#[cfg(any(feature = "vulkan", feature = "cuda", feature = "metal"))]
+const GPU_CHILD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(40 * 60);
+
+/// Every available CUDA and Vulkan device (no software rasterizers), each in its own child
+/// process (#239): the parent lists the devices, a child runs one.
 #[cfg(any(feature = "vulkan", feature = "cuda", feature = "metal"))]
 #[test]
 #[ignore = "llm"]
 fn llm_llama3_8b_matches_llama_cpp_on_gpus() {
-    let _one = one_model_at_a_time();
+    const NAME: &str = "llm_llama3_8b_matches_llama_cpp_on_gpus";
     suite().unwrap_or_else(|e| panic!("{e}"));
+    if let Some(device) = child_device() {
+        run_all(&engine_for(&device), &[device]);
+        return;
+    }
+    let _one = one_model_at_a_time();
     let (engine, devices) = gpu_engine("llm-llama3-8b-gpu");
-    run_all(&engine, &devices);
+    drop(engine);
+    let children = run_in_children(NAME, &devices, child_timeout(GPU_CHILD_TIMEOUT));
+    assert_children("llama3_8b", &children);
+}
+
+/// The device-memory diagnostic of #239 (testing-strategy.md §3.16, "The memory diagnostic") on
+/// every available GPU device, each in its own child process: the 8B loaded as the exit test
+/// loads it (f32 compute, f16 KV cache), the pool totals after every param's upload, every pool
+/// after the load, the first prompt's prefill and its first decode step. Memory that runs out is
+/// reported (`MEMORY_ERROR`), not a failure; only a child that crashes or hangs fails.
+#[cfg(any(feature = "vulkan", feature = "cuda", feature = "metal"))]
+#[test]
+#[ignore = "llm"]
+fn llm_llama3_8b_memory_diagnostic_on_gpus() {
+    const NAME: &str = "llm_llama3_8b_memory_diagnostic_on_gpus";
+    let suite = suite().unwrap_or_else(|e| panic!("{e}"));
+    if let Some(device) = child_device() {
+        let mut options = LoadOptions::default();
+        options.compute_dtype = ComputeDtype::F32;
+        options.kv_cache_dtype = KvCacheDtype::F16;
+        memory_diagnostic(
+            &engine_for(&device),
+            &device,
+            ModelSource::path(&suite.file),
+            options,
+            &suite.cases[0].text,
+            suite.n_ctx,
+        );
+        return;
+    }
+    let _one = one_model_at_a_time();
+    let (engine, devices) = gpu_engine("llm-llama3-8b-memory");
+    drop(engine);
+    // One prompt's prefill and one decode step after the load: a few minutes on the slowest
+    // device; 20 min leaves room for a slow load.
+    let children = run_in_children(
+        NAME,
+        &devices,
+        child_timeout(std::time::Duration::from_secs(20 * 60)),
+    );
+    assert_children("llama3_8b memory diagnostic", &children);
 }
 
 /// The 8B from the publisher's HF safetensors (#129 D2, #151 D4): `polyp::validate` of

@@ -4,7 +4,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-use polypous_backend::{DType, DynTensor, Scalar, kernel_access};
+use polypous_backend::device::DeviceId;
+use polypous_backend::{DType, DynTensor, Scalar, TensorError, kernel_access};
 
 use crate::error::{ErrorKind, Result, RuntimeError, SessionProblem};
 use crate::exec::{CallState, Model, Params, RunMode, RunOptions, SessionState, execute};
@@ -192,17 +193,13 @@ impl Session {
         for (k, entry) in analysis.state.iter().enumerate() {
             self.state[k] = None;
             let dtype = to_backend_dtype(entry.info.dtype);
-            match DynTensor::zeros(&self.shapes[k], dtype, plan.device()) {
+            match zeros(&self.shapes[k], dtype, plan.device()) {
                 Ok(t) => self.state[k] = Some(t),
                 Err(source) => {
                     self.state.iter_mut().for_each(|v| *v = None);
-                    self.needs_reset = Some(ErrorKind::OutOfMemory);
-                    return Err(RuntimeError::Session {
-                        problem: SessionProblem::StateAllocation {
-                            entry: entry.name.clone(),
-                            reason: source.to_string(),
-                        },
-                    });
+                    let error = state_error(&entry.name, source);
+                    self.needs_reset = Some(error.kind());
+                    return Err(error);
                 }
             }
         }
@@ -343,18 +340,14 @@ impl Session {
             };
             let value = match self.state[k].take() {
                 Some(t) => t.fill_in_place(zero),
-                None => DynTensor::zeros(&self.shapes[k], dtype, plan.device()),
+                None => zeros(&self.shapes[k], dtype, plan.device()),
             };
             match value {
                 Ok(t) => self.state[k] = Some(t),
                 Err(source) => {
-                    self.needs_reset = Some(ErrorKind::OutOfMemory);
-                    return Err(RuntimeError::Session {
-                        problem: SessionProblem::StateAllocation {
-                            entry: entry.name.clone(),
-                            reason: source.to_string(),
-                        },
-                    });
+                    let error = state_error(&entry.name, source);
+                    self.needs_reset = Some(error.kind());
+                    return Err(error);
                 }
             }
         }
@@ -389,6 +382,34 @@ impl Session {
 /// Whether a failed call leaves the session needing a reset (§7.4), and the kind it reports: after
 /// a `Backend`, `OutOfMemory` or `Internal` error the device buffers can't be trusted; a cache
 /// lost inside a failed node (only a device error or a bug can do that) must be reallocated too.
+/// A state entry of zeros, allocated and checked (§7.1 step 3): the buffer check after the
+/// allocation reports an out-of-memory CubeCL deferred (upstream register M3-4).
+fn zeros(
+    shape: &[usize],
+    dtype: DType,
+    device: DeviceId,
+) -> std::result::Result<DynTensor, TensorError> {
+    let t = DynTensor::zeros(shape, dtype, device)?;
+    DynTensor::check_buffers(&[&t])?;
+    Ok(t)
+}
+
+/// The error of a failed state allocation of `entry` (§7.1 step 3): `OutOfMemory`, except a
+/// device error that the classification of §5 doesn't count as out of memory (`Backend`).
+fn state_error(entry: &str, source: TensorError) -> RuntimeError {
+    let problem = match source {
+        TensorError::Backend { message } => SessionProblem::StateDevice {
+            entry: entry.to_owned(),
+            reason: message,
+        },
+        other => SessionProblem::StateAllocation {
+            entry: entry.to_owned(),
+            reason: other.to_string(),
+        },
+    };
+    RuntimeError::Session { problem }
+}
+
 fn reset_after(kind: ErrorKind, lost: bool) -> Option<ErrorKind> {
     match kind {
         ErrorKind::Backend | ErrorKind::OutOfMemory | ErrorKind::Internal => Some(kind),

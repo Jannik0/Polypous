@@ -45,7 +45,7 @@ minijinja = { version = "=3.1.0", default-features = false, features = ["builtin
 serde = "1.0.230"
 # Warnings at load (an empty EOG set, ignored ids). MIT; already in the lock file.
 tracing = "0.1.44"
-# The error enum (CLAUDE.md conventions). MIT OR Apache-2.0; already in the lock file.
+# The error enum (AGENTS.md conventions). MIT OR Apache-2.0; already in the lock file.
 thiserror = "2.0.21"
 # The bounded splitter of split patterns (docs/specs/pipelines.md §2.3.9, ADR-0016): its lazy DFAs
 # (forward and reverse, `hybrid`), driven by Polypous's own search loop with the scan budget, in

@@ -209,6 +209,13 @@ impl DynTensor {
         let fill = fill_value(op, value, dtype)?;
         let burn_device = resolve(device)?;
         check_device_supports(dtype, &burn_device, device)?;
+        #[cfg(feature = "test-fault-injection")]
+        crate::tensor::memory_limit::charge(
+            device,
+            shape
+                .iter()
+                .fold(dtype.size_bytes(), |acc, &d| acc.saturating_mul(d)),
+        )?;
         let inner = dispatch_rank!(shape.len(), N => {
             let dims: [usize; N] = shape
                 .try_into()

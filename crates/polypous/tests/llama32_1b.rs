@@ -20,8 +20,9 @@
 //! reports its worst error and fails. On a GPU where the load or a run fails with
 //! `ErrorKind::OutOfMemory` (#151 D5: BF16 widened to f32 is about 4.9 GB on a 6 GB GPU) the run
 //! is counted as `out_of_memory`, not as a pass or a failure; any other error fails. An integrated
-//! GPU is information only (#129 D3). Without the variable or its directory the tests **fail**
-//! (#151 D4). Both tests are `#[ignore = "llm"]` and named `llm_*`.
+//! GPU is information only (#129 D3). The GPU test runs each device in its own child process
+//! (#239). Without the variable or its directory the tests **fail** (#151 D4). Both tests are
+//! `#[ignore = "llm"]` and named `llm_*`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
 #![allow(clippy::result_large_err)] // `polypous::Error` is large by design (public-api.md §2 rule 7).
@@ -338,13 +339,24 @@ fn llm_llama32_1b_matches_transformers_on_the_cpu() {
     run_all(&engine, &engine.devices());
 }
 
-/// Every available CUDA and Vulkan device (no software rasterizers).
+/// Every available CUDA and Vulkan device (no software rasterizers), each in its own child
+/// process (#239). A child's timeout: the 2 runs are 276 `Model::run` calls and 2 loads; on the
+/// slowest device of the Windows runs (the Iris Xe) about 12 min, estimated from its 8B rates
+/// (docs/status.md); 40 min is about 3 times that.
 #[cfg(any(feature = "vulkan", feature = "cuda", feature = "metal"))]
 #[test]
 #[ignore = "llm"]
 fn llm_llama32_1b_matches_transformers_on_gpus() {
-    let _one = one_model_at_a_time();
+    const NAME: &str = "llm_llama32_1b_matches_transformers_on_gpus";
     required_dir(VAR, std::env::var_os(VAR), WHAT).unwrap_or_else(|e| panic!("{e}"));
+    if let Some(device) = child_device() {
+        run_all(&engine_for(&device), &[device]);
+        return;
+    }
+    let _one = one_model_at_a_time();
     let (engine, devices) = gpu_engine("llm-llama32-1b-gpu");
-    run_all(&engine, &devices);
+    drop(engine);
+    let timeout = child_timeout(std::time::Duration::from_secs(40 * 60));
+    let children = run_in_children(NAME, &devices, timeout);
+    assert_children("llama32_1b", &children);
 }
