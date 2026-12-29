@@ -1292,7 +1292,9 @@ C library** (`LLAMACPP_REFERENCE_LIBC`, `glibc 2.41`, recorded in `tiny.json`). 
 library a plain run keeps the committed files (or writes none) and says so, and `--check` reports
 each as `machine-dependent (reference glibc 2.41, this machine <libc>): not compared`; everything
 else is written and compared as before. `gemma2_swa`'s 10 llama.cpp files are therefore regenerated
-only on the reference machine. Its PyTorch references and the GGUF files don't depend on the C
+only on the reference machine. The committed ones are the reference machine's: Debian 13 with glibc
+2.41 regenerated them, byte for byte the same as in its earlier run, in commit `04134d8`. Its
+`--check` then matched all 165 files and 56 model files, with nothing left uncompared. Its PyTorch references and the GGUF files don't depend on the C
 library (PyTorch's pinned kernels, matched on both machines).
 
 **Regenerating and hosting.**
@@ -1307,9 +1309,11 @@ python tools/reference/gen_llm_tiny.py --check --torch-only                # wit
 
 The files to upload are exactly those of `fixtures/cache/llm-tiny/`, each to its model's release
 (v1: `fixtures-llm-tiny-v1`, v2: `fixtures-llm-tiny-v2`) under the last part of its manifest `url`.
-GitHub refuses release creation from cloud sessions, so `fixtures-llm-tiny-v2` is created by the
-owner's Debian reproduction of the v2 files (`--check --stage`, then the upload of its 29 v2
-assets), still to come (owner decision on PR 245, replacing D2's cloud upload).
+GitHub refuses release creation from cloud sessions, so the owner's Debian reproduction created
+`fixtures-llm-tiny-v2` from its own `--check --stage` output: 29 v2 assets, target `main`, after
+committing the reference machine's `gemma2_swa` llama.cpp files (commit `04134d8`, glibc 2.41;
+owner decision on PR 245, replacing D2's cloud upload). It then fetched all 56 `llm-tiny-*` entries
+back into a clean cache, each hash-checked.
 The manifest keeps v1's `llm-tiny-*` entries first and unchanged, then v2's. CI runs `check_fixtures.py` and the generators'
 standard-library tests, not the generator itself (§3.3: no PyTorch in CI, and llama.cpp's build takes
 minutes).
