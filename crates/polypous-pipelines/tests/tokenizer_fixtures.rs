@@ -475,7 +475,13 @@ fn definitions_match_the_test_data() {
     names.sort_unstable();
     assert_eq!(
         names,
-        ["llama.polyp", "mistral.polyp", "phi3.polyp", "qwen2.polyp"]
+        [
+            "gemma2.polyp",
+            "llama.polyp",
+            "mistral.polyp",
+            "phi3.polyp",
+            "qwen2.polyp"
+        ]
     );
     for path in &files {
         let name = path.file_name().and_then(|n| n.to_str()).expect("name");

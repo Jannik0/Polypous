@@ -162,6 +162,7 @@ fn every_file_of_polyps_validates_and_is_built_in() {
     assert_eq!(
         ids,
         [
+            "polypous.gemma2",
             "polypous.llama",
             "polypous.mistral",
             "polypous.phi3",

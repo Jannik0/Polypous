@@ -1049,7 +1049,9 @@ converter writes at the reference commit, recorded for step 2:
   `gemma2.polyp` can take the scale from the GGUF metadata as data (`block_count`,
   `embedding_length`, `head_count`, `key_length`), with no branch on the model in code
   (ADR-0016). The tiny model has 4 layers: **its GGUF files can't test the 27B rule**, only the
-  `1/sqrt(key_length)` branch. The window and the alternation survive: llama.cpp makes even layers sliding (swa pattern
+  `1/sqrt(key_length)` branch. `gemma2.polyp` (#153) does this; the 46-layer branch is checked
+  only on a copy of the F16 file with `block_count` patched to 46 (`crates/polypous-polyp/tests/models.rs`:
+  the hyperparameter, not a run). The window and the alternation survive: llama.cpp makes even layers sliding (swa pattern
   2), as transformers does, with the same window rule (the last 8 positions, the query's own
   included), so `gemma2_swa`'s GGUF files are the first windowed GGUF files of the suite.
 - `Q4_K_M` and `Q5_K_M` raise the same tensors as for the v1 models to `Q6_K` (Gemma 2's four layers:
@@ -1203,8 +1205,9 @@ calls), argmax in the program for the greedy token. It also tokenizes the prompt
   lowest id).
 - **The v2 models** run in the same two files with the same rules, each through its definition
   by `match`, with its own tokenizer's prompt ids (`tiny.json`'s `tokenizers.<name>.prompt_ids`):
-  `qwen2_gqa` through `qwen2.polyp` (#152; no BOS), and `phi3_fused` through `phi3.polyp` (#154;
-  8 PyTorch and 5 llama.cpp cases per device). A model whose files aren't fetched prints `SKIPPED`
+  `qwen2_gqa` through `qwen2.polyp` (#152; no BOS), `phi3_fused` through `phi3.polyp` (#154;
+  8 PyTorch and 5 llama.cpp cases per device), and `gemma2_swa` through `gemma2.polyp` (#153; with `<bos>`;
+  8 and 5 cases). A model whose files aren't fetched prints `SKIPPED`
   and has no cases, so the others still run. `phi3_fused`'s HF directory with `config_longrope.json` or `config_su.json` must fail as `UnsupportedModel` naming
   the scaling type, and `crates/polypous-polyp/tests/phi3.rs` checks the same for a copy of its
   F16 file with the converter's `rope_factors_long`/`rope_factors_short` tensors added.
@@ -1616,7 +1619,7 @@ file's `templates`, so the spec, the copy and the expected values can't drift ap
   `{"definitions": {file name: its components.tokenizer object}, "families": {fixture family: file
   name, or {"gguf": file name, "hf": file name} where the family's sources load through different
   definitions (`mistral_v03`)}}`), each component parsed as the `.polyp`'s tokenizer component is. For every definition
-  that exists in `polyps/` (`llama.polyp` and `mistral.polyp` since #150, `qwen2.polyp` since #152), a test checks that its
+  that exists in `polyps/` (`llama.polyp` and `mistral.polyp` since #150, `qwen2.polyp` since #152, `gemma2.polyp` since #153), a test checks that its
   tokenizer component equals the copy, so the two can't drift; a family's fixture then tests its
   definition's lists against llama.cpp. A vocabulary built without lists (no definition) has only
   its metadata's EOG ids and token types.

@@ -8,7 +8,8 @@
 //! `freq_factors` path (PR 157); its HF checkpoint tests `ntk_by_parts`. `qwen2_gqa` (#152) loads
 //! through `qwen2.polyp` from both sources (the q/k/v biases, `rotate_half` RoPE from GGUF too)
 //! with its own tokenizer's prompt ids (no BOS). `phi3_fused` (#154) loads through `phi3.polyp`,
-//! and its long-context RoPE configs fail as `UnsupportedModel`.
+//! and its long-context RoPE configs fail as `UnsupportedModel`. `gemma2_swa` (#153) loads through
+//! `gemma2.polyp` from both sources (its GGUF files with llama.cpp's attention scale, §3.13).
 //!
 //! Per prompt, through `Model::run` with the KV caches given as values:
 //! - the prompt as one prefill, then the reference's tokens fed one at a time (31 teacher-forced
@@ -40,12 +41,13 @@ use polypous::{
 };
 use serde_json::{Value, json};
 
-const MODELS: [&str; 5] = [
+const MODELS: [&str; 6] = [
     "llama_mha",
     "llama_gqa",
     "mistral_swa",
     "qwen2_gqa",
     "phi3_fused",
+    "gemma2_swa",
 ];
 
 fn root() -> PathBuf {
@@ -85,6 +87,7 @@ fn matched_definition(model: &str, hf: bool) -> &'static str {
         "mistral_swa" if hf => "polypous.mistral",
         "qwen2_gqa" => "polypous.qwen2",
         "phi3_fused" => "polypous.phi3",
+        "gemma2_swa" => "polypous.gemma2",
         _ => "polypous.llama",
     }
 }
@@ -499,6 +502,12 @@ fn qwen2_gqa_matches_pytorch_on_the_cpu() {
 fn phi3_fused_matches_pytorch_on_the_cpu() {
     let engine = cpu_engine();
     run_all(&engine, &engine.devices(), &MODELS[4..5]);
+}
+
+#[test]
+fn gemma2_swa_matches_pytorch_on_the_cpu() {
+    let engine = cpu_engine();
+    run_all(&engine, &engine.devices(), &MODELS[5..6]);
 }
 
 /// #129 D7: `phi3_fused`'s HF directory with `config_longrope.json` or `config_su.json`

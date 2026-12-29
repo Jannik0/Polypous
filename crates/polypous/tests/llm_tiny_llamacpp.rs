@@ -1,7 +1,8 @@
 //! The tiny LLM test models against their llama.cpp references (testing-strategy.md §3.13,
 //! "Against a llama.cpp case"; issue #150 part B): every model (`llama_mha`, `llama_gqa`,
 //! `mistral_swa`, `qwen2_gqa` through `qwen2.polyp`, #152, and `phi3_fused` through `phi3.polyp`,
-//! #154) and every llama.cpp case (GGUF F16, Q8_0, Q4_K_M, Q5_K_M, Q6_K), loaded with
+//! #154, `gemma2_swa` through `gemma2.polyp`, #153) and every llama.cpp case (GGUF F16, Q8_0,
+//! Q4_K_M, Q5_K_M, Q6_K), loaded with
 //! `Engine::load` (compute dtype `f32`, f16 KV cache, the definition by `match`). The references
 //! are committed (`fixtures/small/llm/<model>/llamacpp_<format>.*`); llama.cpp doesn't run here.
 //!
@@ -40,12 +41,13 @@ use polypous::{
 };
 use serde_json::{Value, json};
 
-const MODELS: [&str; 5] = [
+const MODELS: [&str; 6] = [
     "llama_mha",
     "llama_gqa",
     "mistral_swa",
     "qwen2_gqa",
     "phi3_fused",
+    "gemma2_swa",
 ];
 
 fn root() -> PathBuf {
@@ -508,6 +510,12 @@ fn qwen2_gqa_matches_llama_cpp_on_the_cpu() {
 fn phi3_fused_matches_llama_cpp_on_the_cpu() {
     let engine = cpu_engine();
     run_all(&engine, &engine.devices(), &MODELS[4..5]);
+}
+
+#[test]
+fn gemma2_swa_matches_llama_cpp_on_the_cpu() {
+    let engine = cpu_engine();
+    run_all(&engine, &engine.devices(), &MODELS[5..6]);
 }
 
 /// Every case on every available GPU device. Software rasterizers are probed only with

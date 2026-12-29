@@ -186,6 +186,7 @@ fn the_builtins_are_registered() {
     assert_eq!(
         ids,
         [
+            "polypous.gemma2",
             "polypous.llama",
             "polypous.mistral",
             "polypous.phi3",
@@ -198,7 +199,11 @@ fn the_builtins_are_registered() {
             .all(|p| p.origin == PolypOrigin::Builtin && p.file.is_none())
     );
     assert_eq!(
-        polyps[0].to_json(),
+        polyps
+            .iter()
+            .find(|p| p.id == "polypous.llama")
+            .unwrap()
+            .to_json(),
         r#"{"id":"polypous.llama","version":"1.0.0","name":"Llama-style decoder-only transformer","origin":"builtin","file":null}"#
     );
 }
