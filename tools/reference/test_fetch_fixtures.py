@@ -132,7 +132,7 @@ class FetchTest(unittest.TestCase):
         # The MNIST data of the training test (convert_mnist.py), hosted on a Polypous release, and
         # llama.cpp's vocabulary files at the reference commit (the GGUF reader's real files, §3.12).
         # Then the tokenizer training text of the tiny LLMs and their model files, hosted on the
-        # release fixtures-llm-tiny-v1 (gen_llm_tiny.py, §3.13).
+        # releases fixtures-llm-tiny-v1 and -v2 (gen_llm_tiny.py, §3.13).
         vocab = ["ggml-vocab-llama-bpe", "ggml-vocab-llama-spm", "ggml-vocab-aquila", "ggml-vocab-gemma-4"]
         names = [e["name"] for e in entries]
         self.assertEqual(names[:7], ["mnist-train", "mnist-test"] + vocab + ["nltk-gutenberg"])
@@ -143,23 +143,27 @@ class FetchTest(unittest.TestCase):
                              f"75bfc7de2e3ef91254aae7dac51a382465b66e76/models/{e['name']}.gguf")
             self.assertEqual(e["path"], f"gguf/{e['name']}.gguf")
         self.assertEqual(entries[6]["path"], "text/nltk-gutenberg.zip")
-        tiny = entries[7:34]
-        self.assertTrue(all(e["name"].startswith("llm-tiny-") for e in tiny))  # 3 models x (4 HF files + 5 GGUF files)
-        for e in tiny:
-            model, file = e["path"].split("/")[1:]
-            asset = file if file.startswith(model + "-") else f"{model}-{file}"  # one flat name per file
-            self.assertEqual(e["name"], f"llm-tiny-{asset}")
-            self.assertEqual(e["path"], f"llm-tiny/{model}/{file}")
-            self.assertEqual(e["url"], f"https://github.com/Jannik0/Polypous/releases/download/fixtures-llm-tiny-v1/{asset}")
+        # v1: 3 models x (4 HF files + 5 GGUF files); then v2 (#152-#154, release fixtures-llm-tiny-v2):
+        # Qwen2 (4 HF + 5 GGUF), Phi-3 and Gemma 2 (5 HF files with tokenizer.model + 5 GGUF), by path.
+        for tiny, release in ((entries[7:34], "fixtures-llm-tiny-v1"), (entries[34:63], "fixtures-llm-tiny-v2")):
+            self.assertTrue(all(e["name"].startswith("llm-tiny-") for e in tiny))
+            self.assertEqual([e["path"] for e in tiny], sorted(e["path"] for e in tiny))
+            for e in tiny:
+                model, file = e["path"].split("/")[1:]
+                asset = file if file.startswith(model + "-") else f"{model}-{file}"  # one flat name per file
+                self.assertEqual(e["name"], f"llm-tiny-{asset}")
+                self.assertEqual(e["path"], f"llm-tiny/{model}/{file}")
+                self.assertEqual(e["url"], f"https://github.com/Jannik0/Polypous/releases/download/{release}/{asset}")
+        self.assertEqual({e["path"].split("/")[1] for e in entries[34:63]}, {"qwen2_gqa", "phi3_fused", "gemma2_swa"})
         # The tokenizer fixtures' vocabularies (gen_tokenizer.py, §3.14): two more llama.cpp test
         # vocabularies, then the tokenizer-* entries the generator writes: HF files at pinned
         # revisions, vocabulary-only GGUF files on the release fixtures-tokenizer-v1, and model files.
-        self.assertEqual([e["name"] for e in entries[34:36]], ["ggml-vocab-qwen2", "ggml-vocab-phi-3"])
-        for e in entries[34:36]:
+        self.assertEqual([e["name"] for e in entries[63:65]], ["ggml-vocab-qwen2", "ggml-vocab-phi-3"])
+        for e in entries[63:65]:
             self.assertEqual(e["url"], "https://raw.githubusercontent.com/ggml-org/llama.cpp/"
                              f"75bfc7de2e3ef91254aae7dac51a382465b66e76/models/{e['name']}.gguf")
             self.assertEqual(e["path"], f"tokenizer/{e['name']}.gguf")
-        tok = entries[36:]
+        tok = entries[65:]
         self.assertEqual([e["name"] for e in tok], sorted(e["name"] for e in tok))
         for e in tok:
             family, file = e["path"].split("/")[1:]

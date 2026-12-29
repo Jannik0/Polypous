@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "model": "qwen2_gqa",
+  "case": "torch_hf_kvf16",
+  "description": "PyTorch f64 reference of qwen2_gqa (hf) with an f16 KV cache: logits at every prompt position and every greedy step, 32 greedy tokens per prompt",
+  "format": "hf",
+  "file": "llm-tiny/qwen2_gqa/model.safetensors",
+  "file_sha256": "85e148ef8c3ae2aada7793dffb2a842dcf41f60b8367cf8fac48b739921d49c6",
+  "kv_cache": "f16",
+  "compute_dtype": "f32",
+  "sliding_window": null,
+  "prompts": [
+    {
+      "name": "short",
+      "n_prompt": 13,
+      "logits": "logits_short",
+      "tokens": "tokens_short",
+      "min_gap": 0.099578,
+      "distinct_tokens": 20
+    },
+    {
+      "name": "medium",
+      "n_prompt": 30,
+      "logits": "logits_medium",
+      "tokens": "tokens_medium",
+      "min_gap": 0.133455,
+      "distinct_tokens": 19
+    },
+    {
+      "name": "long",
+      "n_prompt": 39,
+      "logits": "logits_long",
+      "tokens": "tokens_long",
+      "min_gap": 0.060947,
+      "distinct_tokens": 15
+    }
+  ],
+  "tensors": [
+    {
+      "name": "logits_short",
+      "dtype": "f32",
+      "shape": [
+        44,
+        512
+      ]
+    },
+    {
+      "name": "tokens_short",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_medium",
+      "dtype": "f32",
+      "shape": [
+        61,
+        512
+      ]
+    },
+    {
+      "name": "tokens_medium",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    },
+    {
+      "name": "logits_long",
+      "dtype": "f32",
+      "shape": [
+        70,
+        512
+      ]
+    },
+    {
+      "name": "tokens_long",
+      "dtype": "i64",
+      "shape": [
+        32
+      ]
+    }
+  ],
+  "tolerance": {
+    "exact": false,
+    "atol": 0.02,
+    "rtol": 0.001
+  },
+  "reference": "transformers Qwen2ForCausalLM from the HF files (config.json, model.safetensors); in f64 with eager attention and f64 RoPE angles; keys (after RoPE) and values rounded to f16 before attention",
+  "notes": "logits_<prompt> row i < n_prompt is prompt position i; row n_prompt - 1 + k gives token k (row n_prompt - 1 + k for k > 0 is the step that fed token k - 1). Stored as f32 (rounded once). Greedy: argmax, ties to the lowest id; end-of-text is not special",
+  "generator": "tools/reference/gen_llm_tiny.py",
+  "versions": {
+    "python": "3.14",
+    "torch": "2.15.0+cpu",
+    "transformers": "5.24.1",
+    "tokenizers": "0.23.3",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "gguf": "0.19.0"
+  }
+}

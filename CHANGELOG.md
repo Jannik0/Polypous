@@ -7,6 +7,19 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Tiny Qwen2, Phi-3 and Gemma 2 test models (#152, #153, #154, step 1; testing-strategy.md §3.13):
+  `gen_llm_tiny.py` adds `qwen2_gqa` (grouped-query attention, q/k/v biases, tied embeddings, the
+  suite's BPE vocabulary with Qwen2's pre-tokenizer), `phi3_fused` (fused `qkv_proj` and
+  `gate_up_proj`, partial rotary with `rotary_dim` 48 of 64, a padded vocabulary) and `gemma2_swa`
+  (alternating sliding and full layers, both softcaps, the post-norms, `query_pre_attn_scalar` 96,
+  `1 + w` norm weights), the last two with their own SentencePiece tokenizers trained by the
+  generator. Each as HF files and GGUF F16, Q8_0, Q4_K_M, Q5_K_M and Q6_K from llama.cpp at the
+  reference commit on the new release `fixtures-llm-tiny-v2`, with PyTorch f64 and llama.cpp
+  references in `fixtures/small/llm/`, and two Phi-3 configs with long-context RoPE (`longrope`,
+  `su`). The v1 models, their files and their release are unchanged. `tiny.json` gains `tokenizers`
+  (the new tokenizers and their prompt ids) and `llamacpp_libm`: llama.cpp references of models
+  whose llama.cpp graph evaluates tanh (`gemma2_swa`'s) depend on the C library and are written
+  and compared only on the reference machine's (glibc 2.41).
 - A device-memory diagnostic for #239 (testing-strategy.md §3.16, "The memory diagnostic"):
   `llm_llama3_8b_memory_diagnostic_on_gpus` prints CubeCL's pools (reserved and in-use bytes, page
   sizes, pages) after every param of the 8B's load, after the first prompt's prefill and its first
