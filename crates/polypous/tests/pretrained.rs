@@ -185,7 +185,12 @@ fn the_builtins_are_registered() {
     let ids: Vec<&str> = polyps.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(
         ids,
-        ["polypous.llama", "polypous.mistral", "polypous.qwen2"]
+        [
+            "polypous.llama",
+            "polypous.mistral",
+            "polypous.phi3",
+            "polypous.qwen2"
+        ]
     );
     assert!(
         polyps

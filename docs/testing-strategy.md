@@ -1203,7 +1203,11 @@ calls), argmax in the program for the greedy token. It also tokenizes the prompt
   lowest id).
 - **The v2 models** run in the same two files with the same rules, each through its definition
   by `match`, with its own tokenizer's prompt ids (`tiny.json`'s `tokenizers.<name>.prompt_ids`):
-  `qwen2_gqa` through `qwen2.polyp` (#152; no BOS).
+  `qwen2_gqa` through `qwen2.polyp` (#152; no BOS), and `phi3_fused` through `phi3.polyp` (#154;
+  8 PyTorch and 5 llama.cpp cases per device). A model whose files aren't fetched prints `SKIPPED`
+  and has no cases, so the others still run. `phi3_fused`'s HF directory with `config_longrope.json` or `config_su.json` must fail as `UnsupportedModel` naming
+  the scaling type, and `crates/polypous-polyp/tests/phi3.rs` checks the same for a copy of its
+  F16 file with the converter's `rope_factors_long`/`rope_factors_short` tensors added.
 
 | Comparison | Rule |
 |---|---|
