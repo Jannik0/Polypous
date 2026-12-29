@@ -427,23 +427,93 @@ pub fn child_timeout(default: std::time::Duration) -> std::time::Duration {
         .map_or(default, std::time::Duration::from_secs)
 }
 
+/// How one child process ended: [`run_child`]'s result.
+pub struct ChildRun {
+    /// Exited on its own with success (`ExitStatus::success`, not its text, which differs by OS:
+    /// `exit status: 0` on Unix, `exit code: 0` on Windows).
+    pub passed: bool,
+    /// Stopped after the timeout.
+    pub timed_out: bool,
+    /// The exit status, as text, for the `CHILD` line.
+    pub status: String,
+    pub duration: std::time::Duration,
+    /// Every line it printed (stdout and stderr).
+    pub lines: Vec<String>,
+}
+
+/// Runs `command` with its stdout and stderr piped: each line is echoed as it comes and
+/// collected. A child still running after `timeout` is killed and counts as failed.
+pub fn run_child(mut command: std::process::Command, timeout: std::time::Duration) -> ChildRun {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::Arc;
+    let started = std::time::Instant::now();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("{command:?}: {e}"));
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let readers: Vec<_> = [
+        Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
+        Box::new(child.stderr.take().unwrap()),
+    ]
+    .into_iter()
+    .map(|pipe| {
+        let lines = Arc::clone(&lines);
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines() {
+                let Ok(line) = line else { break };
+                eprintln!("{line}");
+                lines
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(line);
+            }
+        })
+    })
+    .collect();
+    let (passed, status, timed_out) = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break (status.success(), status.to_string(), false);
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let status = child
+                .wait()
+                .map_or_else(|e| e.to_string(), |s| s.to_string());
+            break (false, status, true);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    for reader in readers {
+        let _ = reader.join();
+    }
+    let lines = std::mem::take(&mut *lines.lock().unwrap_or_else(PoisonError::into_inner));
+    ChildRun {
+        passed,
+        timed_out,
+        status,
+        duration: started.elapsed(),
+        lines,
+    }
+}
+
 /// Runs the test `test` of this binary once per device, each in its own child process with the
-/// device in [`CHILD_DEVICE_VAR`], one after the other. Each child's lines are echoed as they
-/// come and collected; a child still running after `timeout` is killed, counts as failed, and
-/// its last lines are printed again. Prints a `CHILD` line per device.
+/// device in [`CHILD_DEVICE_VAR`], one after the other ([`run_child`]). A child still running
+/// after `timeout` is killed, counts as failed, and its last lines are printed again. Prints a
+/// `CHILD` line per device.
 pub fn run_in_children(
     test: &str,
     devices: &[DeviceInfo],
     timeout: std::time::Duration,
 ) -> Vec<Child> {
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
-    use std::sync::Arc;
     let exe = std::env::current_exe().unwrap();
     let mut out = Vec::new();
     for device in devices {
-        let started = std::time::Instant::now();
-        let mut child = Command::new(&exe)
+        let mut command = std::process::Command::new(&exe);
+        command
             .args([
                 "--exact",
                 test,
@@ -451,78 +521,96 @@ pub fn run_in_children(
                 "--nocapture",
                 "--test-threads=1",
             ])
-            .env(CHILD_DEVICE_VAR, serde_json::to_string(device).unwrap())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
-        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
-        let readers: Vec<_> = [
-            Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
-            Box::new(child.stderr.take().unwrap()),
-        ]
-        .into_iter()
-        .map(|pipe| {
-            let lines = Arc::clone(&lines);
-            std::thread::spawn(move || {
-                for line in BufReader::new(pipe).lines() {
-                    let Ok(line) = line else { break };
-                    eprintln!("{line}");
-                    lines
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(line);
-                }
-            })
-        })
-        .collect();
-        let (status, timed_out) = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break (status.to_string(), false);
-            }
-            if started.elapsed() >= timeout {
-                let _ = child.kill();
-                let status = child
-                    .wait()
-                    .map_or_else(|e| e.to_string(), |s| s.to_string());
-                break (status, true);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        };
-        let passed = !timed_out && status.contains("exit status: 0");
-        for reader in readers {
-            let _ = reader.join();
-        }
-        let duration = started.elapsed();
-        let lines = std::mem::take(&mut *lines.lock().unwrap_or_else(PoisonError::into_inner));
-        if timed_out {
+            .env(CHILD_DEVICE_VAR, serde_json::to_string(device).unwrap());
+        let run = run_child(command, timeout);
+        if run.timed_out {
             eprintln!(
                 "CHILD {} TIMEOUT: stopped after {:.0} s (limit {:.0} s, {CHILD_TIMEOUT_VAR} changes it); its last lines:",
                 device.id,
-                secs(duration),
+                secs(run.duration),
                 secs(timeout)
             );
-            for line in lines.iter().rev().take(20).rev() {
+            for line in run.lines.iter().rev().take(20).rev() {
                 eprintln!("  | {line}");
             }
         }
         eprintln!(
-            "CHILD {}: {}, {status}, {:.1} s",
+            "CHILD {}: {}, {}, {:.1} s",
             device.id,
-            if passed { "passed" } else { "FAILED" },
-            secs(duration)
+            if run.passed { "passed" } else { "FAILED" },
+            run.status,
+            secs(run.duration)
         );
         out.push(Child {
             device: device.clone(),
-            passed,
-            timed_out,
-            status,
-            duration,
-            lines,
+            passed: run.passed,
+            timed_out: run.timed_out,
+            status: run.status,
+            duration: run.duration,
+            lines: run.lines,
         });
     }
     out
+}
+
+/// Set for [`child_helper`]: exit with this code after printing a line.
+const HELPER_EXIT_VAR: &str = "POLYPOUS_LLM_TEST_HELPER_EXIT";
+/// Set for [`child_helper`]: sleep this many seconds first.
+const HELPER_SLEEP_VAR: &str = "POLYPOUS_LLM_TEST_HELPER_SLEEP_S";
+
+/// Not a test on its own: the child of [`a_child_passes_by_its_exit_status`], which sets the
+/// variables. Without them it does nothing.
+#[test]
+fn child_helper() {
+    if let Some(s) = std::env::var(HELPER_SLEEP_VAR)
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_secs(s));
+    }
+    if let Some(code) = std::env::var(HELPER_EXIT_VAR)
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        println!("helper line");
+        std::process::exit(code);
+    }
+}
+
+/// [`run_child`] decides pass or fail from the exit status itself, on every OS (the Windows run
+/// of PR 244 printed `exit code: 0`, which a text check for `exit status: 0` counted as a
+/// failure), collects the child's lines, and kills and fails a child past its timeout.
+#[test]
+fn a_child_passes_by_its_exit_status() {
+    // This module's test path in the binary (`llm::child_helper`).
+    let name = format!(
+        "{}::child_helper",
+        module_path!().split_once("::").map_or("", |(_, m)| m)
+    );
+    let helper = |vars: &[(&str, &str)]| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", &name, "--nocapture", "--test-threads=1"]);
+        for (k, v) in vars {
+            command.env(k, v);
+        }
+        command
+    };
+    let long = std::time::Duration::from_secs(120);
+    let ok = run_child(helper(&[(HELPER_EXIT_VAR, "0")]), long);
+    assert!(ok.passed && !ok.timed_out, "{}: {:?}", ok.status, ok.lines);
+    assert!(
+        ok.lines.iter().any(|l| l.contains("helper line")),
+        "{:?}",
+        ok.lines
+    );
+    let failed = run_child(helper(&[(HELPER_EXIT_VAR, "3")]), long);
+    assert!(!failed.passed && !failed.timed_out, "{}", failed.status);
+    let hung = run_child(
+        helper(&[(HELPER_SLEEP_VAR, "60"), (HELPER_EXIT_VAR, "0")]),
+        std::time::Duration::from_secs(2),
+    );
+    assert!(!hung.passed && hung.timed_out, "{}", hung.status);
+    assert!(hung.duration < std::time::Duration::from_secs(30));
 }
 
 /// The parent's result over `children`, as before the child processes: a failed or timed-out

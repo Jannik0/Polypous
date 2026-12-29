@@ -1803,7 +1803,10 @@ last 20 lines again. The timeouts come from the measured rates (docs/status.md):
 about 12 min on the slowest device of the Windows runs (the Iris Xe, 0.17 decode tokens/s for
 3 × 32 tokens), so its timeout is 40 min (about 3 times); the diagnostic does one prefill and one
 decode step after the load, 20 min; the tiny model's diagnostic 5 min. `POLYPOUS_LLM_CHILD_TIMEOUT_S`
-replaces a test's timeout. The result is the same as with one process: a failed or timed-out checked
+replaces a test's timeout. A child passes when its exit status says success (`ExitStatus::success`,
+never its text, which is `exit status: 0` on Unix and `exit code: 0` on Windows); the unit test
+`a_child_passes_by_its_exit_status` (in every `llm` test binary, not ignored, so every CI OS runs it)
+checks a child that exits 0, one that exits non-zero and one past its timeout. The result is the same as with one process: a failed or timed-out checked
 device fails the test, an integrated GPU is information only, and the device lines (`ok`, `FAILED`,
 `PERF`, `SUMMARY`) are the child's. Two devices in one process stay #241's reproduction, not these
 tests'.
