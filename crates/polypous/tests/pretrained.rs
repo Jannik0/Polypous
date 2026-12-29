@@ -146,8 +146,20 @@ fn options_and_events_json() {
     .unwrap();
     assert!(matches!(
         e,
-        LoadEvent::WeightsProgress { params_done: 1, .. }
+        LoadEvent::WeightsProgress { params_done: 1, ref param, tensor: None, .. } if param.is_empty()
     ));
+    let e = LoadEvent::WeightsProgress {
+        param: "output.weight".into(),
+        tensor: Some("output.weight".into()),
+        params_done: 1,
+        params_total: 2,
+        bytes_done: 3,
+        bytes_total: 4,
+    };
+    assert_eq!(
+        e.to_json(),
+        r#"{"event":"weights_progress","param":"output.weight","tensor":"output.weight","params_done":1,"params_total":2,"bytes_done":3,"bytes_total":4}"#
+    );
 }
 
 // ---- the registry ----
@@ -335,6 +347,8 @@ fn a_gguf_load_reports_its_events_and_info() {
     assert_eq!(progress.len(), info.params.len());
     for (i, e) in progress.iter().enumerate() {
         let LoadEvent::WeightsProgress {
+            param,
+            tensor,
             params_done,
             params_total,
             bytes_done,
@@ -343,6 +357,10 @@ fn a_gguf_load_reports_its_events_and_info() {
         else {
             unreachable!()
         };
+        // The params in declaration order, each with its file tensor (a GGUF file of a weight
+        // map names every one).
+        assert_eq!(param, &info.params[i].name);
+        assert!(tensor.as_deref().is_some_and(|t| !t.is_empty()), "{param}");
         assert_eq!(*params_done, i as u64 + 1);
         assert_eq!(*params_total, info.params.len() as u64);
         assert!(bytes_done <= bytes_total);

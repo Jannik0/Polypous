@@ -40,10 +40,11 @@ thiserror = "2.0.21"
 tracing = "0.1.44"
 
 [dev-dependencies]
-# The `llm` tests (tests/common/llm.rs) print a GPU's memory in use through the backend's
-# test-only queries, as the runtime's in-place test does. Same workspace crate (MIT), a test-only
-# feature; no Burn type is used.
-polypous-backend = { workspace = true, features = ["test-memory-queries"] }
+# The `llm` tests (tests/common/llm.rs) print a GPU's memory in use and its pools through the
+# backend's test-only queries, as the runtime's in-place test does; `device_oom.rs` sets the
+# test-only device memory limit (`test-fault-injection`, runtime.md §2 step 9). Same workspace
+# crate (MIT), test-only features; no Burn type is used.
+polypous-backend = { workspace = true, features = ["test-memory-queries", "test-fault-injection"] }
 
 # An app that embeds Polypous and is re-launched as its own prober (ADR-0013 §3, option 2). It has
 # its own `main`, which calls `run_prober_if_requested()` first, as apps do.

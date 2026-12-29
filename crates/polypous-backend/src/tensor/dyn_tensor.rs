@@ -171,6 +171,8 @@ impl DynTensor {
         let dims = data.dims()?;
         let id = id_of(device)?;
         check_device_supports(data.dtype, device, id)?;
+        #[cfg(feature = "test-fault-injection")]
+        super::memory_limit::charge(id, data.bytes.len())?;
 
         let (bytes, burn_dtype) = if data.dtype == DType::Bool {
             // Burn creates bool tensors in the device's bool storage, but its CubeCL backends
@@ -204,9 +206,26 @@ impl DynTensor {
     }
 
     /// Reads the tensor back into host memory.
+    ///
+    /// A device error of the read, or of the work that wrote the tensor, is
+    /// [`TensorError::OutOfMemory`] or [`TensorError::Backend`] as runtime.md §5 ("Device out of
+    /// memory") classifies its message.
     pub fn into_data(self) -> Result<TensorData> {
         let dtype = self.dtype;
-        let burn_data = with_rank!(self.inner, t => t.into_burn_data())?;
+        let device = self.device;
+        #[cfg(feature = "test-fault-injection")]
+        if let Some(size) = super::memory_limit::take_pending(device) {
+            // The text Burn makes of CubeCL's error (`ExecutionError::WithContext`).
+            return Err(super::device_error::from_message(
+                format!(
+                    "An error happened during execution\nCaused by:\n  {}",
+                    pending_error(size)
+                ),
+                device,
+            ));
+        }
+        let burn_data = with_rank!(self.inner, t => t.into_burn_data())
+            .map_err(|message| super::device_error::from_message(message, device))?;
         let shape = burn_data.shape().iter().map(|&dim| dim as u64).collect();
         let (bytes, _, stored) = burn_data.into_parts();
 
@@ -238,6 +257,52 @@ impl DynTensor {
     /// Reads the tensor back into host memory, keeping the tensor.
     pub fn to_data(&self) -> Result<TensorData> {
         self.clone().into_data()
+    }
+
+    /// Waits until the device has run the work queued so far and returns any error that the
+    /// work which writes `tensors` left on their buffers, without reading them (runtime.md §2
+    /// step 9): CubeCL reports a failed allocation only at the next read or buffer check
+    /// (upstream register M3-4). The error is [`TensorError::OutOfMemory`] or
+    /// [`TensorError::Backend`] by CubeCL's error variant (runtime.md §5, "Device out of
+    /// memory"). Every tensor must be on one device ([`TensorError::DeviceMismatch`]).
+    ///
+    /// On a CubeCL device this is one device sync (`Client::sync_buffers`); a tensor without a
+    /// plain CubeCL buffer (tracked by autodiff, or storage-tiled) is covered only by the sync's
+    /// device-fault check. On the CPU nothing is deferred, so it returns `Ok` at once.
+    pub fn check_buffers(tensors: &[&DynTensor]) -> Result<()> {
+        let Some(first) = tensors.first() else {
+            return Ok(());
+        };
+        let device = first.device;
+        if let Some(other) = tensors.iter().find(|t| t.device != device) {
+            return Err(TensorError::DeviceMismatch {
+                op: "check_buffers",
+                lhs: device.to_string(),
+                rhs: other.device.to_string(),
+            });
+        }
+        #[cfg(feature = "test-fault-injection")]
+        if let Some(size) = super::memory_limit::take_pending(device) {
+            return Err(pending_check_error(size, device));
+        }
+        #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+        if device != DeviceId::Cpu {
+            let mut client = None;
+            let mut handles = Vec::with_capacity(tensors.len());
+            for tensor in tensors {
+                if let Ok(parts) = crate::kernel_access::cube_parts(tensor) {
+                    client.get_or_insert(parts.client);
+                    handles.push(parts.handle);
+                }
+            }
+            let client = match client {
+                Some(client) => client,
+                None => crate::kernel_access::cube_client(device)?,
+            };
+            cubecl::future::block_on(client.sync_buffers(handles.iter()))
+                .map_err(|err| super::device_error::from_server_error(&err, device))?;
+        }
+        Ok(())
     }
 
     /// The dimensions, outermost first.
@@ -360,15 +425,15 @@ impl<const D: usize> Ranked<D> {
         }
     }
 
-    fn into_burn_data(self) -> Result<burn::tensor::TensorData> {
+    /// The tensor's data, or the backend's error as text (classified by the caller, which knows
+    /// the device).
+    fn into_burn_data(self) -> std::result::Result<burn::tensor::TensorData, String> {
         let data = match self {
             Ranked::Float(t) => t.try_into_data(),
             Ranked::Int(t) => t.try_into_data(),
             Ranked::Bool(t) => t.try_into_data(),
         };
-        data.map_err(|err| TensorError::Backend {
-            message: format!("{err:?}"),
-        })
+        data.map_err(|err| format!("{err:?}"))
     }
 
     /// Burn tensors share their buffer, so the clones are cheap.
@@ -399,6 +464,45 @@ pub(crate) fn resolve(id: DeviceId) -> Result<Device> {
 
 /// The [`DeviceId`] of a Burn device. Devices from [`resolve_device`] always have one; a Burn
 /// device of a kind Polypous doesn't use (for example Burn's default device) is an error.
+/// The error CubeCL gives for an allocation of `size` bytes that failed, as the test-only device
+/// memory limit makes one fail: `IoError::OutOfMemory`, as text.
+#[cfg(feature = "test-fault-injection")]
+fn pending_error(size: u64) -> String {
+    #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+    {
+        oom_server_error(size).to_string()
+    }
+    #[cfg(not(any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+    {
+        super::memory_limit::message(size)
+    }
+}
+
+#[cfg(all(
+    feature = "test-fault-injection",
+    any(feature = "cuda", feature = "vulkan", feature = "metal")
+))]
+fn oom_server_error(size: u64) -> cubecl::server::ServerError {
+    cubecl::server::ServerError::Io(cubecl::server::IoError::OutOfMemory {
+        size,
+        backtrace: Default::default(),
+    })
+}
+
+/// [`DynTensor::check_buffers`]'s error for a failure the test-only limit kept: CubeCL's
+/// `ServerError`, classified by its variant.
+#[cfg(feature = "test-fault-injection")]
+fn pending_check_error(size: u64, device: DeviceId) -> TensorError {
+    #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+    {
+        super::device_error::from_server_error(&oom_server_error(size), device)
+    }
+    #[cfg(not(any(feature = "cuda", feature = "vulkan", feature = "metal")))]
+    {
+        super::device_error::from_message(super::memory_limit::message(size), device)
+    }
+}
+
 fn id_of(device: &Device) -> Result<DeviceId> {
     device_id_of(device).ok_or_else(|| TensorError::Backend {
         message: format!("{device:?} is not a device Polypous can address"),

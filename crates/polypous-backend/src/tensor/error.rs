@@ -142,6 +142,20 @@ pub enum TensorError {
         /// The backend's message.
         message: String,
     },
+
+    /// The device had no memory for an allocation: a device error that the classification of
+    /// runtime.md §5 ("Device out of memory") counts as out of memory, by CubeCL's error variant
+    /// where the backend sees one, else by its message. CubeCL reports a failed allocation only at
+    /// the next read or buffer check (upstream register M3-4), so this can come from an operation
+    /// after the one that allocated; [`DynTensor::check_buffers`](super::DynTensor::check_buffers)
+    /// asks right after an upload.
+    #[error("out of memory on device {device}: {message}")]
+    OutOfMemory {
+        /// The device, as its [`DeviceId`] text.
+        device: String,
+        /// The backend's message.
+        message: String,
+    },
 }
 
 /// Result type of the `tensor` module.
