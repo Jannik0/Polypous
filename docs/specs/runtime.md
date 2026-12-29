@@ -174,6 +174,19 @@ files and the map are untrusted.
    0.5 ms of noise). The 8B's `Engine::load` on the CPU (cloud, release, median of 3, two rounds):
    351 and 392 ms with the check, 350 and 372 ms without, within the rounds' spread (the check
    returns at once there). The GPU cost of the 8B is measured on the reference machine (#239).
+   **The sync also bounds the device memory that queued uploads hold** (#239, owner decision of
+   2026-12-29). Without it, the uploads of many params are queued before the device has run them,
+   and their memory beyond the pools stays held until the next sync. On the Windows reference
+   machine (the Vulkan RTX 3060 alone in its process, NVIDIA's Vulkan driver only, the same driver,
+   two runs one right after the other), the 8B exit test without the sync (`main` `56458fd`) fails
+   at the first logits read with `out of device memory allocating 430940160 bytes` for
+   `output.weight`, with 4.17 GiB in CubeCL's pools and an `nvidia-smi` peak of 5,330 MiB on a
+   675 MiB baseline; with the sync (PR 244 at `e6171ab`) it passes 3 of 3, with 4.58 GiB in the
+   pools and a peak of 5,526 MiB on a 620 MiB baseline. In PR 244's diagnostic run the pools
+   reserved what they used (padding near 0), so their page sizes were not the cause. Which memory
+   the queued uploads hold (most likely wgpu's staging memory of uploads not yet submitted or
+   polled) is inferred from these runs, not measured directly ([upstream-findings.md](../upstream-findings.md)
+   M3-13).
    **Testing it** (owner decision P4): with `polypous-backend`'s `test-fault-injection` feature
    (never in a release build), `POLYPOUS_TEST_DEVICE_MEMORY_LIMIT_MIB` (whole MiB), or
    `polypous_backend::tensor::memory_limit::set_device_memory_limit` (bytes), sets a test-only

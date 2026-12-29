@@ -269,6 +269,7 @@ Open items to keep in mind:
   | Windows, `cuda:0` | 3 of 3 (f64 bound included: 1 − cos ≤ 1.5e-7) | 6.41–6.89 tokens/s | 0.77–0.78 tokens/s | 4.58 GiB in the pools, 5571 MiB in `nvidia-smi` |
   | Windows, Vulkan Iris Xe (information) | 3 of 3 | 5.58 tokens/s | 0.17 tokens/s | 4.58 GiB in the pools |
   | Windows, Vulkan RTX 3060 | **0 of 3: out of device memory** for `output.weight` (430,940,160 bytes) with 4.17 GiB in use (#239), reported at the first `generate` as `backend` (#240) | | | |
+  | Windows, Vulkan RTX 3060, PR 244 (`e6171ab`, 2026-12-29) | 3 of 3 (32 of 32 tokens, f64 bound held) | | | 4.58 GiB in the pools, `nvidia-smi` peak 5,526 MiB on a 620 MiB baseline (the full run: 4,920,221,696 B reserved after the load, peak 5,957 MiB on a 790–820 MiB baseline) |
 
   Every passing device has all 32 tokens of every prompt identical to llama.cpp, first-step
   cosine with llama.cpp 0.998791 to 0.999513 (min 0.995) and with the f64 reference at least
@@ -280,17 +281,27 @@ Open items to keep in mind:
   its own process this didn't happen, and no TDR was logged. GPU decoding is slower than the CPU's
   (#242, M4). Not run yet: the Debian CPU run, the 8B HF validation (gated, Debian), and the
   regular GPU command with `--no-fail-fast` (the first run stopped after the first failing test
-  binary, the known #64 cases of `llm_tiny`). #239, #240 and #241 block #155.
-- #239 step 1 and #240 (cloud, CPU and lavapipe): an out-of-memory while the weights upload now
+  binary, the known #64 cases of `llm_tiny`). #239, #240 and #241 block #155; PR 244 fixes #239
+  and #240, so #241 remains.
+- #239 and #240, fixed by PR 244 (owner decision, 2026-12-29: no step 2). **The 8B now passes on
+  every GPU of the reference machine**: `cuda:0`, the Vulkan RTX 3060 and the Iris Xe (information).
+  On the RTX 3060 `main` `56458fd` still failed with out of device memory for `output.weight`; PR 244
+  passed 3 of 3, run right after it. The per-param sync bounds the memory that queued uploads hold
+  (runtime.md §2 step 9, M3-13; the mechanism is inferred, not measured). The margin on the RTX 3060
+  is thin: a peak of about 5.5 of its 6.1 GB. After `Model::close` the pools keep their pages
+  (4.76 GiB reserved, 0 in use, on every GPU), recorded in #241.
+- PR 244 (cloud, CPU and lavapipe; Windows as above): an out-of-memory while the weights upload now
   ends `Engine::load` with `OutOfMemory` naming the param's tensor and the device, after a buffer
   check per param (runtime.md §2 step 9), and frees what was uploaded; a device out-of-memory in a
   call, a session's state allocation or a read is `OutOfMemory`, classified by CubeCL's variant or
   message (runtime.md §5). Tested with a test-only device memory limit on the CPU and lavapipe
   (`device_oom.rs`) and with a real CubeCL `BufferTooBig` on lavapipe (`device_errors.rs`). The GPU
   `llm` tests run each device in its own child process with a timeout (testing-strategy.md §3.16).
-  The memory diagnostic (`llm_llama3_8b_memory_diagnostic_on_gpus`, `MEMORY` lines) is ready for
-  the Windows measurement of #239; the fix (step 2) follows from its numbers. Not run on a real GPU
-  yet: the diagnostic, the RTX 3060's `OutOfMemory` at load, and the GPU cost of the per-param check.
+  The memory diagnostic (`llm_llama3_8b_memory_diagnostic_on_gpus`, `MEMORY` lines) ran on every
+  GPU on Windows. `device_oom` passes on `cuda:0` and both Vulkan GPUs, and `device_errors` classifies
+  the real `BufferTooBig` as out of memory on `cuda:0` and the Iris Xe. A real driver out-of-memory
+  at load wasn't reached on real hardware (the 8B fits now), so that path is tested only with the
+  test-only limit.
 - #64 (CUDA f32 `matmul`): a Burn upgrade task once Burn ships the precision switch. M3's exit
   compares greedy tokens within a documented logit tolerance on CUDA too, so check early which of its
   paths run f32 `matmul` on CUDA.

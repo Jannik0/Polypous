@@ -787,6 +787,9 @@ All notable changes to Polypous are documented here. The format follows
   call, a session's state allocation or the read of the logits is `OutOfMemory` too, by CubeCL's
   error variant where the backend sees one and otherwise by its message (runtime.md §5); every
   other device error stays `Backend`.
+- Llama-3-8B-Instruct Q4_K_M fits on the 6 GB RTX 3060 through Vulkan (#239): the device sync after
+  each param's upload also bounds the device memory that queued uploads hold (runtime.md §2 step 9,
+  upstream register M3-13). Before, the load succeeded and the first logits read ran out of memory.
 - `polyp devices` prints the device id that `--device` takes, in a new `ID` column in place of
   `BACKEND` (`cuda:0`, `vulkan:discrete_gpu:0`, `vulkan:integrated_gpu:0`, `cpu`), as public-api.md
   §1.2 says. Before, the table showed only the backend, so the ids had to be guessed (found in the
