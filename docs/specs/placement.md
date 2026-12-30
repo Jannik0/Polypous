@@ -152,10 +152,16 @@ device the process will use **before any of them computes** (issue #118):
 **Devices that stop responding** (#241). A device can be lost while it computes (a driver reset, a
 GPU fault, an over-committed card); CubeCL 0.11.3 then never completes a read in flight (upstream
 register M3-15) and has no lost-device query. So every **blocking wait** of the backend on a device
-has a deadline: a read back to the host (`DynTensor::into_data` and the ops that read a small
-result, such as an index-bounds check), a buffer check (`DynTensor::check_buffers`), a copy from a
-device to another device, the memory cleanup of a `close` (public-api.md §1.3) and the test-only
-memory queries.
+has a deadline: a read back to the host (`DynTensor::into_data`, the ops that read a small result
+such as an index-bounds check or the positions of `transformer.*`, and the in-process probe's
+read), a buffer check (`DynTensor::check_buffers`), a copy from a device to another device, the
+memory cleanup of a `close` (public-api.md §1.3) and the test-only memory queries.
+- **A read is whole inside its wait.** Burn 0.22.1 reads a CubeCL tensor lazily: its `TensorData`
+  holds CubeCL `Bytes` that copy the device memory to the host on their first access, on whichever
+  thread touches them. That copy is the wait for the device, so the backend makes it inside the
+  wait (`tensor::host_data`, with CubeCL's fallible `Bytes::read`), never later on the caller's
+  thread. Before PR 257's fix the copy ran outside it, which is why a lost RTX 3060 still hung
+  in `generate` on Windows.
 - **The deadline** is `EngineConfig::device_timeout_ms` (public-api.md §1.2; 300 s by default) for
   the calls on that engine's models, sessions and trainers, set per call on the calling thread; a
   backend caller outside the facade gets the default (`polypous_backend::device::with_device_timeout`
@@ -164,32 +170,45 @@ memory queries.
 - **Past the deadline** the operation fails with `TensorError::DeviceNotResponding` (the facade's
   `Backend`, with `context.device`): "device `<id>` is not responding: a read did not finish
   within 300 s, so the device may have been lost (a driver reset or a GPU fault); it is not used
-  again in this process". The device is then **marked as not responding** for the rest of the
-  process, like a device that failed to open: every later use of it is refused at once without a
-  new wait (`DeviceUnavailable`, the facade's `BackendUnavailable`: a load or trainer on it, a call
-  on a model, session or trainer on it, a new tensor, a later wait, a memory cleanup), and its
-  `close` releases nothing. The other devices are not affected.
+  again in this process".
+- **A failed device.** Two other ends mark the device the same way, as `TensorError::DeviceFailed`
+  (also `Backend`, with `context.device`): a wait whose job **panics** (CubeCL passes a panic of
+  its device thread on to the caller, and on a lost device its reads and syncs fail inside an
+  `expect`; the message keeps the panic's text, since a bug in Polypous's own job would end the
+  same way), and a read whose device-to-host copy fails with CubeCL's staging-buffer map error
+  (`the staging buffer could not be mapped`, `… map never completed`: the device is gone, as
+  with a destroyed wgpu device). Other read errors keep the classification of runtime.md §5
+  (`OutOfMemory` or `Backend`) and don't mark the device.
+- **After either,** the device is **marked as not responding** for the rest of the process, like
+  a device that failed to open: every later use of it is refused at once without a new wait
+  (`DeviceUnavailable`, the facade's `BackendUnavailable`: a load or trainer on it, a call on a
+  model, session or trainer on it, a new tensor, a later wait, a memory cleanup), and its `close`
+  releases nothing. The other devices are not affected.
 - **How it waits.** Polling CubeCL's async read with a deadline would not bound the wait (handing
   the read to CubeCL's device thread blocks, and on CUDA, and in `memory_cleanup` on wgpu, that
   thread blocks in the driver itself). So the wait runs on a **waiter thread** (`polypous-device-wait`)
   on the caller's CubeCL stream, and the caller waits for its answer with the deadline. Waiter
   threads are pooled for the process, one per wait in progress at a time (normally one per device
-  in use); a wait costs one hand-off to it and back. **Measured** (#241, cloud VM with 4 vCPUs,
-release build): about 23 µs per wait; a decode step of `llama_gqa`'s Q4_K_M file on lavapipe makes
-about 15 waits (the logits, the positions and index checks it reads back), so about 0.35 ms of a
-29 ms token; end to end, decode went from 34.1–35.1 to 33.3–33.8 tokens/s (three runs each, 128
-tokens). **The abandoned wait
-  stays blocked**: its waiter thread is leaked, with what the wait holds (the tensor being read),
-  and CubeCL's own threads of that device stay as they are. Nothing else is waited on: queued
-  work (kernel launches, uploads, allocations) returns without waiting for the device, so a device
-  thread that is itself stuck in the driver can still block a launch made before any wait noticed
-  it; a later call is refused before it launches anything.
+  in use); a wait costs one hand-off to it and back (about 23 µs on a 4-vCPU cloud VM; the end-to-end
+  cost on lavapipe is in PR 257). **The abandoned wait stays blocked**: its waiter thread is leaked,
+  with what the wait holds (the tensor being read), and CubeCL's own threads of that device stay
+  as they are. Nothing else is waited on: queued work (kernel launches, uploads, allocations)
+  returns without waiting for the device, so a device thread that is itself stuck in the driver
+  can still block a launch made before any wait noticed it; a later call is refused before it
+  launches anything.
+- **Drops never unwind.** The memory cleanup of a closed model or trainer runs in a drop; a panic
+  in it is caught and logged (a panic resumed in a drop while another one unwinds aborts the
+  process, which a destroyed device did before the fix).
 - **On the CPU** nothing is deferred (Burn's `flex` computes on the calling thread), so its waits
-  have no deadline and no waiter thread.
+  have no deadline and no waiter thread, and a panic in one unwinds as before.
 - **Testing it.** The backend's test-only `device::hang_waits(device, skip, count)` (feature
   `test-fault-injection`) makes waits on a device never finish: `device_timeout.rs` (the CPU, every
   OS) checks the error and the refusal after a 300 ms deadline, and the device-loss reproduction
-  (testing-strategy.md §3.16) uses it on lavapipe, where no device can be lost.
+  (testing-strategy.md §3.16) uses it on lavapipe, where no device can be lost by the driver. The
+  test-only `device::open_losable_device` / `lose_device` (features `test-fault-injection` and
+  `vulkan`) destroy lavapipe's wgpu device in the middle of a `generate`: `device_destroy.rs`
+  (CI's lavapipe job) checks the `Backend` error naming the device, no abort, the refusal of later
+  calls and that the CPU still works.
 
 What remains: a Vulkan device outside the set that is opened later still opens alone, possibly while
 another Vulkan device computes. That is a software rasterizer a direct backend user opted into

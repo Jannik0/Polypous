@@ -34,6 +34,36 @@ pub(crate) const OUT_OF_MEMORY_MESSAGES: [&str; 3] = [
     "An out-of-memory error happened during launch",
 ];
 
+/// The parts of CubeCL 0.11.3's messages (`cubecl-wgpu` `compute/stream.rs`, the read's staging
+/// buffer) that mark a read whose device-to-host copy itself failed: the device is gone (a lost
+/// or destroyed wgpu device; #241). Such a read marks the device as failed
+/// ([`from_read_message`]).
+pub(crate) const LOST_DEVICE_MESSAGES: [&str; 2] = [
+    "the staging buffer could not be mapped",
+    "the staging buffer's map never completed",
+];
+
+/// The error of a failed read on `device` (`message`, the text Burn or CubeCL gives): a lost
+/// device ([`LOST_DEVICE_MESSAGES`]) is [`TensorError::DeviceFailed`], and the device is marked
+/// as failed for the rest of the process (placement.md §1, "Devices that stop responding"); else
+/// as [`from_message`].
+pub(crate) fn from_read_message(message: String, device: DeviceId) -> TensorError {
+    if LOST_DEVICE_MESSAGES.iter().any(|m| message.contains(m)) {
+        crate::device::wait::mark_failed(
+            device,
+            "a read failed: its staging buffer could not be mapped",
+        );
+        return TensorError::DeviceFailed {
+            device: device.to_string(),
+            message: format!(
+                "a read failed, so the device may have been lost (a driver reset or a GPU fault); it is not used again in this process: {}",
+                message.replace('\n', " | ")
+            ),
+        };
+    }
+    from_message(message, device)
+}
+
 /// Whether a device error's text marks it as out of memory ([`OUT_OF_MEMORY_MESSAGES`]).
 pub(crate) fn is_out_of_memory_message(text: &str) -> bool {
     OUT_OF_MEMORY_MESSAGES.iter().any(|m| text.contains(m))

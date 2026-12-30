@@ -951,7 +951,7 @@ Every error of training is a `polypous::Error` with the kinds of public-api.md �
 | The device or host runs out of memory | `OutOfMemory` | `device` |
 | An out-of-range index while running (graph-ir.md §3.1.8, for example `nn.embedding` ids from data) | `InvalidInput` | `node` |
 | Backend failure | `Backend` | `node` |
-| A blocking wait on the device ran past `EngineConfig::device_timeout_ms` (the device may have been lost; placement.md §1, "Devices that stop responding") | `Backend` | `device` |
+| A blocking wait on the device ran past `EngineConfig::device_timeout_ms`, or failed as on a lost device (the device may have been lost; placement.md §1, "Devices that stop responding") | `Backend` | `device` |
 | A trainer created, resumed or run on a device that stopped responding earlier in the process | `BackendUnavailable` | `device` |
 | `run` while running, after the run finished or failed, or from its own callback; any call after `close` | `InvalidInput` | |
 | Cancelled while the trainer is created | `Cancelled` | |

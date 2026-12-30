@@ -12,7 +12,8 @@ All notable changes to Polypous are documented here. The format follows
   memory cleanup of `close`). A lost GPU device no longer hangs the process: the operation fails
   with `Backend` naming the device in `context.device`, and the device is refused with
   `BackendUnavailable` for the rest of the process (placement.md §1, "Devices that stop
-  responding"). The longest wait per device is logged at `debug`.
+  responding"). A wait that panics, or a read whose device copy fails as on a lost device, ends
+  the same way. The longest wait per device is logged at `debug`.
 - `polyps/qwen2.polyp`, the built-in definition of Qwen2 and Qwen2.5 (#152, polyp-format.md §9.6):
   GGUF files of architecture `qwen2` and transformers checkpoints of `model_type` `qwen2`, with the
   q/k/v biases, grouped-query attention, tied or separate output projections and `rotate_half`

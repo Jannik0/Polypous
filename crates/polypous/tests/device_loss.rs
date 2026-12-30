@@ -30,8 +30,9 @@
 //!   `end`;
 //! - `PANIC thread=<name or unnamed> id=<ThreadId> at <file:line:col>: <message>` from the test's
 //!   panic hook (it then calls the previous hook), for any thread of the process;
-//! - `WATCHDOG` if nothing progressed (a phase, a load event, a token, a record) for the
-//!   watchdog's time: it names the last phase and ends the process with exit code 3;
+//! - `WATCHDOG … pid <pid>` if nothing progressed (a phase, a load event, a token, a record) for
+//!   the watchdog's time: it names the last phase and ends the process with exit code 3 (or
+//!   waits, see `POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT`);
 //! - `LONGEST_WAIT device=<id> <ms> ms (deadline <s> s)`: the longest blocking device wait so far
 //!   (the margin to the deadline), after each device;
 //! - `ERROR device=<id> step=<step> (<kind>): <message>` for an operation that failed, and a
@@ -50,6 +51,8 @@
 //!   least the deadline plus 60 s, so a wait that ends at the deadline is never reported as a
 //!   hang.
 //! - `POLYPOUS_TEST_SKIP_CLOSE_CLEANUP=1`: `close` skips the memory cleanup (see above).
+//! - `POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT=1`: the watchdog prints its `WATCHDOG … pid <pid>` line
+//!   and then waits instead of exiting, so the hung process can be inspected (`gdb -p`, `cdb -p`).
 //! - `POLYPOUS_DEVICE_LOSS_HANG=<id>[@<n>]`: in that device's generate step, the blocking wait
 //!   after the first `n` (default 0) never finishes (the backend's test-only
 //!   `device::hang_waits`), as on a lost device, so the
@@ -146,24 +149,40 @@ mod reproduction {
         }));
     }
 
-    /// The watchdog: ends the process with exit code 3 after `limit` without progress.
+    /// The watchdog: after `limit` without progress, prints `WATCHDOG` with the process id and
+    /// ends the process with exit code 3, or, with `POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT=1`, waits
+    /// forever so the hung process can be inspected (a debugger attaches to the pid).
     fn start_watchdog(limit: Duration) {
+        let hold = std::env::var("POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT").is_ok_and(|v| v == "1");
         touch("start");
         std::thread::Builder::new()
             .name("device-loss-watchdog".into())
             .spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(5).min(limit));
-                    let p = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
-                    let Some(p) = p.as_ref() else { continue };
+                    let guard = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(p) = guard.as_ref() else { continue };
                     if p.at.elapsed() >= limit {
                         eprintln!(
-                            "WATCHDOG no progress for {:.0} s (limit {} s), panics so far {}; last phase: {}",
+                            "WATCHDOG no progress for {:.0} s (limit {} s), panics so far {}; last phase: {}; pid {}{}",
                             p.at.elapsed().as_secs_f64(),
                             limit.as_secs(),
                             PANICS.load(Ordering::SeqCst),
-                            p.phase
+                            p.phase,
+                            std::process::id(),
+                            if hold {
+                                "; waiting for a debugger (POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT=1)"
+                            } else {
+                                ""
+                            }
                         );
+                        if hold {
+                            // Release the lock, so the other threads' stacks stay where they hung.
+                            drop(guard);
+                            loop {
+                                std::thread::park();
+                            }
+                        }
                         std::process::exit(3);
                     }
                 }

@@ -12,6 +12,10 @@
 //!
 //! # How
 //!
+//! A read runs whole inside the job: Burn returns CubeCL's lazy `Bytes`, which copy the device
+//! memory on first access, so the job materializes them (`tensor::host_data`) before it
+//! returns.
+//!
 //! CubeCL offers async reads, but polling one on the calling thread with a deadline doesn't bound
 //! the wait: the first poll hands the read to CubeCL's device thread and blocks until that thread
 //! takes it (`submit_blocking`), and on CUDA, and in `memory_cleanup` on wgpu, the device thread
@@ -23,7 +27,10 @@
 //! be on the calling thread.
 //!
 //! When the deadline passes, the caller gets [`TensorError::DeviceNotResponding`] naming the
-//! device, and the device is marked as not responding for the rest of the process: every later
+//! device; when the job panics (CubeCL passes its device thread's panics on to the caller, and
+//! on a lost device its reads fail inside an `expect`), [`TensorError::DeviceFailed`] with the
+//! panic's message. Either way the device is marked as not responding for the rest of the
+//! process: every later
 //! wait on it, and every later use of it ([`resolve_device`](super::resolve)), fails at once with
 //! [`TensorError::DeviceUnavailable`] and never waits again. The abandoned wait stays blocked:
 //! its waiter thread is leaked (it never returns to the pool unless the device answers after
@@ -47,7 +54,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -142,7 +149,7 @@ fn refused(device: DeviceId, why: &str) -> TensorError {
     TensorError::DeviceUnavailable {
         device,
         reason: format!(
-            "it stopped responding earlier in this process and is not used again ({why})"
+            "it failed or stopped responding earlier in this process and is not used again ({why})"
         ),
     }
 }
@@ -230,9 +237,10 @@ fn dispatch(job: Job) -> Result<(), TensorError> {
 /// check", …), with the deadline of [`device_timeout`]. See the module documentation.
 ///
 /// # Errors
-/// [`TensorError::DeviceUnavailable`] at once if a wait on `device` ran past its deadline
-/// before; [`TensorError::DeviceNotResponding`] if this one does; a panic of `job` is resumed on
-/// the calling thread.
+/// [`TensorError::DeviceUnavailable`] at once if a wait on `device` ran past its deadline or
+/// panicked before; [`TensorError::DeviceNotResponding`] if this one runs past it;
+/// [`TensorError::DeviceFailed`] if `job` panics on the waiter thread (the device is then marked
+/// as after a timeout). On the CPU, where the job runs inline, a panic unwinds as before.
 pub(crate) fn wait<T: Send + 'static>(
     device: DeviceId,
     what: &str,
@@ -262,7 +270,7 @@ pub(crate) fn wait<T: Send + 'static>(
             note_wait(device, started.elapsed(), timeout);
             Ok(value)
         }
-        Ok(Err(panic)) => resume_unwind(panic),
+        Ok(Err(panic)) => Err(failed(device, what, panic.as_ref())),
         Err(RecvTimeoutError::Timeout) => Err(give_up(device, what, timeout)),
         Err(RecvTimeoutError::Disconnected) => Err(TensorError::Backend {
             message: format!("{what} on device {device} ended without an answer"),
@@ -313,6 +321,38 @@ fn give_up(device: DeviceId, what: &str, timeout: Duration) -> TensorError {
     }
 }
 
+/// Marks `device` as not usable for the rest of the process (`why` is kept for the refusals), as
+/// after a timeout: a wait that panicked, or a read whose device copy failed
+/// (`tensor::device_error::from_read_message`).
+pub(crate) fn mark_failed(device: DeviceId, why: &str) {
+    with_state(|s| {
+        if !s.lost.iter().any(|(id, _)| *id == device) {
+            s.lost.push((device, why.to_string()));
+        }
+    });
+}
+
+/// Marks `device` as failed after its wait `what` panicked (CubeCL resumes its device thread's
+/// panics in the caller, as on a lost device) and returns the error, with the panic's message.
+fn failed(device: DeviceId, what: &str, panic: &(dyn std::any::Any + Send)) -> TensorError {
+    let text = panic
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic without a message".to_string());
+    let message = format!(
+        "{what} panicked ({}), so the device may have been lost (a driver reset or a GPU fault); \
+         it is not used again in this process",
+        text.replace('\n', " | ")
+    );
+    mark_failed(device, &format!("{what} panicked"));
+    tracing::error!(target: "polypous", %device, "{message}");
+    TensorError::DeviceFailed {
+        device: device.to_string(),
+        message,
+    }
+}
+
 /// `300`, `0.5`: seconds without trailing zeros.
 fn format_secs(d: Duration) -> String {
     let ms = d.as_millis();
@@ -348,15 +388,27 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_returns_its_value_and_resumes_its_panic() {
+    fn a_wait_returns_its_value_and_a_panic_fails_the_device() {
         // An id no test opens: `wait` doesn't resolve it, it only runs the job on a waiter.
         let device = DeviceId::Cuda { index: 9_001 };
         assert_eq!(wait(device, "a read", || 7), Ok(7));
         assert!(longest_wait(device).is_some());
-        let panicked = catch_unwind(|| wait(device, "a read", || -> u8 { panic!("job panic") }));
-        assert!(panicked.is_err());
-        // The waiter survived the panic and the device is still fine.
-        assert_eq!(wait(device, "a read", || 8), Ok(8));
+        let err = wait(device, "a read", || -> u8 { panic!("job panic") }).unwrap_err();
+        let TensorError::DeviceFailed {
+            device: named,
+            message,
+        } = &err
+        else {
+            panic!("{err:?}");
+        };
+        assert_eq!(named, "cuda:9001");
+        assert!(message.contains("a read panicked (job panic)"), "{message}");
+        // The device is refused from then on; another device's waiter still works.
+        assert!(matches!(
+            wait(device, "a read", || 8),
+            Err(TensorError::DeviceUnavailable { .. })
+        ));
+        assert_eq!(wait(DeviceId::Cuda { index: 9_004 }, "a read", || 9), Ok(9));
     }
 
     /// #241's check of the deadline on every OS (the test-only hang stands for a lost device).

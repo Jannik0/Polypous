@@ -332,7 +332,8 @@ fn failed_device<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a
     while let Some(e) = next {
         if let Some(
             TensorError::OutOfMemory { device, .. }
-            | TensorError::DeviceNotResponding { device, .. },
+            | TensorError::DeviceNotResponding { device, .. }
+            | TensorError::DeviceFailed { device, .. },
         ) = e.downcast_ref::<TensorError>()
         {
             return Some(device);
@@ -347,7 +348,9 @@ fn tensor_error_kind(error: &TensorError) -> ErrorKind {
     match error {
         TensorError::UnsupportedDType { .. } => ErrorKind::UnsupportedOperation,
         TensorError::DeviceUnavailable { .. } => ErrorKind::BackendUnavailable,
-        TensorError::Backend { .. } | TensorError::DeviceNotResponding { .. } => ErrorKind::Backend,
+        TensorError::Backend { .. }
+        | TensorError::DeviceNotResponding { .. }
+        | TensorError::DeviceFailed { .. } => ErrorKind::Backend,
         TensorError::OutOfMemory { .. } => ErrorKind::OutOfMemory,
         _ => ErrorKind::InvalidInput,
     }

@@ -404,10 +404,12 @@ fn state_error(entry: &str, source: TensorError) -> RuntimeError {
             reason: message,
         },
         // The buffer check ran past its deadline (placement.md §1): a device error, not memory.
-        source @ TensorError::DeviceNotResponding { .. } => SessionProblem::StateDevice {
-            entry: entry.to_owned(),
-            reason: source.to_string(),
-        },
+        source @ (TensorError::DeviceNotResponding { .. } | TensorError::DeviceFailed { .. }) => {
+            SessionProblem::StateDevice {
+                entry: entry.to_owned(),
+                reason: source.to_string(),
+            }
+        }
         other => SessionProblem::StateAllocation {
             entry: entry.to_owned(),
             reason: other.to_string(),

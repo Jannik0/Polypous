@@ -25,6 +25,7 @@ use burn::tensor::{DType as BurnDType, Device, FloatDType, Int, Tensor};
 use super::gradient::{constant, with_reduced_gradient};
 use super::{DTypeClass, backend_error, check_axis, check_shape};
 use crate::device::DeviceId;
+use crate::tensor::host_data;
 use crate::tensor::{DType, DynTensor, Ranked, Result, TensorError, map_rank};
 
 /// The four value reductions.
@@ -477,7 +478,7 @@ fn strides(shape: &[usize]) -> Vec<usize> {
 fn host_sum_i64<const D: usize>(x: Tensor<D, Int>, axes: &[usize]) -> Result<Tensor<D, Int>> {
     let device = x.device();
     let shape = x.dims();
-    let data = super::device_read(&device, move || x.try_into_data())?.map_err(backend_error)?;
+    let data = super::device_read(&device, move || host_data(x.try_into_data()))?;
     let values = data.as_slice::<i64>().map_err(backend_error)?;
     let mut out_shape = shape;
     for &axis in axes {
@@ -512,7 +513,7 @@ fn host_sum_i64<const D: usize>(x: Tensor<D, Int>, axes: &[usize]) -> Result<Ten
 fn host_cumsum<const D: usize>(x: Tensor<D, Int>, dim: usize) -> Result<Tensor<D, Int>> {
     let device = x.device();
     let shape = x.dims();
-    let data = super::device_read(&device, move || x.try_into_data())?.map_err(backend_error)?;
+    let data = super::device_read(&device, move || host_data(x.try_into_data()))?;
     let n = shape[dim];
     let inner: usize = shape[dim + 1..].iter().product();
     let data = match data.dtype() {

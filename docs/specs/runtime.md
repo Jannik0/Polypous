@@ -400,9 +400,10 @@ kinds of binding and device failures.
   defers the error, an out-of-memory of one node's output can surface at a later node or at the
   read of the results; it is still `OutOfMemory`.
 - **A device that stops responding** (#241). A blocking wait on the device (a read, a buffer check)
-  that runs past its deadline is `TensorError::DeviceNotResponding`, naming the device
-  ([placement.md §1, "Devices that stop responding"](placement.md#1-device-discovery)). The runtime
-  maps it to `Backend` wherever it reaches it, also in a session's state allocation (§7.1 step 3:
+  that runs past its deadline is `TensorError::DeviceNotResponding`, and one that panics, or a read
+  whose device copy fails as on a lost device, is `TensorError::DeviceFailed`, both naming the
+  device ([placement.md §1, "Devices that stop responding"](placement.md#1-device-discovery)). The
+  runtime maps both to `Backend` wherever it reaches them, also in a session's state allocation (§7.1 step 3:
   it is not an out-of-memory); the facade puts the device in `context.device`. Later uses of the
   device are `DeviceUnavailable` (`BackendUnavailable`).
 - Weight errors name the tensor; binding errors name the input, state entry, symbol or node.

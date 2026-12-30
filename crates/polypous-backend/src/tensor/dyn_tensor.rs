@@ -232,7 +232,7 @@ impl DynTensor {
             "a read",
             move || with_rank!(inner, t => t.into_burn_data()),
         )?
-        .map_err(|message| super::device_error::from_message(message, device))?;
+        .map_err(|message| super::device_error::from_read_message(message, device))?;
         let shape = burn_data.shape().iter().map(|&dim| dim as u64).collect();
         let (bytes, _, stored) = burn_data.into_parts();
 
@@ -448,15 +448,16 @@ impl<const D: usize> Ranked<D> {
         }
     }
 
-    /// The tensor's data, or the backend's error as text (classified by the caller, which knows
-    /// the device).
+    /// The tensor's data in host memory, or the backend's error as text (classified by the
+    /// caller, which knows the device). Reads the device now ([`host_data`]): call it inside the
+    /// wait that has the deadline.
     fn into_burn_data(self) -> std::result::Result<burn::tensor::TensorData, String> {
         let data = match self {
             Ranked::Float(t) => t.try_into_data(),
             Ranked::Int(t) => t.try_into_data(),
             Ranked::Bool(t) => t.try_into_data(),
         };
-        data.map_err(|err| format!("{err:?}"))
+        host_data(data)
     }
 
     /// Burn tensors share their buffer, so the clones are cheap.
@@ -477,6 +478,27 @@ impl<const D: usize> Ranked<D> {
         };
         TensorError::UnsupportedOperation { op, dtype }
     }
+}
+
+/// Burn's result of a read, with its bytes in host memory **now**, or the error as text.
+///
+/// Burn 0.22.1 reads a CubeCL tensor lazily (`burn-cubecl` `into_data` uses
+/// `Client::read_lazy_async`): its `TensorData` holds CubeCL `Bytes` that copy the device memory
+/// to the host on their first access (`LazyDeviceController`), on whichever thread touches them
+/// first. That copy is the wait for the device, so it must happen inside the wait that has the
+/// deadline (`device/wait.rs`; #241), not later on the caller's thread. CubeCL's fallible
+/// `Bytes::read` does it here and returns a failed device read as an error instead of the
+/// panic of `Deref`. The controller keeps what it read, so later accesses copy nothing from the
+/// device. Bytes already in host memory (the CPU backend) are only borrowed.
+pub(crate) fn host_data<E: fmt::Debug>(
+    data: std::result::Result<burn::tensor::TensorData, E>,
+) -> std::result::Result<burn::tensor::TensorData, String> {
+    let data = data.map_err(|err| format!("{err:?}"))?;
+    let (bytes, shape, dtype) = data.into_parts();
+    bytes
+        .read(Default::default())
+        .map_err(|err| format!("the device read failed: {err}"))?;
+    Ok(burn::tensor::TensorData::from_bytes(bytes, shape, dtype))
 }
 
 /// The Burn device for a public [`DeviceId`], or `DeviceUnavailable`. See `device/resolve.rs` for

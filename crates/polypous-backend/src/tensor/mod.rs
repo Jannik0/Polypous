@@ -77,6 +77,7 @@ pub use dyn_tensor::DynTensor;
 // For the ops module (`crate::ops`).
 pub(crate) use data::num_elements;
 pub(crate) use dyn_tensor::{
-    Inner, Ranked, check_device_supports, dispatch_rank, map_rank, resolve, with_rank, zip_rank,
+    Inner, Ranked, check_device_supports, dispatch_rank, host_data, map_rank, resolve, with_rank,
+    zip_rank,
 };
 pub use error::{Result, TensorError};

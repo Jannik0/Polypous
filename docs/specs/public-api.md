@@ -436,7 +436,7 @@ and a broken invariant's (`Internal`) asks to report a bug, with the runtime's t
 | Cancelled | `Cancelled` | `node` (if a node was next) |
 | A model used after `close()` | `InvalidInput` | |
 | Backend failure | `Backend` | `node` |
-| A blocking wait on the device ran past `device_timeout_ms` (the device may have been lost) | `Backend` | `device` (`node` where one ran) |
+| A blocking wait on the device ran past `device_timeout_ms`, or failed as on a lost device (the device may have been lost; placement.md §1) | `Backend` | `device` (`node` where one ran) |
 | A call on a model whose device stopped responding earlier in the process | `BackendUnavailable` | `device` |
 
 **What `close` returns** (#241, owner decision 1 of Part B). GPU runtimes keep a freed tensor's
@@ -798,7 +798,7 @@ pointer in `context.pointer`, the `.polyp` file in `context.file` and every diag
 | Text generation | pipelines.md §2.8 | |
 | Cancelled while loading | `Cancelled` | |
 | A model, session or engine used after `close()` | `InvalidInput` | |
-| A blocking wait on the device ran past `device_timeout_ms` in a load, `new_session`, `generate` or `reset` (the device may have been lost) | `Backend` | `device` |
+| A blocking wait on the device ran past `device_timeout_ms`, or failed as on a lost device, in a load, `new_session`, `generate` or `reset` (placement.md §1) | `Backend` | `device` |
 | A load, session or call on a device that stopped responding earlier in the process | `BackendUnavailable` | `device` |
 
 Details settled with #150 part B (owner decision on PR 233):

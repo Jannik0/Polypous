@@ -58,7 +58,7 @@ pub(crate) fn resolve_device_alone(id: DeviceId) -> Result<Device, String> {
     open_set::check_failed(id)?;
     if let Some(why) = super::wait::not_responding(id) {
         return Err(format!(
-            "it stopped responding earlier in this process and is not used again ({why})"
+            "it failed or stopped responding earlier in this process and is not used again ({why})"
         ));
     }
     Ok(device)

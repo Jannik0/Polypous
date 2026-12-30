@@ -2079,7 +2079,9 @@ skips the cleanup in `close`, as before Part B) the Vulkan device can be lost ag
 then end with an `ERROR` line (`backend`, naming the device) within the deadline, never with
 `WATCHDOG`, and the later devices still run. `POLYPOUS_DEVICE_LOSS_TIMEOUT_S` sets the engine's
 `device_timeout_ms` (default 300 s), so that run doesn't take five minutes; the watchdog is always
-at least the deadline plus 60 s. `POLYPOUS_DEVICE_LOSS_HANG=<id>[@<n>]` makes the wait after the
+at least the deadline plus 60 s. `POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT=1` makes the watchdog print its `WATCHDOG … pid <pid>` line
+and then wait instead of exiting, so a debugger can take the hung process's stacks (`gdb -p`,
+`cdb -p`). `POLYPOUS_DEVICE_LOSS_HANG=<id>[@<n>]` makes the wait after the
 first `n` of that device's generate step never finish (the backend's test-only
 `device::hang_waits`), for the error path where no device can be lost (lavapipe). In both modes,
 `backend` and `backend_unavailable` errors naming their device are counted as
@@ -2105,7 +2107,12 @@ leaves the other's bytes in use unchanged and its tokens the same. **The deadlin
 `device_timeout.rs` (the CPU, normal CI on every OS) hangs a read with `device::hang_waits` and a
 300 ms `device_timeout_ms`, and requires `Backend` with `context.device` after the deadline, then
 `BackendUnavailable` at once for the next run and load; `device::wait`'s unit tests check the same
-on the backend, and that a waiter survives a panicking job.
+on the backend, and that a panicking job fails the device (`DeviceFailed`) while the waiter
+survives. **A destroyed device** (`device_destroy.rs`, `#[ignore = "gpu"]`, CI's lavapipe job): the
+backend's test-only `device::open_losable_device` / `lose_device` destroy lavapipe's wgpu device
+after token 3 of a `generate` of `llama_gqa` Q4_K_M; the call must end with `Backend` naming the
+device within the deadline, without an abort, later calls (`generate`, a load) are
+`BackendUnavailable` at once, and the CPU still loads and generates.
 
 The 8B from the publisher's HF safetensors (#129 D2, #151 D4) is `llm_llama3_8b_hf_weights_validate`
 in the same file: `polypous::polyp::validate` of `polyps/llama.polyp` against the directory

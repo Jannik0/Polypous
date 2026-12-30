@@ -90,13 +90,20 @@ impl Drop for DeviceMemoryRelease {
         if wait::not_responding(device).is_some() {
             return;
         }
-        let released = wait::with_device_timeout(self.timeout, || release_device_memory(device));
+        // A drop never unwinds: a panic here during another panic's unwinding aborts the
+        // process (seen with a destroyed device, #241), so it is caught and logged.
+        let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait::with_device_timeout(self.timeout, || release_device_memory(device))
+        }));
         match released {
-            Ok(()) => {
-                tracing::debug!(target: "polypous", %device, "released the device's unused memory")
+            Ok(Ok(())) => {
+                tracing::debug!(target: "polypous", %device, "released the device's unused memory");
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 tracing::warn!(target: "polypous", %device, "could not release the device's unused memory: {err}");
+            }
+            Err(_) => {
+                tracing::warn!(target: "polypous", %device, "releasing the device's unused memory panicked");
             }
         }
     }

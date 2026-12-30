@@ -9,17 +9,18 @@
 //! `POLYPOUS_DEVICE_DESTROY_HOLD=1` the watchdog then keeps the process alive (for
 //! `gdb -p <pid> -batch -ex 'thread apply all bt'`), else it exits with code 3.
 //!
-//! **Opt-in for now** (`POLYPOUS_TEST_DESTROY_DEVICE=1`, else `SKIPPED`): on PR 257's head it
-//! fails (#241, the lead's investigation of 2026-12-30): the device read happens outside the
-//! deadline (Burn's `into_data` returns CubeCL's lazy `Bytes`, read on first access on the calling
-//! thread), the error comes as a panic (`Internal`), and the cleanup's panic in a drop aborts the
-//! process. It becomes a CI test with the fix.
+//! What it checks (#241): the call ends with `Backend` naming the device in `context.device`
+//! within the deadline, the process doesn't abort, later calls on the device (a `generate`, a
+//! load) are `BackendUnavailable` at once, closing never waits, and the CPU still loads and
+//! generates. On lavapipe a destroyed device fails its reads' buffer maps with an error (wgpu
+//! hands the error to the map callback; the poll thread doesn't panic, unlike the lost RTX 3060
+//! on Windows, M3-15), so this checks the error path of a read, not the deadline.
 //!
 //! Its own test binary: the lost device stays lost for the process. Needs the tiny models
 //! (`python tools/reference/fetch_fixtures.py 'llm-tiny-*'`; `SKIPPED` without them) and lavapipe:
 //!
 //! ```text
-//! VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json POLYPOUS_TEST_DESTROY_DEVICE=1 \
+//! VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
 //!   cargo test -p polypous --features vulkan --test device_destroy -- --include-ignored --nocapture
 //! ```
 
@@ -41,10 +42,6 @@ mod destroy {
     static DONE: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn run() {
-        if !std::env::var("POLYPOUS_TEST_DESTROY_DEVICE").is_ok_and(|v| v == "1") {
-            eprintln!("SKIPPED: set POLYPOUS_TEST_DESTROY_DEVICE=1 (module documentation)");
-            return;
-        }
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/cache/llm-tiny/llama_gqa/llama_gqa-q4_k_m.gguf");
         if !path.is_file() {
@@ -138,28 +135,82 @@ mod destroy {
         let took = destroyed_at.map(|t| t.elapsed().as_secs_f64());
         eprintln!("RESULT after {took:?} s, tokens {n}: {result:?}");
         let err = result.expect_err("generate on a destroyed device must fail");
-        assert!(
-            matches!(
-                err.kind,
-                polypous::ErrorKind::Backend | polypous::ErrorKind::BackendUnavailable
-            ),
-            "{err:?}"
-        );
+        assert_eq!(err.kind, polypous::ErrorKind::Backend, "{err:?}");
         assert_eq!(
             err.context.device.as_deref(),
             Some("vulkan:cpu:0"),
             "{err:?}"
         );
-        // Later use is refused at once.
-        let started = Instant::now();
-        let again = session.generate(
-            TextRequest::prompt("Bob"),
-            &CancellationToken::new(),
-            |_| {},
+        assert!(
+            err.message.contains("may have been lost"),
+            "{}",
+            err.message
         );
+        assert!(took.is_some_and(|t| t < timeout_s as f64), "{took:?}");
+        // Later use of the device is refused at once, without a wait.
+        let started = Instant::now();
+        let again = session
+            .generate(
+                TextRequest::prompt("Bob"),
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .unwrap_err();
         eprintln!("AGAIN after {:?}: {again:?}", started.elapsed());
-        assert!(again.is_err());
+        assert_eq!(
+            again.kind,
+            polypous::ErrorKind::BackendUnavailable,
+            "{again:?}"
+        );
+        assert_eq!(
+            again.context.device.as_deref(),
+            Some("vulkan:cpu:0"),
+            "{again:?}"
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
+        let mut options = LoadOptions::default();
+        options.device = Some(device);
+        let load = engine
+            .load(
+                ModelSource::path(&path),
+                options,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .unwrap_err();
+        assert_eq!(
+            load.kind,
+            polypous::ErrorKind::BackendUnavailable,
+            "{load:?}"
+        );
+        // Closing the model never waits on the lost device.
+        session.close();
+        model.close();
+        // The CPU still works.
+        let mut options = LoadOptions::default();
+        options.device = Some(DeviceId::Cpu);
+        options.compute_dtype = ComputeDtype::F32;
+        let cpu = engine
+            .load(
+                ModelSource::path(&path),
+                options,
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .unwrap();
+        let mut request = TextRequest::prompt("Alice was");
+        request.temperature = Some(0.0);
+        request.max_tokens = Some(Some(4));
+        let tokens = cpu
+            .text_generation()
+            .unwrap()
+            .new_session(TextSessionOptions::default())
+            .unwrap()
+            .generate(request, &CancellationToken::new(), |_| {})
+            .unwrap()
+            .tokens;
+        eprintln!("CPU after the loss: {} tokens", tokens.len());
+        assert_eq!(tokens.len(), 4);
     }
 }
 
