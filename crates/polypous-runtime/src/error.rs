@@ -628,7 +628,7 @@ fn tensor_error_kind(err: &TensorError) -> ErrorKind {
         | TensorError::UnsupportedOperation { .. }
         | TensorError::InferenceOnly { .. } => ErrorKind::UnsupportedOperation,
         TensorError::DeviceUnavailable { .. } => ErrorKind::BackendUnavailable,
-        TensorError::Backend { .. } => ErrorKind::Backend,
+        TensorError::Backend { .. } | TensorError::DeviceNotResponding { .. } => ErrorKind::Backend,
         TensorError::OutOfMemory { .. } => ErrorKind::OutOfMemory,
         _ => ErrorKind::Internal,
     }

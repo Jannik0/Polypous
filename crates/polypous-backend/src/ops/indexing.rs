@@ -116,7 +116,9 @@ pub(super) fn check_indices(op: &'static str, index: &DynTensor, size: usize) ->
         Ranked::Int(t) => Tensor::cat(vec![t.clone().min(), t.max()], 0),
         other => return Err(other.kind_error(op)),
     });
-    let data = bounds.try_into_data().map_err(backend_error)?;
+    let device = bounds.device();
+    let data =
+        super::device_read(&device, move || bounds.try_into_data())?.map_err(backend_error)?;
     let values: Vec<i64> = data.iter::<i64>().collect();
     let [min, max] = values[..] else {
         return Err(TensorError::Backend {

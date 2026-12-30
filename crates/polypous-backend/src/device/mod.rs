@@ -28,8 +28,10 @@ mod discover;
 mod info;
 mod open_set;
 mod probe;
+mod release;
 mod resolve;
 mod select;
+pub(crate) mod wait;
 
 pub use discover::{
     EnumerateOptions, EnumerationError, describe_device, enumerate_devices, enumerate_devices_with,
@@ -43,5 +45,14 @@ pub use info::{
 pub use open_set::{VulkanOpenStep, note_probe_results, vulkan_open_step};
 pub use probe::probe_device;
 pub(crate) use probe::probe_device_alone;
+#[cfg(feature = "test-fault-injection")]
+pub use release::SKIP_CLEANUP_VAR;
+pub use release::{DeviceMemoryRelease, release_device_memory};
 pub(crate) use resolve::resolve_device;
 pub use select::{group_physical_devices, probe_order, probe_rank, select_primary_gpu};
+#[cfg(feature = "test-fault-injection")]
+pub use wait::hang_waits;
+pub use wait::{
+    DEFAULT_DEVICE_TIMEOUT, DeviceTimeoutScope, check_device_responding, device_timeout,
+    device_timeout_scope, longest_wait, with_device_timeout,
+};

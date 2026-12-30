@@ -2041,7 +2041,7 @@ of the `param` bytes shows what the pools hold beyond the weights; the auxiliary
 growth from `after_load` to `after_first_decode` show the run's own memory. The device's own count
 (`nvidia-smi`, a driver budget) is outside these lines: compare it by hand.
 
-**The device-loss reproduction** (#241 Part A, owner decisions 2026-12-30).
+**The device-loss reproduction** (#241 Part A, owner decisions 2026-12-30; Part B's check).
 `llm_device_loss_in_one_process` (`tests/device_loss.rs`, `#[ignore = "llm"]`, with the `cuda` or
 `vulkan` feature) runs the GPU devices **in one process on purpose**, one after the other: per device
 it loads the 8B as the exit test does (f32 compute, f16 KV cache), generates a short greedy reply
@@ -2064,18 +2064,48 @@ on the same physical GPU, then every other available GPU device; `POLYPOUS_DEVIC
 - `WATCHDOG no progress for <s> s …; last phase: <line>`: nothing progressed (a phase, a load event,
   a token, a record) for `POLYPOUS_DEVICE_LOSS_WATCHDOG_S` (default 600 s); the process then exits
   with code 3, so a hang ends.
+- `LONGEST_WAIT device=<id> <ms> ms (deadline <s> s)` after each device: the longest blocking
+  device wait so far (placement.md §1, "Devices that stop responding"), the margin to the deadline.
 - `ERROR device=<id> step=<step> (<kind>): …` for an operation that failed (the run goes on with
-  the next device), `GENERATED` with the reply, and a final `SUMMARY devices N errors E panics P`.
-  The test fails if an operation failed or a thread panicked.
+  the next device), `GENERATED` with the reply, and a final `SUMMARY devices N errors E
+  expected_device_errors X panics P`. The test fails if an operation failed or a thread panicked,
+  except in the two modes below that expect a device error.
+
+**What it expects since Part B.** By default every device passes: `Model::close` returns the closed
+model's memory to the driver (public-api.md §1.3, "What `close` returns"), so the Vulkan device
+that loads after `cuda:0` on the same GPU no longer over-commits the card. With
+`POLYPOUS_TEST_SKIP_CLOSE_CLEANUP=1` (the backend's test-only switch, `test-fault-injection`, that
+skips the cleanup in `close`, as before Part B) the Vulkan device can be lost again; its step must
+then end with an `ERROR` line (`backend`, naming the device) within the deadline, never with
+`WATCHDOG`, and the later devices still run. `POLYPOUS_DEVICE_LOSS_TIMEOUT_S` sets the engine's
+`device_timeout_ms` (default 300 s), so that run doesn't take five minutes; the watchdog is always
+at least the deadline plus 60 s. `POLYPOUS_DEVICE_LOSS_HANG=<id>[@<n>]` makes the wait after the
+first `n` of that device's generate step never finish (the backend's test-only
+`device::hang_waits`), for the error path where no device can be lost (lavapipe). In both modes,
+`backend` and `backend_unavailable` errors naming their device are counted as
+`expected_device_errors` and panics of other threads (CubeCL's poll thread on a lost device) are
+allowed; with the hang, at least one such error is required.
 
 With `POLYPOUS_DEVICE_LOSS_CLEANUP=1` it also calls CubeCL's `memory_cleanup` on the closed device
-after every close (the backend's test-only `test_queries::memory_cleanup`; `Model::close` doesn't
-call it) and prints the records again (`after_cleanup`, `after_cleanup_of_<id>`). The owner runs it
+after every close (the backend's test-only `test_queries::memory_cleanup`; before Part B
+`Model::close` didn't call it, since then it shows that nothing more is released) and prints the
+records again (`after_cleanup`, `after_cleanup_of_<id>`). The owner runs it
 twice on the reference machine, each from an idle GPU, once in each mode. `POLYPOUS_DEVICE_LOSS_MODEL`
 replaces the 8B with another GGUF file (and `POLYPOUS_DEVICE_LOSS_TOKENS` the 16 tokens), so the
 code paths run on lavapipe with a tiny model (`POLYPOUS_TEST_SOFTWARE_VULKAN=1`); a lost device
 can't be caused there. **Measured** on lavapipe (cloud, `llama_gqa`'s Q4_K_M file, 2026-12-30): the
-pools hold 11.1 MiB after the close with nothing in use, and 0 after `memory_cleanup`.
+pools hold 11.1 MiB after the close with nothing in use, and 0 after `memory_cleanup`; since Part B
+0 after the close itself (11.1 MiB with the cleanup skipped).
+
+**`close` returns the memory** (#241 Part B): `close_returns_the_device_memory`
+(`tests/close_memory.rs`, `#[ignore = "gpu"]`, every available GPU device, lavapipe in the cloud)
+loads `llama_gqa`'s F16 and Q4_K_M files in turn, generates, closes, and requires CubeCL's tensor
+pools (`test_queries::memory_report`) to reserve 0 bytes; with two models on the device, closing one
+leaves the other's bytes in use unchanged and its tokens the same. **The deadline**:
+`device_timeout.rs` (the CPU, normal CI on every OS) hangs a read with `device::hang_waits` and a
+300 ms `device_timeout_ms`, and requires `Backend` with `context.device` after the deadline, then
+`BackendUnavailable` at once for the next run and load; `device::wait`'s unit tests check the same
+on the backend, and that a waiter survives a panicking job.
 
 The 8B from the publisher's HF safetensors (#129 D2, #151 D4) is `llm_llama3_8b_hf_weights_validate`
 in the same file: `polypous::polyp::validate` of `polyps/llama.polyp` against the directory

@@ -111,6 +111,20 @@ Fix an item when its area is touched, or file an issue first.
 Every finding in a dependency (Burn, CubeCL, cubek, GPU drivers) has an ID, its workaround and its
 upstream state in the [upstream findings register](upstream-findings.md); the IDs are given below.
 
+- **A lost GPU device ends with an error after a deadline, not at once (#241, M3-15, M3-16).**
+  CubeCL 0.11.3 has no lost-device query, and its wgpu poll thread dies on a lost device, so a read
+  in flight never completes. Polypous puts a deadline on every blocking device wait
+  (`EngineConfig::device_timeout_ms`, 300 s by default; [placement.md §1, "Devices that stop
+  responding"](specs/placement.md#1-device-discovery)): the operation then fails with `Backend`
+  naming the device, and the device is refused for the rest of the process. The abandoned wait
+  stays blocked in a leaked waiter thread, and so does what it holds; queued work (launches, uploads)
+  isn't covered, so a device thread stuck in the driver can still block a launch made before any
+  wait noticed it. A lost device is unusable until the process restarts. The trigger on the
+  reference machine was an over-committed card: `cuda:0`'s pools kept 4.7 GiB after `close`, which
+  `close` now returns (M3-16). **Placement's budget check (M4, [placement.md](specs/placement.md))
+  would also have refused that load**: it plans against the device's free memory, which the kept
+  pages had taken.
+
 - **f32 `matmul` and `nn.linear` on CUDA are not f32-accurate ([#64](https://github.com/Jannik0/Polypous/issues/64), M1-9; M1 closed with it, owner decision).**
   - Burn 0.22.1 / cubek-matmul 0.3.1 run f32 `matmul` on TF32 tensor cores when the GPU supports TF32 (Ampere or newer): `adjust_dtypes` in cubek-matmul's `multi_level/definition/blueprint.rs`, mirrored in burn-cubecl's `kernel/matmul/tune/base.rs`. TF32 rounds the inputs to a 10-bit mantissa. There is no setting to turn it off.
   - On the RTX 3060 (Windows, NVIDIA 621.14), 9 of 11 `core.matmul` f32 cases fail on `cuda:0`: relative errors of 6e-4 to 6.5e-2 against `rtol 1e-3`. The output equals an f32 matmul with TF32-rounded inputs (max rel difference 6.7e-6). Vulkan on the same GPU, the Iris Xe, the CPU and lavapipe pass; f16/bf16 pass on CUDA.
@@ -288,7 +302,7 @@ Open items to keep in mind:
   the tolerance); `--ignored llm` runs exactly these three tests. Not run yet: the regular GPU
   command with `--no-fail-fast` (the first run stopped after the first failing test binary, the
   known #64 cases of `llm_tiny`). #239, #240 and #241 block #155; PR 244 fixes #239
-  and #240, so #241 remains.
+  and #240, and #241's Part B (below) fixes #241, pending the owner's Windows check.
 - #239 and #240, fixed by PR 244 (owner decision, 2026-12-29: no step 2). **The 8B now passes on
   every GPU of the reference machine**: `cuda:0`, the Vulkan RTX 3060 and the Iris Xe (information).
   On the RTX 3060 `main` `56458fd` still failed with out of device memory for `output.weight`; PR 244
@@ -308,6 +322,21 @@ Open items to keep in mind:
   the real `BufferTooBig` as out of memory on `cuda:0` and the Iris Xe. A real driver out-of-memory
   at load wasn't reached on real hardware (the 8B fits now), so that path is tested only with the
   test-only limit.
+- #241 (a lost Vulkan device hung the process): **Part A** (PR 256) reproduced it on the reference
+  machine with every GPU in one process: after `cuda:0`'s `Model::close` its pools still reserved
+  4.7 GiB (M3-16), the Vulkan RTX 3060 of the same GPU over-committed the card (inferred) and was
+  lost during generate, CubeCL's poll thread panicked in wgpu's `Device::poll` and the read waited
+  forever (M3-15); with `memory_cleanup` after each close all three devices passed. **Part B**
+  (owner decisions of 2026-12-30): `Model::close`, `Trainer::close` and their last drop call CubeCL's
+  `memory_cleanup` on their device after freeing (public-api.md §1.3 "What `close` returns",
+  `device/release.rs`), and every blocking device wait of the backend has a deadline,
+  `EngineConfig::device_timeout_ms` (300 s by default; placement.md §1 "Devices that stop
+  responding", `device/wait.rs`): past it the operation fails with `Backend` naming the device, and
+  the device is refused for the rest of the process. Verified in the cloud (CPU and lavapipe): the
+  deadline on the CPU (`device_timeout.rs`, every OS in CI), 0 bytes in the pools after a close on
+  lavapipe (`close_memory.rs`), and `device_loss.rs` on lavapipe with a tiny model in its default,
+  skip-cleanup and hang modes. A lost device can't be caused on lavapipe: the Windows check (PR
+  256's run again, then with `POLYPOUS_TEST_SKIP_CLOSE_CLEANUP=1`) is the owner's.
 - #152, #153 and #154 are done: `polyps/qwen2.polyp` (PR 246), `polyps/gemma2.polyp` (PR 247) and
   `polyps/phi3.polyp` (PR 249) are built-ins, with the tiny models `qwen2_gqa`, `gemma2_swa` and
   `phi3_fused` of PR 245 on the release `fixtures-llm-tiny-v2` (29 assets; created by the Debian

@@ -207,7 +207,9 @@ impl DynTensor {
 
     /// Reads the tensor back into host memory.
     ///
-    /// A device error of the read, or of the work that wrote the tensor, is
+    /// The read waits for the device with a deadline (placement.md §1, "Devices that stop
+    /// responding"): past it, [`TensorError::DeviceNotResponding`], and the device is not used
+    /// again. A device error of the read, or of the work that wrote the tensor, is
     /// [`TensorError::OutOfMemory`] or [`TensorError::Backend`] as runtime.md §5 ("Device out of
     /// memory") classifies its message.
     pub fn into_data(self) -> Result<TensorData> {
@@ -224,8 +226,13 @@ impl DynTensor {
                 device,
             ));
         }
-        let burn_data = with_rank!(self.inner, t => t.into_burn_data())
-            .map_err(|message| super::device_error::from_message(message, device))?;
+        let inner = self.inner;
+        let burn_data = crate::device::wait::wait(
+            device,
+            "a read",
+            move || with_rank!(inner, t => t.into_burn_data()),
+        )?
+        .map_err(|message| super::device_error::from_message(message, device))?;
         let shape = burn_data.shape().iter().map(|&dim| dim as u64).collect();
         let (bytes, _, stored) = burn_data.into_parts();
 
@@ -268,7 +275,8 @@ impl DynTensor {
     ///
     /// On a CubeCL device this is one device sync (`Client::sync_buffers`); a tensor without a
     /// plain CubeCL buffer (tracked by autodiff, or storage-tiled) is covered only by the sync's
-    /// device-fault check. On the CPU nothing is deferred, so it returns `Ok` at once.
+    /// device-fault check. On the CPU nothing is deferred, so it returns `Ok` at once. The sync
+    /// has the deadline of [`DynTensor::into_data`].
     pub fn check_buffers(tensors: &[&DynTensor]) -> Result<()> {
         let Some(first) = tensors.first() else {
             return Ok(());
@@ -299,8 +307,10 @@ impl DynTensor {
                 Some(client) => client,
                 None => crate::kernel_access::cube_client(device)?,
             };
-            cubecl::future::block_on(client.sync_buffers(handles.iter()))
-                .map_err(|err| super::device_error::from_server_error(&err, device))?;
+            crate::device::wait::wait(device, "a buffer check", move || {
+                cubecl::future::block_on(client.sync_buffers(handles.iter()))
+            })?
+            .map_err(|err| super::device_error::from_server_error(&err, device))?;
         }
         Ok(())
     }
@@ -378,7 +388,20 @@ impl DynTensor {
             return DynTensor::from_data_burn(&self.to_data()?, device);
         }
         let dtype = self.dtype;
-        let inner = map_rank!(&self.inner, t => t.to_device(device));
+        let inner = if self.device == id || self.device == DeviceId::Cpu {
+            // Nothing to copy, or an upload from the host: no wait on a device.
+            map_rank!(&self.inner, t => t.to_device(device))
+        } else {
+            // A copy from a device reads the source back: a blocking wait on it, with the
+            // deadline of `into_data`.
+            let source = self.inner.clone();
+            let target = device.clone();
+            crate::device::wait::wait(
+                self.device,
+                "a copy to another device",
+                move || map_rank!(&source, t => t.to_device(&target)),
+            )?
+        };
         Ok(DynTensor {
             inner,
             dtype,

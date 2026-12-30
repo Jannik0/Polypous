@@ -143,6 +143,18 @@ pub enum TensorError {
         message: String,
     },
 
+    /// A blocking wait on the device (a read, a sync, a buffer check, a memory cleanup) did not
+    /// finish within its deadline (placement.md §1, "Devices that stop responding"): the device
+    /// may have been lost. The device is not used again in this process; later uses of it fail
+    /// with [`TensorError::DeviceUnavailable`].
+    #[error("device {device} is not responding: {message}")]
+    DeviceNotResponding {
+        /// The device, as its [`DeviceId`] text.
+        device: String,
+        /// What did not finish, and in what time.
+        message: String,
+    },
+
     /// The device had no memory for an allocation: a device error that the classification of
     /// runtime.md §5 ("Device out of memory") counts as out of memory, by CubeCL's error variant
     /// where the backend sees one, else by its message. CubeCL reports a failed allocation only at

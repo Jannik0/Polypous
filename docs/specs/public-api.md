@@ -179,6 +179,7 @@ goes unnoticed). `to_json` writes every field.
 | `probe_cache_dir` | path string or null, null | Probe cache and crash journal directory (else the platform cache directory) |
 | `probe_isolation` | `"auto"` \| `"out_of_process"` \| `"in_process"`, `"auto"` | Where `Engine::new` probes |
 | `probe_timeout_per_device_ms` | integer, 60000 | Prober timeout per device |
+| `device_timeout_ms` | integer 1–86,400,000, 300000 | The deadline of every blocking wait on a device (a read, a buffer check, a sync, the memory cleanup of a `close`) in the calls on this engine's models, sessions and trainers ([placement.md §1, "Devices that stop responding"](placement.md#1-device-discovery), #241). A wait past it fails with `Backend` naming the device (`context.device`), which may have been lost, and the device is refused for the rest of the process (`BackendUnavailable`). Out of range (0, or more than a day) is `InvalidInput` in `from_json` and `Engine::new`. The default is far above any normal wait: the longest is logged at `debug` (`longest device wait so far`). The constants are `DEFAULT_DEVICE_TIMEOUT_MS` and `MAX_DEVICE_TIMEOUT_MS` |
 
 Later fields (placement options with M4) are optional with documented defaults, so `{}` stays
 valid.
@@ -284,7 +285,7 @@ model.save("model.graph.json", "model.safetensors")?;
 | `model.graph() -> Graph` | The graph it was loaded from |
 | `model.run(inputs, state, &CancellationToken) -> Result<RunOutput, Error>` | One call (runtime.md §3). Blocking |
 | `model.save(graph_path, weights_path) -> Result<(), Error>` | Writes `model.graph.json` and `model.safetensors` (below) |
-| `model.close()` | Frees the weights now (§2 rule 2). Later `run` and `save` calls on any clone are `InvalidInput`; `info` and `graph` still work. Calls that are running finish first. Idempotent |
+| `model.close()` | Frees the weights now (§2 rule 2) and returns what the model held on its device to the driver (below). Later `run` and `save` calls on any clone are `InvalidInput`; `info` and `graph` still work. Calls that are running finish first. Idempotent |
 | `tensor_file::read(path) -> Result<Vec<NamedTensor>, Error>`, `tensor_file::write(path, &[NamedTensor])` | Named tensors from and to a safetensors file (below), for apps and the CLI |
 | `DeviceId::parse(text) -> Result<DeviceId, Error>` (also `FromStr`) | The device id syntax that `Display` writes: `cpu`, `cuda:0`, `vulkan:discrete_gpu:0`, `metal:integrated_gpu:0` (adapters as in §1.2). Anything else is `InvalidInput` |
 
@@ -435,6 +436,20 @@ and a broken invariant's (`Internal`) asks to report a bug, with the runtime's t
 | Cancelled | `Cancelled` | `node` (if a node was next) |
 | A model used after `close()` | `InvalidInput` | |
 | Backend failure | `Backend` | `node` |
+| A blocking wait on the device ran past `device_timeout_ms` (the device may have been lost) | `Backend` | `device` (`node` where one ran) |
+| A call on a model whose device stopped responding earlier in the process | `BackendUnavailable` | `device` |
+
+**What `close` returns** (#241, owner decision 1 of Part B). GPU runtimes keep a freed tensor's
+device memory in their pools for reuse, so freeing the weights alone gives the driver nothing back
+(upstream register M3-16). When a model's weights are freed (at `close`, or at the last drop of the
+model and of every handle and running call that holds them), Polypous also asks the device's
+runtime to release every pool page that nothing uses any more (CubeCL's `memory_cleanup`), so
+**what the closed model held goes back to the driver**. Pages that hold another live model's
+weights or a session's caches stay. The cleanup waits for the device with the engine's
+`device_timeout_ms`; if it fails, `close` logs a warning and still succeeds. A load that fails
+returns what it uploaded the same way. Nothing is released on the CPU, whose tensors live on the
+heap. A session's `close` doesn't clean up: its caches go back to the pools for the model's next
+session.
 
 **`CancellationToken`.** There is one token type for the whole API: `polypous::CancellationToken`
 (§1.1, `new`, `cancel`, `is_cancelled`, `Clone`, `Default`, `Debug`) works for probing, loading and
@@ -495,7 +510,7 @@ let outcome = trainer.run(&cancel, |_| {})?;
 | `trainer.info() -> TrainerInfo` | Plain data: the `started` event's fields (training.md §4.1) with `step` the steps completed so far, `finished` (bool), and `trainable` (the trainable params as `{"name", "shape"}`, in declaration order). `to_json()` |
 | `trainer.run(&CancellationToken, on_event: impl FnMut(TrainingEvent)) -> Result<TrainingOutcome, Error>` | Trains from the trainer's current step to the end, or until cancelled (training.md §1.2, §4). Blocking. Returns `Ok` also when cancelled (`stop_reason: "cancelled"`); calling `run` again continues. `InvalidInput` if the trainer is running (another clone, or its own callback), has finished, or has failed |
 | `trainer.export(graph_path, weights_path) -> Result<(), Error>` | Writes the current model, loadable by `Engine::load_graph` (training.md §5.5). `InvalidInput` while running or after a failed run |
-| `trainer.close()` | Frees the device memory and the datasets now (§2 rule 2). A running `run` finishes first. Later `run` and `export` calls on any clone are `InvalidInput`; `info` still works. Idempotent |
+| `trainer.close()` | Frees the device memory and the datasets now (§2 rule 2), and returns it to the driver as `Model::close` does (§1.3, "What `close` returns"; also at the last drop). A running `run` finishes first. Later `run` and `export` calls on any clone are `InvalidInput`; `info` still works. Idempotent |
 | `TrainingEvent` | The events of training.md §4.1, a `#[non_exhaustive]` enum. `to_json()`; JSON `{"event": "started", …}` |
 | `TrainingOutcome` | Plain data (below), the value `run` returns and the `finished` event carries. `to_json()` |
 
@@ -612,7 +627,7 @@ println!("\n{:?} ({} tokens)", result.finish_reason, result.usage.completion_tok
 | `DefinitionRef` | `{"id": "polypous.llama"}` (a registered definition) or `{"path": "my.polyp"}` (a file, used without registering it) |
 | `Engine::load(source: ModelSource, options: LoadOptions, cancel: &CancellationToken, on_event: impl FnMut(LoadEvent)) -> Result<Model, Error>` | Loads a pretrained model in the order below. Blocking |
 | `LoadEvent` | The load's events (below), a `#[non_exhaustive]` enum with `to_json()` |
-| `Model` | §1.3's handle. A model loaded with `Engine::load` also has `text_generation()`; `info()` names its definition and task (below); `run` runs the pipeline's graph (stateless, §1.3: state given as values), which tests use for full logits; `save` is `UnsupportedOperation` in M3 (its params may be quantized); `close` frees the weights, and every session of the model fails with `InvalidInput` afterwards |
+| `Model` | §1.3's handle. A model loaded with `Engine::load` also has `text_generation()`; `info()` names its definition and task (below); `run` runs the pipeline's graph (stateless, §1.3: state given as values), which tests use for full logits; `save` is `UnsupportedOperation` in M3 (its params may be quantized); `close` frees the weights, returns what the model held on its device to the driver (§1.3, "What `close` returns"), and every session of the model fails with `InvalidInput` afterwards |
 | `model.text_generation() -> Result<TextGeneration, Error>` | The task's handle. `UnsupportedOperation` if the model's task isn't `text-generation` (a model from `load_graph` has none) |
 | `TextGeneration` | `Arc` handle: `Clone + Send + Sync + 'static`. Holds the tokenizer, chat template, sampler and defaults; shares the model's weights |
 | `chat.new_session(options: TextSessionOptions) -> Result<TextSession, Error>` | Creates a session with its KV caches (pipelines.md §2.6.1). Blocking (allocation) |
@@ -783,9 +798,12 @@ pointer in `context.pointer`, the `.polyp` file in `context.file` and every diag
 | Text generation | pipelines.md §2.8 | |
 | Cancelled while loading | `Cancelled` | |
 | A model, session or engine used after `close()` | `InvalidInput` | |
+| A blocking wait on the device ran past `device_timeout_ms` in a load, `new_session`, `generate` or `reset` (the device may have been lost) | `Backend` | `device` |
+| A load, session or call on a device that stopped responding earlier in the process | `BackendUnavailable` | `device` |
 
 Details settled with #150 part B (owner decision on PR 233):
-- **Closing.** `Model::close` frees the weights and, at the same time, every session's KV caches:
+- **Closing.** `Model::close` frees the weights (and returns what the model held to the driver,
+  §1.3 "What `close` returns") and, at the same time, every session's KV caches:
   each `TextGeneration` and `TextSession` of the model drops its hold on the runtime model and
   each session is closed. A `generate` running at that moment (also one whose callback calls
   `close`) finishes first; the weights and its caches are freed when it returns. Afterwards every

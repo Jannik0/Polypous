@@ -7,6 +7,12 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `EngineConfig::device_timeout_ms` (#241, public-api.md §1.2; 300,000 by default, 1 to
+  86,400,000): a deadline on every blocking wait on a device (reads, buffer checks, syncs, the
+  memory cleanup of `close`). A lost GPU device no longer hangs the process: the operation fails
+  with `Backend` naming the device in `context.device`, and the device is refused with
+  `BackendUnavailable` for the rest of the process (placement.md §1, "Devices that stop
+  responding"). The longest wait per device is logged at `debug`.
 - `polyps/qwen2.polyp`, the built-in definition of Qwen2 and Qwen2.5 (#152, polyp-format.md §9.6):
   GGUF files of architecture `qwen2` and transformers checkpoints of `model_type` `qwen2`, with the
   q/k/v biases, grouped-query attention, tied or separate output projections and `rotate_half`
@@ -713,6 +719,10 @@ All notable changes to Polypous are documented here. The format follows
   budget and sidecars (`tools/ci/check_fixtures.py`) in the "Dependency boundary" job.
 
 ### Changed
+- `Model::close`, `Trainer::close` and the last drop of either now return what they held on the
+  device to the driver (CubeCL's `memory_cleanup` after freeing; #241, public-api.md §1.3 "What
+  `close` returns"). Before, CubeCL's pools kept the pages (4.7 GiB for Llama-3-8B on `cuda:0`),
+  and a second backend on the same GPU could over-commit the card and lose the device.
 - The GPU `llm` tests run each device in its own child process (the test binary re-run with
   `POLYPOUS_LLM_CHILD_DEVICE`), stopped after a timeout (`POLYPOUS_LLM_CHILD_TIMEOUT_S`) (#239,
   testing-strategy.md §3.16). The result is the same: checked devices fail the test, an integrated

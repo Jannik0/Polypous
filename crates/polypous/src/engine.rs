@@ -50,7 +50,20 @@ pub struct EngineConfig {
     pub probe_isolation: Isolation,
     /// How long the prober may stay silent per device, in milliseconds. Default 60000.
     pub probe_timeout_per_device_ms: u64,
+    /// The deadline of every blocking wait on a device, in milliseconds: a read, a sync, a buffer
+    /// check or a memory cleanup that takes longer fails with [`ErrorKind::Backend`] naming the
+    /// device, which may have been lost, and the device is not used again in this process
+    /// (placement.md §1, "Devices that stop responding"). 1 to 86,400,000 (a day); default
+    /// 300,000 (5 minutes), far above the longest wait of a normal run. Applies to the calls on
+    /// this engine's models, sessions and trainers.
+    pub device_timeout_ms: u64,
 }
+
+/// [`EngineConfig::device_timeout_ms`]'s default: 300 s.
+pub const DEFAULT_DEVICE_TIMEOUT_MS: u64 = 300_000;
+
+/// [`EngineConfig::device_timeout_ms`]'s largest value: a day.
+pub const MAX_DEVICE_TIMEOUT_MS: u64 = 86_400_000;
 
 impl Default for EngineConfig {
     fn default() -> Self {
@@ -61,8 +74,33 @@ impl Default for EngineConfig {
             probe_cache_dir: None,
             probe_isolation: Isolation::Auto,
             probe_timeout_per_device_ms: DEFAULT_TIMEOUT_PER_DEVICE_MS,
+            device_timeout_ms: DEFAULT_DEVICE_TIMEOUT_MS,
         }
     }
+}
+
+/// The deadline of blocking device waits for the rest of a call's body that uses `device`
+/// ([`EngineConfig::device_timeout_ms`]), until the scope is dropped. A device that stopped
+/// responding earlier in the process is refused at once with [`ErrorKind::BackendUnavailable`],
+/// without a new wait (placement.md §1, "Devices that stop responding").
+pub(crate) fn device_scope(
+    device: backend::DeviceId,
+    timeout: std::time::Duration,
+) -> Result<backend::DeviceTimeoutScope, Error> {
+    check_responding(device)?;
+    Ok(backend::device_timeout_scope(timeout))
+}
+
+/// [`ErrorKind::BackendUnavailable`] with `device` if a wait on it ran past its deadline before.
+pub(crate) fn check_responding(device: backend::DeviceId) -> Result<(), Error> {
+    backend::check_device_responding(device).map_err(|error| {
+        Error::new(
+            ErrorKind::BackendUnavailable,
+            crate::model::sentence(error.to_string()),
+        )
+        .with_details(error.to_string())
+        .with_device(device.to_string())
+    })
 }
 
 /// Reads a config struct from a JSON object (public-api.md §2 rule 3): anything but an object, and
@@ -85,12 +123,34 @@ impl EngineConfig {
     ///
     /// # Errors
     ///
-    /// [`ErrorKind::InvalidInput`] if `json` is not valid JSON, not an object, or has an unknown
-    /// field.
+    /// [`ErrorKind::InvalidInput`] if `json` is not valid JSON, not an object, has an unknown
+    /// field, or a value out of range (`device_timeout_ms`).
     pub fn from_json(json: &str) -> Result<EngineConfig, Error> {
         guard("engine_config_from_json", || {
-            object_from_json(json, "The engine configuration is not valid.")
+            let config: EngineConfig =
+                object_from_json(json, "The engine configuration is not valid.")?;
+            config.validate()?;
+            Ok(config)
         })
+    }
+
+    /// The range checks `Engine::new` and `from_json` make.
+    fn validate(&self) -> Result<(), Error> {
+        if !(1..=MAX_DEVICE_TIMEOUT_MS).contains(&self.device_timeout_ms) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "The engine configuration is not valid: `device_timeout_ms` must be 1 to {MAX_DEVICE_TIMEOUT_MS}, not {}.",
+                    self.device_timeout_ms
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The deadline of a blocking device wait ([`EngineConfig::device_timeout_ms`]).
+    pub(crate) fn device_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.device_timeout_ms)
     }
 
     /// The config's JSON form.
@@ -183,7 +243,7 @@ impl Engine {
     ///
     /// [`ErrorKind::BackendUnavailable`] if [`EngineConfig::probe_isolation`] is
     /// [`Isolation::OutOfProcess`] and no prober works, [`ErrorKind::InvalidInput`] for a probe
-    /// timeout out of range, [`ErrorKind::Internal`] if Polypous panics (a bug).
+    /// timeout or a `device_timeout_ms` out of range, [`ErrorKind::Internal`] if Polypous panics (a bug).
     pub fn new(config: EngineConfig) -> Result<Engine, Error> {
         Self::with_discovery(config, Box::new(discover))
     }
@@ -194,6 +254,7 @@ impl Engine {
         discover: Box<Discovery>,
     ) -> Result<Engine, Error> {
         guard("engine_new", || {
+            config.validate()?;
             let registry = crate::pretrained::builtin_registry()?;
             let state = EngineState::new(discover(&config)?);
             restrict_vulkan_open_set(&state.devices);
@@ -211,6 +272,12 @@ impl Engine {
     /// The engine's definition registry (polyp-format.md §7.3).
     pub(crate) fn registry(&self) -> &RwLock<polypous_polyp::registry::Registry> {
         &self.inner.registry
+    }
+
+    /// The deadline of blocking device waits of the calls on this engine's models, sessions and
+    /// trainers.
+    pub(crate) fn device_timeout(&self) -> std::time::Duration {
+        self.inner.config.device_timeout()
     }
 
     /// The configuration this engine was created with.
@@ -425,7 +492,7 @@ mod tests {
     fn config_json_round_trips() {
         assert_eq!(
             EngineConfig::default().to_json(),
-            r#"{"software_rasterizers":false,"probe_report":null,"prober_path":null,"probe_cache_dir":null,"probe_isolation":"auto","probe_timeout_per_device_ms":60000}"#
+            r#"{"software_rasterizers":false,"probe_report":null,"prober_path":null,"probe_cache_dir":null,"probe_isolation":"auto","probe_timeout_per_device_ms":60000,"device_timeout_ms":300000}"#
         );
         assert_eq!(EngineConfig::from_json("{}"), Ok(EngineConfig::default()));
         assert_eq!(
@@ -455,6 +522,31 @@ mod tests {
         assert_eq!(probing.probe_timeout_per_device_ms, 5000);
         assert!(!probing.probe_report.as_ref().unwrap().isolated);
         assert_eq!(EngineConfig::from_json(&probing.to_json()), Ok(probing));
+
+        let short = EngineConfig::from_json(r#"{"device_timeout_ms":500}"#).unwrap();
+        assert_eq!(short.device_timeout_ms, 500);
+        assert_eq!(
+            short.device_timeout(),
+            std::time::Duration::from_millis(500)
+        );
+        for bad in ["0", "86400001"] {
+            let err =
+                EngineConfig::from_json(&format!(r#"{{"device_timeout_ms":{bad}}}"#)).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidInput);
+            assert!(err.message.contains("device_timeout_ms"), "{}", err.message);
+        }
+        assert!(EngineConfig::from_json(r#"{"device_timeout_ms":86400000}"#).is_ok());
+    }
+
+    #[test]
+    fn engine_new_checks_the_device_timeout() {
+        let config = EngineConfig {
+            device_timeout_ms: 0,
+            ..EngineConfig::default()
+        };
+        let err = Engine::new(config).err().unwrap();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert_eq!(err.context.operation.as_deref(), Some("engine_new"));
     }
 
     #[test]

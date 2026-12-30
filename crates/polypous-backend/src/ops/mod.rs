@@ -585,6 +585,18 @@ impl<const D: usize> Ranked<D> {
     }
 }
 
+/// Runs `job`, a read of a tensor on `device` back to the host, with the deadline of a blocking
+/// device wait (`device/wait.rs`, placement.md §1 "Devices that stop responding").
+pub(crate) fn device_read<T: Send + 'static>(
+    device: &burn::tensor::Device,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
+    let id = crate::device::device_id_of(device).ok_or_else(|| TensorError::Backend {
+        message: format!("{device:?} is not a device Polypous can address"),
+    })?;
+    crate::device::wait::wait(id, "a read", job)
+}
+
 /// Maps a Burn read-back error to [`TensorError::Backend`].
 pub(crate) fn backend_error(err: impl std::fmt::Debug) -> TensorError {
     TensorError::Backend {

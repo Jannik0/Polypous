@@ -708,8 +708,9 @@ fn host_i64<const D: usize>(
 ) -> Result<Tensor<D, Int>> {
     let device = a.device();
     let shape = a.shape();
-    let lhs = a.try_into_data().map_err(backend_error)?;
-    let rhs = b.try_into_data().map_err(backend_error)?;
+    let (lhs, rhs) = super::device_read(&device, move || (a.try_into_data(), b.try_into_data()))?;
+    let lhs = lhs.map_err(backend_error)?;
+    let rhs = rhs.map_err(backend_error)?;
     let lhs = lhs.as_slice::<i64>().map_err(backend_error)?;
     let rhs = rhs.as_slice::<i64>().map_err(backend_error)?;
     if lhs.len() != rhs.len() {

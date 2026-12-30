@@ -395,12 +395,18 @@ fn zeros(
 }
 
 /// The error of a failed state allocation of `entry` (§7.1 step 3): `OutOfMemory`, except a
-/// device error that the classification of §5 doesn't count as out of memory (`Backend`).
+/// device error that the classification of §5 doesn't count as out of memory, or a device that
+/// stopped responding (`Backend`).
 fn state_error(entry: &str, source: TensorError) -> RuntimeError {
     let problem = match source {
         TensorError::Backend { message } => SessionProblem::StateDevice {
             entry: entry.to_owned(),
             reason: message,
+        },
+        // The buffer check ran past its deadline (placement.md §1): a device error, not memory.
+        source @ TensorError::DeviceNotResponding { .. } => SessionProblem::StateDevice {
+            entry: entry.to_owned(),
+            reason: source.to_string(),
         },
         other => SessionProblem::StateAllocation {
             entry: entry.to_owned(),

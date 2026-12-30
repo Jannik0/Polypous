@@ -251,7 +251,9 @@ pub(crate) fn tensor_kind(e: &TensorError) -> TrainErrorKind {
             TrainErrorKind::UnsupportedOperation
         }
         TensorError::DeviceUnavailable { .. } => TrainErrorKind::BackendUnavailable,
-        TensorError::Backend { .. } => TrainErrorKind::Backend,
+        TensorError::Backend { .. } | TensorError::DeviceNotResponding { .. } => {
+            TrainErrorKind::Backend
+        }
         TensorError::OutOfMemory { .. } => TrainErrorKind::OutOfMemory,
         _ => TrainErrorKind::Internal,
     }
@@ -264,8 +266,14 @@ impl From<TensorError> for TrainError {
             return Self::internal(e.to_string());
         }
         let mut out = Self::new(kind, e.to_string()).with_details(e.to_string());
-        if let TensorError::DeviceUnavailable { device, .. } = &e {
-            out = out.with_device(device.to_string());
+        match &e {
+            TensorError::DeviceUnavailable { device, .. } => {
+                out = out.with_device(device.to_string())
+            }
+            TensorError::DeviceNotResponding { device, .. } => {
+                out = out.with_device(device.clone())
+            }
+            _ => {}
         }
         out
     }
@@ -303,6 +311,15 @@ impl From<RuntimeError> for TrainError {
             }
             RuntimeError::InvalidGraph(report) => out = out.with_details(report.to_string()),
             _ => {}
+        }
+        // A device that stopped responding (placement.md §1), anywhere in the source chain.
+        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(&e);
+        while let Some(err) = next {
+            if let Some(TensorError::DeviceNotResponding { device, .. }) = err.downcast_ref() {
+                out = out.with_device(device.clone());
+                break;
+            }
+            next = err.source();
         }
         out
     }

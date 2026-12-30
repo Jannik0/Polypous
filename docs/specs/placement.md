@@ -149,6 +149,48 @@ device the process will use **before any of them computes** (issue #118):
   one device at a time on purpose, so that a crash is attributed to the device that caused it. It
   still refuses a device that failed in the step.
 
+**Devices that stop responding** (#241). A device can be lost while it computes (a driver reset, a
+GPU fault, an over-committed card); CubeCL 0.11.3 then never completes a read in flight (upstream
+register M3-15) and has no lost-device query. So every **blocking wait** of the backend on a device
+has a deadline: a read back to the host (`DynTensor::into_data` and the ops that read a small
+result, such as an index-bounds check), a buffer check (`DynTensor::check_buffers`), a copy from a
+device to another device, the memory cleanup of a `close` (public-api.md §1.3) and the test-only
+memory queries.
+- **The deadline** is `EngineConfig::device_timeout_ms` (public-api.md §1.2; 300 s by default) for
+  the calls on that engine's models, sessions and trainers, set per call on the calling thread; a
+  backend caller outside the facade gets the default (`polypous_backend::device::with_device_timeout`
+  sets another). A wait that finishes is timed, and the longest per device is logged at `debug`
+  when it grows (`longest device wait so far`), so a run shows its margin.
+- **Past the deadline** the operation fails with `TensorError::DeviceNotResponding` (the facade's
+  `Backend`, with `context.device`): "device `<id>` is not responding: a read did not finish
+  within 300 s, so the device may have been lost (a driver reset or a GPU fault); it is not used
+  again in this process". The device is then **marked as not responding** for the rest of the
+  process, like a device that failed to open: every later use of it is refused at once without a
+  new wait (`DeviceUnavailable`, the facade's `BackendUnavailable`: a load or trainer on it, a call
+  on a model, session or trainer on it, a new tensor, a later wait, a memory cleanup), and its
+  `close` releases nothing. The other devices are not affected.
+- **How it waits.** Polling CubeCL's async read with a deadline would not bound the wait (handing
+  the read to CubeCL's device thread blocks, and on CUDA, and in `memory_cleanup` on wgpu, that
+  thread blocks in the driver itself). So the wait runs on a **waiter thread** (`polypous-device-wait`)
+  on the caller's CubeCL stream, and the caller waits for its answer with the deadline. Waiter
+  threads are pooled for the process, one per wait in progress at a time (normally one per device
+  in use); a wait costs one hand-off to it and back. **Measured** (#241, cloud VM with 4 vCPUs,
+release build): about 23 µs per wait; a decode step of `llama_gqa`'s Q4_K_M file on lavapipe makes
+about 15 waits (the logits, the positions and index checks it reads back), so about 0.35 ms of a
+29 ms token; end to end, decode went from 34.1–35.1 to 33.3–33.8 tokens/s (three runs each, 128
+tokens). **The abandoned wait
+  stays blocked**: its waiter thread is leaked, with what the wait holds (the tensor being read),
+  and CubeCL's own threads of that device stay as they are. Nothing else is waited on: queued
+  work (kernel launches, uploads, allocations) returns without waiting for the device, so a device
+  thread that is itself stuck in the driver can still block a launch made before any wait noticed
+  it; a later call is refused before it launches anything.
+- **On the CPU** nothing is deferred (Burn's `flex` computes on the calling thread), so its waits
+  have no deadline and no waiter thread.
+- **Testing it.** The backend's test-only `device::hang_waits(device, skip, count)` (feature
+  `test-fault-injection`) makes waits on a device never finish: `device_timeout.rs` (the CPU, every
+  OS) checks the error and the refusal after a 300 ms deadline, and the device-loss reproduction
+  (testing-strategy.md §3.16) uses it on lavapipe, where no device can be lost.
+
 What remains: a Vulkan device outside the set that is opened later still opens alone, possibly while
 another Vulkan device computes. That is a software rasterizer a direct backend user opted into
 (`EnumerateOptions` is per call, so the backend doesn't know the opt-in in advance), a device a probe
@@ -470,6 +512,7 @@ Acceptance: estimated peak memory within ±25% of measured, on the reference mac
 | Backend fails to initialize | Mark unavailable, use next GPU option or CPU only; warning event |
 | GPU allocation fails during load | Free that model's GPU allocations, reduce `gpu_budget` by 20%, re-plan, retry (max 3 times), then CPU+Disk |
 | Kernel launch or device-lost error during inference | Return a `BackendError`. The model is marked degraded and the app may reload (later: automatic CPU fallback for that block) |
+| A blocking wait on a device runs past `EngineConfig::device_timeout_ms` (a lost device, #241) | Return a `Backend` error naming the device; the device is refused for the rest of the process (§1, "Devices that stop responding") |
 | RAM too small for staging + working set | `OutOfMemory` error with the required/available numbers |
 | Context exceeds the session's `max_context` | Pipeline policy (error, or truncate oldest) |
 

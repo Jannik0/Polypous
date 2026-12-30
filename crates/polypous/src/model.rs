@@ -317,19 +317,24 @@ pub(crate) fn runtime_error(prefix: &str, error: RuntimeError, weights: Option<&
         out = out.with_file(path);
     }
     if out.context.device.is_none()
-        && let Some(device) = out_of_memory_device(&error)
+        && let Some(device) = failed_device(&error)
     {
         out = out.with_device(device.to_owned());
     }
     out
 }
 
-/// The device of a device out-of-memory error (runtime.md §5, "Device out of memory") anywhere in
-/// `error`'s source chain: a weight upload, a node, a quantized op.
-fn out_of_memory_device<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a str> {
+/// The device of a device out-of-memory error (runtime.md §5, "Device out of memory") or of a
+/// device that stopped responding (placement.md §1) anywhere in `error`'s source chain: a weight
+/// upload, a node, a quantized op.
+fn failed_device<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a str> {
     let mut next = Some(error);
     while let Some(e) = next {
-        if let Some(TensorError::OutOfMemory { device, .. }) = e.downcast_ref::<TensorError>() {
+        if let Some(
+            TensorError::OutOfMemory { device, .. }
+            | TensorError::DeviceNotResponding { device, .. },
+        ) = e.downcast_ref::<TensorError>()
+        {
             return Some(device);
         }
         next = e.source();
@@ -342,7 +347,7 @@ fn tensor_error_kind(error: &TensorError) -> ErrorKind {
     match error {
         TensorError::UnsupportedDType { .. } => ErrorKind::UnsupportedOperation,
         TensorError::DeviceUnavailable { .. } => ErrorKind::BackendUnavailable,
-        TensorError::Backend { .. } => ErrorKind::Backend,
+        TensorError::Backend { .. } | TensorError::DeviceNotResponding { .. } => ErrorKind::Backend,
         TensorError::OutOfMemory { .. } => ErrorKind::OutOfMemory,
         _ => ErrorKind::InvalidInput,
     }
@@ -433,13 +438,16 @@ impl Engine {
 
     /// The device a load uses ([`Engine::pick_device`]), as a load error.
     pub(crate) fn load_device(&self, requested: Option<DeviceId>) -> Result<DeviceId, Error> {
-        self.pick_device(requested).map_err(|(id, why)| {
+        let id = self.pick_device(requested).map_err(|(id, why)| {
             Error::new(
                 ErrorKind::BackendUnavailable,
                 format!("Device {id} is not available: {why}."),
             )
             .with_device(id.to_string())
-        })
+        })?;
+        // A device that stopped responding earlier in the process (placement.md §1).
+        crate::engine::check_responding(device::to_backend_id(id))?;
+        Ok(id)
     }
 
     /// Loads `graph` with its weights on one device (public-api.md §1.3, runtime.md §1, §2).
@@ -466,6 +474,8 @@ impl Engine {
             const PREFIX: &str = "Could not load the model";
             check_cancel(cancel)?;
             let device = self.load_device(options.device)?;
+            let timeout = self.device_timeout();
+            let _deadline = polypous_backend::device::device_timeout_scope(timeout);
             let plan_options = PlanOptions {
                 device: device::to_backend_id(device),
                 compute_dtype: options.compute_dtype.to_ir(),
@@ -513,6 +523,7 @@ impl Engine {
                 options.weights,
                 model,
                 None,
+                timeout,
             ))
         })
     }
@@ -541,6 +552,9 @@ struct ModelInner {
     /// The task handles and sessions built on the weights ([`Model::attach`]), released by
     /// [`Model::close`]. The lock also orders `close` against new handles.
     tasks: Mutex<Vec<Weak<dyn Release>>>,
+    /// The engine's deadline of blocking device waits (`EngineConfig::device_timeout_ms`), for
+    /// the calls on the model and its handles.
+    device_timeout: std::time::Duration,
 }
 
 /// A handle built on a model's weights that [`Model::close`] releases (public-api.md §1.5: every
@@ -574,6 +588,7 @@ impl Model {
         weights: Option<PathBuf>,
         model: polypous_runtime::Model,
         pretrained: Option<crate::pretrained::Pretrained>,
+        device_timeout: std::time::Duration,
     ) -> Model {
         Model {
             inner: Arc::new(ModelInner {
@@ -583,8 +598,27 @@ impl Model {
                 model: RwLock::new(Some(Arc::new(model))),
                 pretrained,
                 tasks: Mutex::new(Vec::new()),
+                device_timeout,
             }),
         }
+    }
+
+    /// The engine's deadline of blocking device waits, for the calls on the model's handles.
+    pub(crate) fn device_timeout(&self) -> std::time::Duration {
+        self.inner.device_timeout
+    }
+
+    /// The backend id of the model's device.
+    pub(crate) fn backend_device(&self) -> polypous_backend::device::DeviceId {
+        device::to_backend_id(self.inner.info.device)
+    }
+
+    /// The engine's deadline on the model's device for the rest of a call
+    /// ([`crate::engine::device_scope`]): `BackendUnavailable` if the device stopped responding.
+    pub(crate) fn device_scope(
+        &self,
+    ) -> Result<polypous_backend::device::DeviceTimeoutScope, Error> {
+        crate::engine::device_scope(self.backend_device(), self.device_timeout())
     }
 
     /// What a load with a definition kept for the task; `None` for a graph model.
@@ -643,25 +677,30 @@ impl Model {
     /// (their `info` still works); calls that are running finish first, and what they hold is
     /// freed when they return. Idempotent.
     pub fn close(&self) {
+        // The deadline of the memory cleanup that freeing the weights runs (the runtime model's
+        // release guard).
+        let timeout = self.inner.device_timeout;
         let _ = guard("model_close", || {
-            let mut tasks = self
-                .inner
-                .tasks
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            for task in tasks.drain(..) {
-                if let Some(task) = task.upgrade() {
-                    task.release();
+            polypous_backend::device::with_device_timeout(timeout, || {
+                let mut tasks = self
+                    .inner
+                    .tasks
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for task in tasks.drain(..) {
+                    if let Some(task) = task.upgrade() {
+                        task.release();
+                    }
                 }
-            }
-            let model = self
-                .inner
-                .model
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            drop(model);
-            Ok(())
+                let model = self
+                    .inner
+                    .model
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                drop(model);
+                Ok(())
+            })
         });
     }
 
@@ -731,6 +770,7 @@ impl Model {
     ) -> Result<RunOutput, Error> {
         guard("model_run", || {
             let model = self.runtime()?;
+            let _deadline = self.device_scope()?;
             let device = model.plan().device();
             for (kind, values) in [(ValueKind::Input, &inputs), (ValueKind::State, &state)] {
                 for named in values {
@@ -764,6 +804,7 @@ impl Model {
                     )
                     .with_details(error.to_string())
                     .with_tensor(name.clone())
+                    .with_device(device.to_string())
                 })?;
                 Ok(NamedTensor::new(name, TensorData::from_backend(data)?))
             };
@@ -811,6 +852,7 @@ impl Model {
                 ));
             }
             let model = self.runtime()?;
+            let _deadline = self.device_scope()?;
             let params = &self.inner.graph.ir().params;
             // (name, storage dtype, shape, bytes) of every param, in declaration order.
             let mut tensors: Vec<(String, StorageDtype, Vec<usize>, Vec<u8>)> =
