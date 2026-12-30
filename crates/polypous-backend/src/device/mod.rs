@@ -26,6 +26,8 @@
 
 mod discover;
 mod info;
+#[cfg(all(feature = "test-fault-injection", feature = "vulkan"))]
+mod lose;
 mod open_set;
 mod probe;
 mod release;
@@ -42,6 +44,8 @@ pub use info::{
     AdapterKind, BackendKind, Capabilities, DeviceId, DeviceInfo, DeviceKind, DeviceStatus,
     PhysicalIdentity, UnavailableReason,
 };
+#[cfg(all(feature = "test-fault-injection", feature = "vulkan"))]
+pub use lose::{lose_device, open_losable_device};
 pub use open_set::{VulkanOpenStep, note_probe_results, vulkan_open_step};
 pub use probe::probe_device;
 pub(crate) use probe::probe_device_alone;
