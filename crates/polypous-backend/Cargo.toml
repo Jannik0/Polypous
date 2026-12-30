@@ -30,7 +30,8 @@ metal = ["burn/metal", "dep:cubecl", "cubecl/metal"]
 test-fault-injection = []
 # TEST ONLY: `test_queries`, the buffer identity of a tensor, the memory a device has in use and
 # CubeCL's memory report pool by pool, for the runtime's in-place KV cache test (runtime.md §7.2)
-# and the memory diagnostic of the `llm` tests (#239). Enabled only by dev-dependencies.
+# and the memory diagnostic of the `llm` tests (#239), and CubeCL's `memory_cleanup` for the
+# device-loss reproduction (#241). Enabled only by dev-dependencies.
 test-memory-queries = []
 
 [dependencies]

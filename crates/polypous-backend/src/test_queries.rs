@@ -1,7 +1,8 @@
 //! **TEST ONLY** (feature `test-memory-queries`): what the runtime's in-place KV cache test needs
 //! to observe (runtime.md §7.2: "the device's memory use doesn't grow per decode step, and the
-//! cache buffer is the same"), and CubeCL's memory report pool by pool for the memory diagnostic
-//! of the `llm` tests (testing-strategy.md §3.16, #239). Compiled only with the feature, which only
+//! cache buffer is the same"), CubeCL's memory report pool by pool for the memory diagnostic
+//! of the `llm` tests (testing-strategy.md §3.16, #239), and CubeCL's `memory_cleanup` for the
+//! device-loss reproduction (#241 Part A). Compiled only with the feature, which only
 //! dev-dependencies enable; no Burn or CubeCL type appears in a signature (ADR-0007).
 
 use crate::device::DeviceId;
@@ -174,4 +175,23 @@ pub fn memory_report(device: DeviceId) -> Result<Option<MemoryReport>> {
     }
     crate::tensor::resolve(device)?;
     Ok(None)
+}
+
+/// Asks CubeCL to release the memory `device`'s pools can release (`Client::memory_cleanup`, every
+/// stream), after the queued work has finished: what `Model::close` does not do (#241). CubeCL
+/// guarantees nothing is freed; a caller measures it with [`memory_report`]. Does nothing on the
+/// CPU. For the device-loss reproduction (`llm_device_loss_in_one_process`) only.
+pub fn memory_cleanup(device: DeviceId) -> Result<()> {
+    #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+    if device != DeviceId::Cpu {
+        let client = crate::kernel_access::cube_client(device)?;
+        let _ = cubecl::future::block_on(client.sync());
+        return client
+            .memory_cleanup()
+            .map_err(|e| crate::tensor::TensorError::Backend {
+                message: format!("memory_cleanup on {device}: {e:?}"),
+            });
+    }
+    crate::tensor::resolve(device)?;
+    Ok(())
 }

@@ -645,13 +645,13 @@ pub fn assert_children(name: &str, children: &[Child]) {
 // ---- the device-memory diagnostic (testing-strategy.md §3.16, #239 step 1) ----
 
 /// The backend's id of a facade device (the same JSON form).
-fn backend_id(device: &DeviceInfo) -> polypous_backend::device::DeviceId {
+pub fn backend_id(device: &DeviceInfo) -> polypous_backend::device::DeviceId {
     serde_json::from_value(serde_json::to_value(device.id).unwrap()).unwrap()
 }
 
 /// The pool totals of `device` for a `MEMORY` line, and its non-empty pools, one `MEMORY_POOL`
 /// line each.
-fn memory_now(device: &DeviceInfo, stage: &str) -> (String, Vec<String>) {
+pub fn memory_now(device: &DeviceInfo, stage: &str) -> (String, Vec<String>) {
     let report = match polypous_backend::test_queries::memory_report(backend_id(device)) {
         Ok(Some(r)) => r,
         Ok(None) => return ("no CubeCL memory report (CPU)".into(), Vec::new()),

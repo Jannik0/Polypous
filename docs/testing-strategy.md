@@ -1999,8 +1999,8 @@ never its text, which is `exit status: 0` on Unix and `exit code: 0` on Windows)
 `a_child_passes_by_its_exit_status` (in every `llm` test binary, not ignored, so every CI OS runs it)
 checks a child that exits 0, one that exits non-zero and one past its timeout. The result is the same as with one process: a failed or timed-out checked
 device fails the test, an integrated GPU is information only, and the device lines (`ok`, `FAILED`,
-`PERF`, `SUMMARY`) are the child's. Two devices in one process stay #241's reproduction, not these
-tests'.
+`PERF`, `SUMMARY`) are the child's. Two devices in one process stay #241's reproduction (below,
+"The device-loss reproduction"), not these tests'.
 
 **The memory diagnostic** (#239 step 1, owner decision P1). `llm_llama3_8b_memory_diagnostic_on_gpus`
 (`#[ignore = "llm"]`) loads the 8B as the exit test does (f32 compute, f16 KV cache, context 512) on
@@ -2040,6 +2040,42 @@ larger than the allocations they serve) and which param ends the load; `after_lo
 of the `param` bytes shows what the pools hold beyond the weights; the auxiliary totals and the
 growth from `after_load` to `after_first_decode` show the run's own memory. The device's own count
 (`nvidia-smi`, a driver budget) is outside these lines: compare it by hand.
+
+**The device-loss reproduction** (#241 Part A, owner decisions 2026-12-30).
+`llm_device_loss_in_one_process` (`tests/device_loss.rs`, `#[ignore = "llm"]`, with the `cuda` or
+`vulkan` feature) runs the GPU devices **in one process on purpose**, one after the other: per device
+it loads the 8B as the exit test does (f32 compute, f16 KV cache), generates a short greedy reply
+(16 tokens of `Alice was`, context 512), closes the session and `Model::close`s the model. It
+reproduces and records; it checks no numbers. The default order is `cuda:0`, then the Vulkan devices
+on the same physical GPU, then every other available GPU device; `POLYPOUS_DEVICE_LOSS_DEVICES`
+(comma-separated ids as `polyp devices` prints them; a device may repeat) replaces it. Lines:
+- `PHASE device=<id> step=load|generate|close|cleanup|report start`, then `… end (<s> s)`: a hang
+  sits after the last `start` without its `end`.
+- `MEMORY` and `MEMORY_POOL` in the memory diagnostic's format (above), after the load
+  (`after_load`) and after every close, for every device used so far (`after_close` for the closed
+  device, `after_close_of_<id>` for the earlier ones), so `cuda:0`'s pools show up again after the
+  Vulkan device's close.
+- `NVIDIA_SMI <stage> gpu<i> memory.used <MiB>` (`nvidia-smi --query-gpu=memory.used
+  --format=csv,noheader,nounits`, one line per GPU) at `start`, after each load, close and cleanup,
+  and at `end`; `NVIDIA_SMI <stage> skipped` where `nvidia-smi` can't be run.
+- `PANIC thread=<name or unnamed> id=<ThreadId> at <file:line:col>: <message>` from the test's
+  panic hook (process-wide; the test owns its binary), for any thread, before the previous hook's
+  message: whether CubeCL's unnamed wgpu poll thread or a named thread panicked.
+- `WATCHDOG no progress for <s> s …; last phase: <line>`: nothing progressed (a phase, a load event,
+  a token, a record) for `POLYPOUS_DEVICE_LOSS_WATCHDOG_S` (default 600 s); the process then exits
+  with code 3, so a hang ends.
+- `ERROR device=<id> step=<step> (<kind>): …` for an operation that failed (the run goes on with
+  the next device), `GENERATED` with the reply, and a final `SUMMARY devices N errors E panics P`.
+  The test fails if an operation failed or a thread panicked.
+
+With `POLYPOUS_DEVICE_LOSS_CLEANUP=1` it also calls CubeCL's `memory_cleanup` on the closed device
+after every close (the backend's test-only `test_queries::memory_cleanup`; `Model::close` doesn't
+call it) and prints the records again (`after_cleanup`, `after_cleanup_of_<id>`). The owner runs it
+twice on the reference machine, each from an idle GPU, once in each mode. `POLYPOUS_DEVICE_LOSS_MODEL`
+replaces the 8B with another GGUF file (and `POLYPOUS_DEVICE_LOSS_TOKENS` the 16 tokens), so the
+code paths run on lavapipe with a tiny model (`POLYPOUS_TEST_SOFTWARE_VULKAN=1`); a lost device
+can't be caused there. **Measured** on lavapipe (cloud, `llama_gqa`'s Q4_K_M file, 2026-12-30): the
+pools hold 11.1 MiB after the close with nothing in use, and 0 after `memory_cleanup`.
 
 The 8B from the publisher's HF safetensors (#129 D2, #151 D4) is `llm_llama3_8b_hf_weights_validate`
 in the same file: `polypous::polyp::validate` of `polyps/llama.polyp` against the directory
