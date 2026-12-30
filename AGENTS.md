@@ -91,6 +91,7 @@ python tools/reference/fetch_fixtures.py tokenizer-llama3-model.gguf   # Llama-3
 cargo test --release -p polypous --test llama3_8b -- --ignored --exact llm_llama3_8b_matches_llama_cpp_on_the_cpu --nocapture   # the M3 exit test, CPU (also nightly.yml)
 cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan --test llama3_8b -- --ignored --exact llm_llama3_8b_matches_llama_cpp_on_gpus --nocapture   # every GPU, each in its own child process
 cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan --test llama3_8b -- --ignored --exact llm_llama3_8b_memory_diagnostic_on_gpus --nocapture   # #239's memory diagnostic (MEMORY lines), every GPU
+cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan --test device_loss -- --ignored --exact llm_device_loss_in_one_process --nocapture   # #241's reproduction: every GPU in ONE process (POLYPOUS_DEVICE_LOSS_CLEANUP=1: memory_cleanup after each close)
 POLYPOUS_LLAMA3_8B_HF_DIR=<Meta-Llama-3-8B-Instruct dir> POLYPOUS_LLAMA32_1B_DIR=<Llama-3.2-1B dir> \
   cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan -- --ignored llm --nocapture   # every llm test, every device
 ```
