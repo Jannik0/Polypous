@@ -10,7 +10,7 @@ use common::*;
 use polypous_polyp::diag::{Code, ErrorClass, Severity};
 use polypous_polyp::registry::{RegisterError, Registry};
 use polypous_polyp::source::{ModelSource, SourceFormat};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The codes this file triggers, by test.
 const TESTED: &[&str] = &[
@@ -427,6 +427,9 @@ fn metadata_missing_and_type() {
         (json!("4"), "int"),
         (json!(4.0), "int"),
         (json!([1, "a"]), "int[]"),
+        (json!(["a", 1]), "string[]"),
+        (json!([1, 2]), "string[]"),
+        (json!(["a"]), "int[]"),
         (json!({}), "float"),
     ] {
         let dir = hf_dir(
@@ -453,6 +456,8 @@ fn metadata_missing_and_type() {
         ("test.float32", "int"),
         ("test.uint64", "int"),
         ("test.array.string", "int[]"),
+        ("test.array.int32", "string[]"),
+        ("test.string", "string[]"),
         ("test.bool", "int"),
     ] {
         let mut v = def();
@@ -501,6 +506,7 @@ fn gguf_values_convert() {
             "b": { "type": "bool", "from": { "gguf": "test.bool" } },
             "arr": { "type": "int[]", "from": { "gguf": "test.array.int32" } },
             "farr": { "type": "float[]", "from": { "gguf": "test.array.uint8" } },
+            "sarr": { "type": "string[]", "from": { "gguf": "test.array.string" } },
             "absent": { "type": "int", "from": { "gguf": ["nope", "test.int16"] } }
         }),
     );
@@ -528,6 +534,10 @@ fn gguf_values_convert() {
     );
     assert_eq!(hps.get("b").map(String::as_str), Some("true"));
     assert_eq!(hps.get("absent").map(String::as_str), Some("-32768"));
+    assert!(
+        hps.get("sarr").is_some_and(|s| s.starts_with("['")),
+        "{hps:?}"
+    );
     assert!(
         hps.contains_key("arr") && hps.contains_key("farr") && hps.contains_key("s"),
         "{hps:?}"
@@ -1322,4 +1332,104 @@ fn tokenizer_defaults_and_pre_tokenizer_codes() {
         );
         assert_code(&parse(&v), "invalid_component", &format!("{tp}/{field}"));
     }
+}
+
+/// `string[]` in a definition (polyp-format.md §5.1, §8.1, #248): literal defaults (`[]`, an array
+/// of strings within the limits), a whole-string expression gives a JSON array, interpolation is
+/// `type_mismatch`, and a literal default of another type is `invalid_hyperparameter`.
+#[test]
+fn string_array_hyperparameters() {
+    let with_lt = |default: Value| {
+        let mut v = def();
+        set(
+            &mut v,
+            "/hyperparameters/lt",
+            json!({ "type": "string[]", "from": { "hf": "layer_types" }, "default": default }),
+        );
+        v
+    };
+    for ok in [
+        json!([]),
+        json!(["a", "b"]),
+        json!(vec!["s".repeat(65_536)]),
+    ] {
+        assert_valid(&parse(&with_lt(ok)));
+    }
+    for (bad, why) in [
+        (json!([1]), "an int element"),
+        (json!(["a", null]), "a null element"),
+        (json!("x"), "a string (a template of type string)"),
+        (
+            json!(vec!["s".repeat(65_537)]),
+            "an element over 65,536 bytes",
+        ),
+        (json!(7), "an int"),
+    ] {
+        let d = parse(&with_lt(bad));
+        assert!(d.has_errors(), "{why}");
+        assert!(
+            d.items
+                .iter()
+                .any(|x| x.pointer == "/hyperparameters/lt/default"),
+            "{why}: {d}"
+        );
+    }
+    // More than 1 MiB of string bytes in a literal: 17 strings of 65,536 bytes.
+    let d = parse(&with_lt(json!(vec!["s".repeat(65_536); 17])));
+    assert_code(&d, "invalid_hyperparameter", "/hyperparameters/lt/default");
+    // A whole-string default of the same type is fine; a mismatched one isn't.
+    let mut v = with_lt(json!([]));
+    set(
+        &mut v,
+        "/hyperparameters/lt2",
+        json!({ "type": "string[]", "from": { "hf": "x" }, "default": "${lt}" }),
+    );
+    set(
+        &mut v,
+        "/hyperparameters/n",
+        json!({ "type": "int", "expr": "len(lt) + cycle_mismatch(lt2, 'a')" }),
+    );
+    assert_valid(&parse(&v));
+    set(
+        &mut v,
+        "/hyperparameters/lt3",
+        json!({ "type": "int[]", "from": { "hf": "x" }, "default": "${lt}" }),
+    );
+    assert_code(&parse(&v), "type_mismatch", "/hyperparameters/lt3/default");
+    // Interpolating a string[] is type_mismatch; a whole-string one is a JSON array (checked by
+    // the field it lands in: a `meta` value takes any JSON).
+    let mut v = with_lt(json!([]));
+    set(
+        &mut v,
+        "/checks",
+        json!([{ "expr": "len(lt) == 0", "message": "lt is ${lt}" }]),
+    );
+    assert_code(&parse(&v), "type_mismatch", "/checks/0/message");
+    // An expression of the wrong type for a string[] hyperparameter, and min/max/sum on one.
+    for (e, code) in [
+        ("len(lt)", "type_mismatch"),
+        ("min(lt)", "invalid_arguments"),
+        ("sum(lt)", "invalid_arguments"),
+    ] {
+        let mut v = with_lt(json!([]));
+        set(
+            &mut v,
+            "/hyperparameters/x",
+            json!({ "type": "string[]", "expr": e }),
+        );
+        assert_code(&parse(&v), code, "/hyperparameters/x/expr");
+    }
+}
+
+/// A whole-string expression of type `string[]` becomes a JSON array of strings (§5.1).
+#[test]
+fn string_array_whole_string_is_a_json_array() {
+    use polypous_polyp::expr::Val;
+    use polypous_polyp::template::to_json;
+    let v = Val::StrArr(vec!["a".into(), "b'c".into()].into());
+    use polypous_ir::json::Value as J;
+    assert_eq!(
+        to_json(&v),
+        J::Array(vec![J::String("a".into()), J::String("b'c".into())])
+    );
 }

@@ -89,6 +89,12 @@ const FRAGMENTS: &[&str] = &[
     "|",
     "(?i)",
     "[^\\p{L}",
+    "string[]",
+    "\"type\": \"string[]\"",
+    "${cycle_mismatch(layer_types, 'a', 'b')}",
+    "${layer_types}",
+    "${layer_types[0]}",
+    "${len(layer_types)}",
 ];
 
 fn mutate_bytes(rng: &mut Rng, text: &str) -> Vec<u8> {
@@ -306,6 +312,14 @@ impl Env for FuzzEnv {
             "s" => Val::Str(Arc::from("x".repeat(40_000))),
             "arr" => Val::IntArr(Arc::from(vec![i64::MAX; 65_536])),
             "farr" => Val::FloatArr(Arc::from(vec![f64::MAX; 65_536])),
+            // The largest string[]: 65,536 elements, 1 MiB of string bytes.
+            "sarr" => {
+                static SARR: std::sync::OnceLock<Arc<[Arc<str>]>> = std::sync::OnceLock::new();
+                Val::StrArr(
+                    SARR.get_or_init(|| (0..65_536).map(|_| Arc::from("x".repeat(16))).collect())
+                        .clone(),
+                )
+            }
             "t" => Val::Bool(true),
             "i" => Val::Int(7),
             _ => return None,
@@ -329,6 +343,7 @@ const EXPR_TOKENS: &[&str] = &[
     "s",
     "arr",
     "farr",
+    "sarr",
     "t",
     "i",
     "nope",
@@ -382,7 +397,9 @@ const EXPR_TOKENS: &[&str] = &[
     "has_meta(",
     "has_tensor(",
     "tensor_dim(",
+    "cycle_mismatch(",
     "'w'",
+    "'xxxxxxxxxxxxxxxx'",
     " ",
     "\t",
     "$",
@@ -400,6 +417,7 @@ fn gen_expr(rng: &mut Rng, depth: usize, budget: &mut usize) -> String {
             "s",
             "arr",
             "farr",
+            "sarr",
             "t",
             "i",
             "0",
@@ -408,6 +426,7 @@ fn gen_expr(rng: &mut Rng, depth: usize, budget: &mut usize) -> String {
             "2.5",
             "1e308",
             "'q'",
+            "'xxxxxxxxxxxxxxxx'",
             "true",
             "9223372036854775807",
             "@load.index_dtype",
@@ -445,7 +464,7 @@ fn gen_expr(rng: &mut Rng, depth: usize, budget: &mut usize) -> String {
         ),
         5 => format!(
             "{}[{}]",
-            rng.pick(&["arr", "farr", "a"]),
+            rng.pick(&["arr", "farr", "sarr", "a"]),
             gen_expr(rng, depth + 1, budget)
         ),
         _ => {
@@ -464,9 +483,15 @@ fn gen_expr(rng: &mut Rng, depth: usize, budget: &mut usize) -> String {
                 "has_meta",
                 "has_tensor",
                 "tensor_dim",
+                "cycle_mismatch",
                 "nope",
             ]);
-            let n = rng.below(4);
+            // `cycle_mismatch` takes up to 17 arguments; also try 18 (one too many).
+            let n = if *f == "cycle_mismatch" {
+                rng.below(19)
+            } else {
+                rng.below(4)
+            };
             let args: Vec<String> = (0..n).map(|_| gen_expr(rng, depth + 1, budget)).collect();
             format!("{f}({})", args.join(", "))
         }

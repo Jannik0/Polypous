@@ -1,5 +1,5 @@
 {
-  "_comment": "Polypous' built-in definition of Qwen2 and Qwen2.5 (polyp-format.md §9.6): GGUF files with general.architecture qwen2 and transformers checkpoints with model_type qwen2, by match. GQA, the q/k/v biases (nn.linear with bias; o_proj has none), tied and separate output projections, rotate_half RoPE from both sources (llama.cpp's converter keeps transformers' q/k row order for qwen2). Full attention: transformers applies Qwen2's sliding window only with use_sliding_window true and only to the layers from max_window_layers on, or to the layers its layer_types marks sliding_attention; no Qwen2 or Qwen2.5 checkpoint enables it and llama.cpp ignores it, so a config with use_sliding_window true and a sliding_window fails a check unless max_window_layers (without layer_types) leaves every layer full, as does a RoPE scaling other than none (Qwen2.5's optional YaRN). The tokenizer lists, BOS/EOS defaults, the qwen2 pre-tokenizer pattern and the ChatML fallback chat template are pipelines.md §2.3.6–§2.3.8 and §2.4's values for qwen2.polyp.",
+  "_comment": "Polypous' built-in definition of Qwen2 and Qwen2.5 (polyp-format.md §9.6): GGUF files with general.architecture qwen2 and transformers checkpoints with model_type qwen2, by match. GQA, the q/k/v biases (nn.linear with bias; o_proj has none), tied and separate output projections, rotate_half RoPE from both sources (llama.cpp's converter keeps transformers' q/k row order for qwen2). Full attention: transformers applies Qwen2's sliding window only with use_sliding_window true and only to the layers from max_window_layers on, or to the layers its layer_types marks sliding_attention; no Qwen2 or Qwen2.5 checkpoint enables it and llama.cpp ignores it, so a config with use_sliding_window true and a sliding_window fails a check unless every layer is full: by layer_types when the config has it (every entry full_attention, as transformers 5 writes into re-saved configs), else by max_window_layers; a RoPE scaling other than none (Qwen2.5's optional YaRN) fails a check too. A layer_types list must have one entry per layer whenever it is present. The tokenizer lists, BOS/EOS defaults, the qwen2 pre-tokenizer pattern and the ChatML fallback chat template are pipelines.md §2.3.6–§2.3.8 and §2.4's values for qwen2.polyp.",
   "format": "polypous.polyp",
   "format_version": 1,
   "id": "polypous.qwen2",
@@ -28,6 +28,7 @@
     "rope_scaling":   { "type": "string", "from": { "gguf": "${arch}.rope.scaling.type", "hf": ["rope_parameters.rope_type", "rope_scaling.rope_type", "rope_scaling.type"] }, "default": "none" },
     "use_swa":        { "type": "bool",   "from": { "hf": "use_sliding_window" }, "default": false },
     "swa_from":       { "type": "int",    "from": { "hf": "max_window_layers" }, "default": "${n_layers}" },
+    "layer_types":    { "type": "string[]", "from": { "hf": "layer_types" }, "default": [] },
     "embed_name":     { "type": "string", "expr": "source() == 'gguf' ? 'token_embd.weight' : 'model.embed_tokens.weight'" },
     "vocab":          { "type": "int",    "expr": "has_tensor(embed_name) ? tensor_dim(embed_name, 0) : @tokenizer.vocab_size" },
     "max_ctx":        { "type": "int",    "from": { "gguf": "${arch}.context_length", "hf": "max_position_embeddings" } },
@@ -38,7 +39,8 @@
     { "expr": "n_heads % n_kv_heads == 0", "message": "${n_heads} query heads can't share ${n_kv_heads} key/value heads." },
     { "expr": "head_dim % 2 == 0", "message": "RoPE needs an even head dim, not ${head_dim}." },
     { "expr": "rope_scaling == 'none' || rope_scaling == 'default'", "message": "RoPE scaling '${rope_scaling}' is not supported for Qwen2 models." },
-    { "expr": "!use_swa || !has_meta('sliding_window') || (!has_meta('layer_types') && swa_from >= n_layers)", "message": "Sliding-window attention (use_sliding_window, from layer ${swa_from} of ${n_layers}) is not supported for Qwen2 models." },
+    { "expr": "!has_meta('layer_types') || len(layer_types) == n_layers", "message": "config.json's layer_types has ${len(layer_types)} entries for ${n_layers} layers." },
+    { "expr": "!use_swa || !has_meta('sliding_window') || (has_meta('layer_types') ? cycle_mismatch(layer_types, 'full_attention') == -1 : swa_from >= n_layers)", "message": "Sliding-window attention (use_sliding_window, from layer ${has_meta('layer_types') ? cycle_mismatch(layer_types, 'full_attention') : swa_from} of ${n_layers}) is not supported for Qwen2 models." },
     { "expr": "vocab >= @tokenizer.vocab_size", "message": "The embedding has ${vocab} rows for ${@tokenizer.vocab_size} token ids." }
   ],
 

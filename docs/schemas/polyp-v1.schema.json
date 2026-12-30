@@ -581,6 +581,11 @@
           "description": "`float[]`",
           "type": "string",
           "const": "float[]"
+        },
+        {
+          "description": "`string[]`",
+          "type": "string",
+          "const": "string[]"
         }
       ]
     },

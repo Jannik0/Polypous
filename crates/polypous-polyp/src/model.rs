@@ -312,6 +312,9 @@ pub enum HyperparameterType {
     /// `float[]`
     #[serde(rename = "float[]")]
     FloatArray,
+    /// `string[]`
+    #[serde(rename = "string[]")]
+    StringArray,
 }
 
 /// A hyperparameter entry (§8.1).

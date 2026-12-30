@@ -6,6 +6,7 @@
 mod common;
 
 use common::*;
+use polypous_polyp::expr::Val;
 use serde_json::{Value, json};
 
 /// JSON values of a document (scalars, arrays, objects; keys don't count).
@@ -441,6 +442,186 @@ fn string_values_and_arrays_from_the_model() {
     let d = with_model(&v, &big).diagnostics;
     assert_code(&d, "metadata_type", "/hyperparameters/a/from/hf");
     assert_code(&d, "metadata_type", "/hyperparameters/arr/from/hf");
+}
+
+/// `string[]` from GGUF metadata (§3.3, §8.2): at most 65,536 elements (checked from the array
+/// header, before any element is read), each at most 65,536 bytes, at most 1 MiB of string bytes
+/// in all; past each limit `metadata_type`. Also the same limits from `config.json`, which is
+/// itself at most 1 MiB, so its total can't pass 1 MiB.
+#[test]
+fn string_arrays_from_the_model() {
+    let strs = |n: usize, len: usize| GgufKv::StrArr(vec!["s".repeat(len); n]);
+    let def_for = |keys: &[&str]| {
+        let mut v = def();
+        set(
+            &mut v,
+            "/match/0",
+            json!({ "source": "gguf", "metadata": { "general.architecture": "test" } }),
+        );
+        let mut hps = json!({ "hidden": { "type": "int", "expr": "4" } });
+        for k in keys {
+            hps[*k] = json!({ "type": "string[]", "from": { "gguf": format!("test.{k}") } });
+        }
+        set(&mut v, "/hyperparameters", hps);
+        v
+    };
+    let arch = || ("general.architecture", GgufKv::Str("test".into()));
+    let hp = |r: &polypous_polyp::validate::Report, name: &str| {
+        r.model.as_ref().and_then(|m| {
+            m.check
+                .hyperparameters
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        })
+    };
+    // At the limits: 65,536 elements; one element of 65,536 bytes; 1 MiB in all (16 × 65,536).
+    let ok = gguf_file(
+        "sarr-ok",
+        &[
+            arch(),
+            ("test.many", strs(65_536, 1)),
+            ("test.long", strs(1, 65_536)),
+            ("test.total", strs(16, 65_536)),
+            ("test.empty", GgufKv::StrArr(vec![])),
+        ],
+    );
+    let v = def_for(&["many", "long", "total", "empty"]);
+    let r = with_model(&v, &ok);
+    assert!(
+        !r.diagnostics
+            .items
+            .iter()
+            .any(|d| d.pointer.starts_with("/hyperparameters")),
+        "{}",
+        r.diagnostics
+    );
+    let len = |v: Option<Val>| match v {
+        Some(Val::StrArr(a)) => a.len(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(len(hp(&r, "many")), 65_536);
+    assert_eq!(len(hp(&r, "long")), 1);
+    assert_eq!(len(hp(&r, "total")), 16);
+    assert_eq!(len(hp(&r, "empty")), 0);
+    // One past each limit.
+    let big = gguf_file(
+        "sarr-big",
+        &[
+            arch(),
+            ("test.many", strs(65_537, 0)),
+            ("test.long", strs(1, 65_537)),
+            (
+                "test.total",
+                GgufKv::StrArr({
+                    let mut items = vec!["s".repeat(65_536); 16];
+                    items.push("s".into());
+                    items
+                }),
+            ),
+        ],
+    );
+    let v = def_for(&["many", "long", "total"]);
+    let d = with_model(&v, &big).diagnostics;
+    for (k, detail) in [
+        ("many", "65537 elements, more than 65536"),
+        ("long", "element 0 is a string of 65537 bytes"),
+        ("total", "more than 1048576 bytes of strings, at element 16"),
+    ] {
+        let p = format!("/hyperparameters/{k}/from/gguf");
+        assert_code(&d, "metadata_type", &p);
+        let m = &d.items.iter().find(|x| x.pointer == p).unwrap().message;
+        assert!(m.contains(detail), "{k}: {m}");
+    }
+    // An array of another element type is not a string[]; an empty one fits every array type.
+    let other = gguf_file(
+        "sarr-other",
+        &[
+            arch(),
+            ("test.ints", GgufKv::U32Arr(vec![1, 2])),
+            ("test.floats", GgufKv::F32Arr(vec![1.0])),
+            ("test.name", GgufKv::Str("x".into())),
+            ("test.e_str", GgufKv::StrArr(vec![])),
+            ("test.e_u32", GgufKv::U32Arr(vec![])),
+            ("test.e_f32", GgufKv::F32Arr(vec![])),
+            ("test.width", GgufKv::U32(4)),
+        ],
+    );
+    let mut v = def_for(&["ints", "floats", "name"]);
+    for (k, ty) in [
+        ("e_str", "int[]"),
+        ("e_u32", "string[]"),
+        ("e_f32", "int[]"),
+        ("e_str2", "float[]"),
+    ] {
+        let key = if k == "e_str2" {
+            "test.e_str".to_string()
+        } else {
+            format!("test.{k}")
+        };
+        set(
+            &mut v,
+            &format!("/hyperparameters/{k}"),
+            json!({ "type": ty, "from": { "gguf": key } }),
+        );
+    }
+    // A string[] from a non-array key (`width`) also doesn't fit.
+    set(
+        &mut v,
+        "/hyperparameters/width",
+        json!({ "type": "string[]", "from": { "gguf": "test.width" } }),
+    );
+    let r = with_model(&v, &other);
+    for k in ["ints", "floats", "name", "width"] {
+        assert_code(
+            &r.diagnostics,
+            "metadata_type",
+            &format!("/hyperparameters/{k}/from/gguf"),
+        );
+    }
+    for k in ["e_str", "e_u32", "e_f32", "e_str2"] {
+        assert!(
+            !r.diagnostics
+                .items
+                .iter()
+                .any(|d| d.pointer.starts_with(&format!("/hyperparameters/{k}/"))),
+            "{k}: {}",
+            r.diagnostics
+        );
+        assert!(hp(&r, k).is_some(), "{k}");
+    }
+    // config.json: the element limits.
+    let dir = |name: &str, lt: Value| {
+        hf_dir(
+            name,
+            json!({ "model_type": "tiny", "hidden_size": 4, "lt": lt }),
+            &[("w", zeros(&[4, 4]))],
+            None,
+        )
+    };
+    let mut v = def();
+    set(
+        &mut v,
+        "/hyperparameters/lt",
+        json!({ "type": "string[]", "from": { "hf": "lt" } }),
+    );
+    assert_valid(&with_model(&v, &dir("sarr-hf-ok", json!(vec!["a"; 65_536]))).diagnostics);
+    assert_valid(&with_model(&v, &dir("sarr-hf-long", json!(["s".repeat(65_536)]))).diagnostics);
+    assert_valid(&with_model(&v, &dir("sarr-hf-empty", json!([]))).diagnostics);
+    for (name, lt) in [
+        ("sarr-hf-many", json!(vec![""; 65_537])),
+        ("sarr-hf-toolong", json!(["s".repeat(65_537)])),
+        ("sarr-hf-mixed", json!(["a", 1])),
+        ("sarr-hf-null", json!(["a", null])),
+        ("sarr-hf-nested", json!([["a"]])),
+        ("sarr-hf-string", json!("a")),
+    ] {
+        assert_code(
+            &with_model(&v, &dir(name, lt)).diagnostics,
+            "metadata_type",
+            "/hyperparameters/lt/from/hf",
+        );
+    }
 }
 
 #[test]

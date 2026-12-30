@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use polypous_formats::gguf::GgufFile;
 use polypous_formats::safetensors::SafetensorsFile;
 use polypous_polyp::diag::{Code, Severity};
+use polypous_polyp::expr::Val;
 use polypous_polyp::hyper::LoadValues;
 use polypous_polyp::model::SourceKind;
 use polypous_polyp::polyp::{CheckOptions, Mode, ModelCheck, Polyp};
@@ -578,6 +579,107 @@ fn gemma2_rejects_what_it_cannot_express() {
         assert_eq!(failed.len(), 1, "{name}:\n{}", r.diagnostics);
         assert!(failed[0].message.contains(message), "{name}: {}", failed[0]);
     }
+}
+
+/// transformers' `layer_types` (#248): when `config.json` has it, it must have one entry per layer
+/// and be exactly the alternation the graph builds (`sliding_attention` at even layers,
+/// `full_attention` at odd ones), else `check_failed` naming the first layer that differs; a
+/// non-string element is `metadata_type`. Without it the default alternation applies.
+#[test]
+fn gemma2_checks_layer_types() {
+    let Some(_) = gemma2_sources() else { return };
+    let s = |v: &[&str]| serde_json::Value::from(v.to_vec());
+    // gemma2_swa's own config has the matching list; also without it.
+    for (name, edit) in [
+        ("lt-own", (|_| {}) as ConfigEdit),
+        ("lt-none", |c| {
+            c.as_object_mut().unwrap().remove("layer_types");
+        }),
+    ] {
+        let dir = gemma2_hf_with(name, edit);
+        let source = ModelSource::open(&dir, SourceFormat::Auto).unwrap();
+        let r = check(&gemma2(), &source, Mode::Load, &LoadValues::default());
+        assert!(!r.diagnostics.has_errors(), "{name}:\n{}", r.diagnostics);
+        assert_eq!(hyper(&r, "layer_types_mismatch"), Val::Int(-1), "{name}");
+    }
+    let own: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(cache().join("gemma2_swa/config.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        own["layer_types"],
+        s(&[
+            "sliding_attention",
+            "full_attention",
+            "sliding_attention",
+            "full_attention"
+        ])
+    );
+    let cases: [(&str, ConfigEdit, &str); 4] = [
+        (
+            "lt-wrong",
+            |c| {
+                c["layer_types"] = serde_json::json!([
+                    "sliding_attention",
+                    "full_attention",
+                    "full_attention",
+                    "full_attention"
+                ])
+            },
+            "marks layer 2 'full_attention'; Gemma 2 alternates sliding_attention (even layers) \
+             and full_attention (odd layers), so it must be sliding_attention.",
+        ),
+        (
+            "lt-swapped",
+            |c| {
+                c["layer_types"] = serde_json::json!([
+                    "full_attention",
+                    "sliding_attention",
+                    "full_attention",
+                    "sliding_attention"
+                ])
+            },
+            "marks layer 0 'full_attention'",
+        ),
+        (
+            "lt-short",
+            |c| c["layer_types"] = serde_json::json!(["sliding_attention", "full_attention"]),
+            "layer_types has 2 entries for 4 layers.",
+        ),
+        (
+            "lt-empty",
+            |c| c["layer_types"] = serde_json::json!([]),
+            "layer_types has 0 entries for 4 layers.",
+        ),
+    ];
+    for (name, edit, message) in cases {
+        let dir = gemma2_hf_with(name, edit);
+        let source = ModelSource::open(&dir, SourceFormat::Auto).unwrap();
+        let r = check(&gemma2(), &source, Mode::Load, &LoadValues::default());
+        let codes: Vec<Code> = r.diagnostics.items.iter().map(|d| d.code).collect();
+        assert_eq!(codes, [Code::CheckFailed], "{name}:\n{}", r.diagnostics);
+        let m = &r.diagnostics.items[0].message;
+        assert!(m.contains(message), "{name}: {m}");
+    }
+    // A non-string element is the wrong metadata type for a `string[]`.
+    let dir = gemma2_hf_with("lt-int", |c| {
+        c["layer_types"] = serde_json::json!([
+            "sliding_attention",
+            1,
+            "sliding_attention",
+            "full_attention"
+        ])
+    });
+    let source = ModelSource::open(&dir, SourceFormat::Auto).unwrap();
+    let r = check(&gemma2(), &source, Mode::Load, &LoadValues::default());
+    let codes: Vec<Code> = r.diagnostics.items.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [Code::MetadataType], "{}", r.diagnostics);
+    assert!(
+        r.diagnostics.items[0]
+            .message
+            .contains("element 1 is not a string"),
+        "{}",
+        r.diagnostics
+    );
 }
 
 /// llama.cpp's scale rule for the 46-layer model (testing-strategy.md §3.13): no tiny model has

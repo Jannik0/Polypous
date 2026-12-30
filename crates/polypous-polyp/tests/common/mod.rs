@@ -269,3 +269,73 @@ pub fn gguf_fixture(name: &str) -> PathBuf {
 pub fn has(d: &Diagnostics, code: Code) -> bool {
     d.has(code)
 }
+
+/// A GGUF metadata value for [`gguf_file`].
+pub enum GgufKv {
+    /// `STRING`.
+    Str(String),
+    /// `UINT32`.
+    U32(u32),
+    /// `ARRAY` of `STRING`.
+    StrArr(Vec<String>),
+    /// `ARRAY` of `UINT32`.
+    U32Arr(Vec<u32>),
+    /// `ARRAY` of `FLOAT32`.
+    F32Arr(Vec<f32>),
+}
+
+/// A GGUF v3 file with `kvs` as its metadata and no tensors (formats.md §2), in a new temp dir.
+pub fn gguf_file(name: &str, kvs: &[(&str, GgufKv)]) -> PathBuf {
+    fn string(out: &mut Vec<u8>, s: &str) {
+        out.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+    }
+    let mut b = Vec::new();
+    b.extend_from_slice(b"GGUF");
+    b.extend_from_slice(&3u32.to_le_bytes());
+    b.extend_from_slice(&0u64.to_le_bytes());
+    b.extend_from_slice(&(kvs.len() as u64).to_le_bytes());
+    for (key, v) in kvs {
+        string(&mut b, key);
+        let array_header = |b: &mut Vec<u8>, elem: u32, n: usize| {
+            b.extend_from_slice(&9u32.to_le_bytes());
+            b.extend_from_slice(&elem.to_le_bytes());
+            b.extend_from_slice(&(n as u64).to_le_bytes());
+        };
+        match v {
+            GgufKv::Str(s) => {
+                b.extend_from_slice(&8u32.to_le_bytes());
+                string(&mut b, s);
+            }
+            GgufKv::U32(x) => {
+                b.extend_from_slice(&4u32.to_le_bytes());
+                b.extend_from_slice(&x.to_le_bytes());
+            }
+            GgufKv::StrArr(items) => {
+                array_header(&mut b, 8, items.len());
+                for s in items {
+                    string(&mut b, s);
+                }
+            }
+            GgufKv::U32Arr(items) => {
+                array_header(&mut b, 4, items.len());
+                for x in items {
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+            GgufKv::F32Arr(items) => {
+                array_header(&mut b, 6, items.len());
+                for x in items {
+                    b.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+        }
+    }
+    // The (empty) data section starts at the default alignment.
+    while b.len() % 32 != 0 {
+        b.push(0);
+    }
+    let path = temp_dir(name).join("model.gguf");
+    std::fs::write(&path, b).expect("write the GGUF file");
+    path
+}
