@@ -1,12 +1,23 @@
-//! The reproduction of #241 (Part A): a lost Vulkan device that panics in a background thread and
-//! hangs the process (testing-strategy.md §3.16, "The device-loss reproduction").
+//! The reproduction of #241: a lost Vulkan device that panicked in a background thread and hung
+//! the process (testing-strategy.md §3.16, "The device-loss reproduction"), and since Part B the
+//! check of its fix.
 //!
 //! `llm_device_loss_in_one_process` runs every selected GPU device **in one process on purpose**
 //! (the other GPU `llm` tests run each device in its own child, #239): per device it loads
 //! Llama-3-8B-Instruct Q4_K_M as the exit test loads it (f32 compute, f16 KV cache), generates a
 //! short greedy reply, closes the session and the model, and prints what the device and the
-//! driver still hold. It fixes nothing; it records where the process panics or hangs, and whether
-//! `Model::close` (and CubeCL's `memory_cleanup`) returns device memory to the driver.
+//! driver still hold.
+//!
+//! What it expects (#241 Part B):
+//! - **By default**, every device passes: `Model::close` returns the closed model's memory to the
+//!   driver (CubeCL's `memory_cleanup`), so the Vulkan RTX 3060 that loads after `cuda:0` on the
+//!   same GPU no longer over-commits the card.
+//! - **With `POLYPOUS_TEST_SKIP_CLOSE_CLEANUP=1`** (the backend's test-only switch that skips the
+//!   cleanup in `close`, as before Part B), the Vulkan device can be lost again; its step then ends
+//!   with an `ERROR` line (`backend`, naming the device) within the deadline, and never with
+//!   `WATCHDOG`. The later devices still run. Errors of kind `backend` or `backend_unavailable`
+//!   naming their device, and panics of other threads (CubeCL's poll thread on the lost device),
+//!   are expected in this mode and don't fail the test; anything else does.
 //!
 //! Grep-friendly lines (stderr, `--nocapture`):
 //! - `PHASE device=<id> step=load|generate|close|cleanup|report start` and `… end (<s> s)`;
@@ -19,10 +30,14 @@
 //!   `end`;
 //! - `PANIC thread=<name or unnamed> id=<ThreadId> at <file:line:col>: <message>` from the test's
 //!   panic hook (it then calls the previous hook), for any thread of the process;
-//! - `WATCHDOG` if nothing progressed (a phase, a load event, a token, a record) for the
-//!   watchdog's time: it names the last phase and ends the process with exit code 3;
+//! - `WATCHDOG … pid <pid>` if nothing progressed (a phase, a load event, a token, a record) for
+//!   the watchdog's time: it names the last phase and ends the process with exit code 3 (or
+//!   waits, see `POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT`);
+//! - `LONGEST_WAIT device=<id> <ms> ms (deadline <s> s)`: the longest blocking device wait so far
+//!   (the margin to the deadline), after each device;
 //! - `ERROR device=<id> step=<step> (<kind>): <message>` for an operation that failed, and a
-//!   final `SUMMARY`. The test fails if any operation failed or any thread panicked.
+//!   final `SUMMARY`. By default the test fails if any operation failed or any thread panicked
+//!   (with the cleanup skipped: see above).
 //!
 //! Environment variables:
 //! - `POLYPOUS_DEVICE_LOSS_DEVICES`: comma-separated device ids in `polyp devices` form
@@ -30,7 +45,20 @@
 //!   devices on the same physical GPU, then every other available GPU device in list order.
 //! - `POLYPOUS_DEVICE_LOSS_CLEANUP=1`: after every close, CubeCL's `memory_cleanup` on the closed
 //!   device (the backend's test-only `test_queries::memory_cleanup`), then the records again.
-//! - `POLYPOUS_DEVICE_LOSS_WATCHDOG_S`: the watchdog's time in seconds (default 600).
+//! - `POLYPOUS_DEVICE_LOSS_TIMEOUT_S`: the engine's deadline of blocking device waits in seconds
+//!   (`EngineConfig::device_timeout_ms`; default 300, Polypous's default).
+//! - `POLYPOUS_DEVICE_LOSS_WATCHDOG_S`: the watchdog's time in seconds (default 600); always at
+//!   least the deadline plus 60 s, so a wait that ends at the deadline is never reported as a
+//!   hang.
+//! - `POLYPOUS_TEST_SKIP_CLOSE_CLEANUP=1`: `close` skips the memory cleanup (see above).
+//! - `POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT=1`: the watchdog prints its `WATCHDOG … pid <pid>` line
+//!   and then waits instead of exiting, so the hung process can be inspected (`gdb -p`, `cdb -p`).
+//! - `POLYPOUS_DEVICE_LOSS_HANG=<id>[@<n>]`: in that device's generate step, the blocking wait
+//!   after the first `n` (default 0) never finishes (the backend's test-only
+//!   `device::hang_waits`), as on a lost device, so the
+//!   error path runs where no device can be lost (lavapipe): the step must end with an `ERROR`
+//!   line after the deadline, the device's later records fail at once, and the later devices
+//!   still run. Device errors are expected as with the cleanup skipped.
 //! - `POLYPOUS_DEVICE_LOSS_MODEL`: another GGUF file in place of the 8B (the cloud check runs a
 //!   tiny model on lavapipe); `POLYPOUS_DEVICE_LOSS_TOKENS`: tokens to generate (default 16).
 //! - `POLYPOUS_TEST_SOFTWARE_VULKAN=1`: software rasterizers (lavapipe) count as GPU devices.
@@ -56,7 +84,7 @@ mod reproduction {
     use polypous::text::TextEvent;
     use polypous::{
         BackendKind, CancellationToken, ComputeDtype, DeviceId, DeviceInfo, Engine, EngineConfig,
-        Error, KvCacheDtype, LoadOptions, ModelSource, TextRequest, TextSessionOptions,
+        Error, ErrorKind, KvCacheDtype, LoadOptions, ModelSource, TextRequest, TextSessionOptions,
     };
 
     /// The process's last progress: when, and what.
@@ -121,24 +149,40 @@ mod reproduction {
         }));
     }
 
-    /// The watchdog: ends the process with exit code 3 after `limit` without progress.
+    /// The watchdog: after `limit` without progress, prints `WATCHDOG` with the process id and
+    /// ends the process with exit code 3, or, with `POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT=1`, waits
+    /// forever so the hung process can be inspected (a debugger attaches to the pid).
     fn start_watchdog(limit: Duration) {
+        let hold = std::env::var("POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT").is_ok_and(|v| v == "1");
         touch("start");
         std::thread::Builder::new()
             .name("device-loss-watchdog".into())
             .spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(5).min(limit));
-                    let p = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
-                    let Some(p) = p.as_ref() else { continue };
+                    let guard = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(p) = guard.as_ref() else { continue };
                     if p.at.elapsed() >= limit {
                         eprintln!(
-                            "WATCHDOG no progress for {:.0} s (limit {} s), panics so far {}; last phase: {}",
+                            "WATCHDOG no progress for {:.0} s (limit {} s), panics so far {}; last phase: {}; pid {}{}",
                             p.at.elapsed().as_secs_f64(),
                             limit.as_secs(),
                             PANICS.load(Ordering::SeqCst),
-                            p.phase
+                            p.phase,
+                            std::process::id(),
+                            if hold {
+                                "; waiting for a debugger (POLYPOUS_DEVICE_LOSS_WATCHDOG_WAIT=1)"
+                            } else {
+                                ""
+                            }
                         );
+                        if hold {
+                            // Release the lock, so the other threads' stacks stay where they hung.
+                            drop(guard);
+                            loop {
+                                std::thread::park();
+                            }
+                        }
                         std::process::exit(3);
                     }
                 }
@@ -217,14 +261,16 @@ mod reproduction {
     }
 
     /// An engine with every device of the machine (software rasterizers only with
-    /// `POLYPOUS_TEST_SOFTWARE_VULKAN=1`), and its available GPU devices.
-    fn engine() -> (Engine, Vec<DeviceInfo>) {
+    /// `POLYPOUS_TEST_SOFTWARE_VULKAN=1`) and the deadline `timeout_s`, and its available GPU
+    /// devices.
+    fn engine(timeout_s: u64) -> (Engine, Vec<DeviceInfo>) {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("llm-device-loss");
         let _ = std::fs::remove_dir_all(&dir);
         let mut config = EngineConfig::default();
         config.probe_cache_dir = Some(dir.join("probe-cache"));
         config.software_rasterizers =
             std::env::var("POLYPOUS_TEST_SOFTWARE_VULKAN").is_ok_and(|v| v == "1");
+        config.device_timeout_ms = timeout_s.saturating_mul(1000);
         let engine = Engine::new(config).unwrap();
         let devices = engine
             .devices()
@@ -285,9 +331,23 @@ mod reproduction {
             .collect()
     }
 
-    /// Prints an `ERROR` line; counts it.
-    fn error(errors: &mut usize, device: &DeviceInfo, step: &str, e: &Error) {
-        *errors += 1;
+    /// Prints an `ERROR` line; counts it, unless a device can be lost or hang (`lossy`) and it is
+    /// a device error naming `device` (`expected`).
+    fn error(
+        errors: &mut usize,
+        expected: &mut usize,
+        lossy: bool,
+        device: &DeviceInfo,
+        step: &str,
+        e: &Error,
+    ) {
+        let device_error = matches!(e.kind, ErrorKind::Backend | ErrorKind::BackendUnavailable)
+            && e.context.device.as_deref() == Some(device.id.to_string().as_str());
+        if lossy && device_error {
+            *expected += 1;
+        } else {
+            *errors += 1;
+        }
         record(&format!(
             "ERROR device={} step={step} ({}): {} [device {:?}, node {:?}]",
             device.id,
@@ -342,18 +402,35 @@ mod reproduction {
 
     pub(super) fn run() {
         install_panic_hook();
-        let limit = Duration::from_secs(env_number("POLYPOUS_DEVICE_LOSS_WATCHDOG_S", 600).max(1));
+        let timeout_s = env_number("POLYPOUS_DEVICE_LOSS_TIMEOUT_S", 300).max(1);
+        let limit = Duration::from_secs(
+            env_number("POLYPOUS_DEVICE_LOSS_WATCHDOG_S", 600).max(timeout_s + 60),
+        );
         start_watchdog(limit);
         let cleanup = std::env::var("POLYPOUS_DEVICE_LOSS_CLEANUP").is_ok_and(|v| v == "1");
+        let skip_cleanup =
+            std::env::var(polypous_backend::device::SKIP_CLEANUP_VAR).is_ok_and(|v| v == "1");
+        // A device whose generate step hangs at its next wait (test-only, see the module docs).
+        let hang: Option<(DeviceId, u64)> =
+            std::env::var("POLYPOUS_DEVICE_LOSS_HANG").ok().map(|s| {
+                let (id, skip) = s.trim().split_once('@').unwrap_or((s.trim(), "0"));
+                let id = DeviceId::parse(id).unwrap_or_else(|e| panic!("{e}"));
+                let skip = skip
+                    .parse()
+                    .unwrap_or_else(|e| panic!("POLYPOUS_DEVICE_LOSS_HANG={s:?}: {e}"));
+                (id, skip)
+            });
+        // Device errors are expected when a device can be lost or hangs.
+        let lossy = skip_cleanup || hang.is_some();
         let tokens = env_number("POLYPOUS_DEVICE_LOSS_TOKENS", 16);
         let file = model_file();
         nvidia_smi("start");
-        let (engine, available) = engine();
+        let (engine, available) = engine(timeout_s);
         let devices = selected(&engine, &available);
         assert!(!devices.is_empty(), "no available GPU device");
         let ids: Vec<String> = devices.iter().map(|d| d.id.to_string()).collect();
         record(&format!(
-            "DEVICE_LOSS model {} devices {} cleanup {cleanup} watchdog {} s tokens {tokens}",
+            "DEVICE_LOSS model {} devices {} cleanup {cleanup} skip_close_cleanup {skip_cleanup} hang {hang:?} deadline {timeout_s} s watchdog {} s tokens {tokens}",
             file.display(),
             ids.join(","),
             limit.as_secs()
@@ -365,6 +442,7 @@ mod reproduction {
             ));
         }
         let mut errors = 0usize;
+        let mut expected = 0usize;
         let mut used: Vec<DeviceInfo> = Vec::new();
         // The records after a close or cleanup (`what`) of `device`, for every device used so far.
         let records = |used: &[DeviceInfo], device: &DeviceInfo, what: &str| {
@@ -399,7 +477,7 @@ mod reproduction {
             let model = match loaded {
                 Ok(m) => m,
                 Err(e) => {
-                    error(&mut errors, device, "load", &e);
+                    error(&mut errors, &mut expected, lossy, device, "load", &e);
                     records(&used, device, "after_failed_load");
                     continue;
                 }
@@ -408,11 +486,14 @@ mod reproduction {
                 pools(device, "after_load");
                 nvidia_smi(&format!("after_load_of_{}", device.id));
             });
+            if let Some((_, skip)) = hang.filter(|(id, _)| *id == device.id) {
+                polypous_backend::device::hang_waits(backend_id(device), skip, 1);
+            }
             let generated = phase(device, "generate", || {
                 generate(&model, device, "Alice was", tokens)
             });
             if let Err(e) = generated {
-                error(&mut errors, device, "generate", &e);
+                error(&mut errors, &mut expected, lossy, device, "generate", &e);
             }
             phase(device, "close", || model.close());
             records(&used, device, "after_close");
@@ -427,17 +508,32 @@ mod reproduction {
                 }
                 records(&used, device, "after_cleanup");
             }
+            let longest = polypous_backend::test_queries::longest_wait(backend_id(device));
+            record(&format!(
+                "LONGEST_WAIT device={} {} (deadline {timeout_s} s)",
+                device.id,
+                longest.map_or_else(
+                    || "none".to_string(),
+                    |d| format!("{:.1} ms", d.as_secs_f64() * 1e3)
+                )
+            ));
         }
         nvidia_smi("end");
         let panics = PANICS.load(Ordering::SeqCst);
         record(&format!(
-            "SUMMARY devices {} errors {errors} panics {panics}",
+            "SUMMARY devices {} errors {errors} expected_device_errors {expected} panics {panics}",
             devices.len()
         ));
         assert!(
-            errors == 0 && panics == 0,
+            errors == 0 && (panics == 0 || lossy),
             "{errors} operation(s) failed, {panics} thread(s) panicked (the ERROR and PANIC lines)"
         );
+        if hang.is_some() {
+            assert!(
+                expected > 0,
+                "POLYPOUS_DEVICE_LOSS_HANG: the hanging wait ended without an error"
+            );
+        }
     }
 }
 

@@ -479,6 +479,7 @@ impl Model {
     /// [`ErrorKind::InvalidInput`] after [`Model::close`].
     pub fn text_generation(&self) -> Result<TextGeneration, Error> {
         text_guard("model_text_generation", GENERATE, || {
+            let _deadline = self.device_scope()?;
             let text = match self.pretrained() {
                 None => {
                     return Err(Error::new(
@@ -538,6 +539,8 @@ impl TextGeneration {
     pub fn new_session(&self, options: TextSessionOptions) -> Result<TextSession, Error> {
         text_guard("text_new_session", NEW_SESSION, || {
             let pipeline = self.pipeline()?;
+            let model = &self.inner.model;
+            let _deadline = model.device_scope()?;
             let inner = self.inner.model.attach(|_| {
                 let session = pipeline
                     .new_session(&options.into())
@@ -547,6 +550,8 @@ impl TextGeneration {
                     session: RwLock::new(Some(session)),
                     max_context: info.max_context,
                     kv_cache_dtype: info.kv_cache_dtype,
+                    device: model.backend_device(),
+                    device_timeout: model.device_timeout(),
                 }))
             })?;
             Ok(TextSession { inner })
@@ -645,6 +650,9 @@ struct SessionInner {
     session: RwLock<Option<polypous_pipelines::TextSession>>,
     max_context: u64,
     kv_cache_dtype: String,
+    /// The model's device and the engine's deadline of blocking waits on it.
+    device: polypous_backend::device::DeviceId,
+    device_timeout: std::time::Duration,
 }
 
 impl Release for SessionInner {
@@ -716,6 +724,7 @@ impl TextSession {
     ) -> Result<TextResult, Error> {
         text_guard("text_generate", GENERATE, || {
             let session = self.session()?;
+            let _deadline = self.device_scope()?;
             #[cfg(feature = "test-fault-injection")]
             let delay = token_delay();
             session
@@ -742,10 +751,17 @@ impl TextSession {
     /// after [`Model::close`]; the runtime's error if the reset fails.
     pub fn reset(&self) -> Result<(), Error> {
         text_guard("text_session_reset", RESET, || {
+            let _deadline = self.device_scope()?;
             self.session()?
                 .reset()
                 .map_err(|e| pipeline_error(RESET, &e))
         })
+    }
+
+    /// The engine's deadline on the session's device for the rest of a call
+    /// ([`crate::engine::device_scope`]).
+    fn device_scope(&self) -> Result<polypous_backend::device::DeviceTimeoutScope, Error> {
+        crate::engine::device_scope(self.inner.device, self.inner.device_timeout)
     }
 
     /// `{"max_context", "tokens", "kv_cache_dtype", "kv_cache_bytes"}` (public-api.md §1.5).

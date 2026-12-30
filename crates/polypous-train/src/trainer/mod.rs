@@ -130,6 +130,10 @@ pub(crate) struct Core {
     /// `(value, history epoch, history step)`, `None` without one.
     values: BTreeMap<u64, Value>,
     clock: Arc<dyn Clock>,
+    /// Returns the device's unused pool memory to the driver once the params and the optimizer
+    /// state are freed (`Trainer::close` or the last drop; #241). Declared last, so it is
+    /// dropped after them.
+    _release: polypous_backend::device::DeviceMemoryRelease,
 }
 
 impl Core {

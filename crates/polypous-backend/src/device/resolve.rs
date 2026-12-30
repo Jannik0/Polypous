@@ -56,6 +56,11 @@ pub(crate) fn resolve_device_alone(id: DeviceId) -> Result<Device, String> {
         burn_device(id).ok_or_else(|| format!("the {backend} backend is not compiled in"))?;
     check_listed(id, list_backend_devices(backend))?;
     open_set::check_failed(id)?;
+    if let Some(why) = super::wait::not_responding(id) {
+        return Err(format!(
+            "it failed or stopped responding earlier in this process and is not used again ({why})"
+        ));
+    }
     Ok(device)
 }
 

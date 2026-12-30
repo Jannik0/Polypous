@@ -8,6 +8,7 @@ use super::{
     DTypeClass, Scalar, backend_error, broadcast_shapes, check_same_device, prepare_binary,
 };
 use crate::device::DeviceId;
+use crate::tensor::host_data;
 use crate::tensor::{DType, DynTensor, Ranked, Result, TensorError, map_rank, zip_rank};
 
 /// Binary elementwise ops, which broadcast.
@@ -708,8 +709,9 @@ fn host_i64<const D: usize>(
 ) -> Result<Tensor<D, Int>> {
     let device = a.device();
     let shape = a.shape();
-    let lhs = a.try_into_data().map_err(backend_error)?;
-    let rhs = b.try_into_data().map_err(backend_error)?;
+    let (lhs, rhs) = super::device_read(&device, move || {
+        Ok((host_data(a.try_into_data())?, host_data(b.try_into_data())?))
+    })?;
     let lhs = lhs.as_slice::<i64>().map_err(backend_error)?;
     let rhs = rhs.as_slice::<i64>().map_err(backend_error)?;
     if lhs.len() != rhs.len() {

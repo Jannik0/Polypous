@@ -20,6 +20,7 @@ use crate::plan::{
     Block, KvRef, OpInput, OpStep, Operand, Plan, RepeatStep, Slot, StepKind, attention_cache,
 };
 use crate::weights::{self, LoadOptions, Loaded, ParamValue, WeightFile};
+use polypous_backend::device::DeviceMemoryRelease;
 
 /// A plan with its params loaded on the plan's device (runtime.md §2). Calls share the params
 /// read-only; [`Model::run`] takes `&self`, and a `Model` is `Send + Sync`, so calls (and, in
@@ -28,6 +29,9 @@ use crate::weights::{self, LoadOptions, Loaded, ParamValue, WeightFile};
 pub struct Model {
     plan: Plan,
     loaded: Loaded,
+    /// Returns the device's unused pool memory to the driver once the params are freed
+    /// (public-api.md §1.3, `Model::close`; #241). Declared last, so it is dropped after them.
+    _release: DeviceMemoryRelease,
 }
 
 /// Params given to a call by the caller (runtime.md §3.2): param name → tensor, for every
@@ -132,8 +136,14 @@ impl Model {
         weights: &WeightFile,
         options: &mut LoadOptions<'_>,
     ) -> Result<Model> {
+        // Made first, so a failed load returns what it uploaded too.
+        let release = DeviceMemoryRelease::new(plan.device());
         let loaded = weights::load_file(&plan, Some(weights), options)?;
-        Ok(Model { plan, loaded })
+        Ok(Model {
+            plan,
+            loaded,
+            _release: release,
+        })
     }
 
     /// Loads the params of `plan` from a resolved weight map (runtime.md §2, polyp-format.md
@@ -150,15 +160,27 @@ impl Model {
         map: &ResolvedWeightMap,
         options: &mut LoadOptions<'_>,
     ) -> Result<Model> {
+        // Made first, so a failed load returns what it uploaded too.
+        let release = DeviceMemoryRelease::new(plan.device());
         let loaded = weights::load_map(&plan, map, options)?;
-        Ok(Model { plan, loaded })
+        Ok(Model {
+            plan,
+            loaded,
+            _release: release,
+        })
     }
 
     /// A model of a graph that declares no params. Fails with a missing-weight error naming the
     /// first param otherwise.
     pub fn without_weights(plan: Plan) -> Result<Model> {
+        // Made first, so a failed load returns what it uploaded too.
+        let release = DeviceMemoryRelease::new(plan.device());
         let loaded = weights::load_file(&plan, None, &mut LoadOptions::default())?;
-        Ok(Model { plan, loaded })
+        Ok(Model {
+            plan,
+            loaded,
+            _release: release,
+        })
     }
 
     /// The plan.

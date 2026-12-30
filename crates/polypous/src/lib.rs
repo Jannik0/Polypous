@@ -51,7 +51,7 @@ pub use device::{
     AdapterKind, BackendKind, DeviceCapabilities, DeviceId, DeviceInfo, DeviceKind, DeviceStatus,
     PhysicalIdentity, UnavailableReason,
 };
-pub use engine::{Engine, EngineConfig};
+pub use engine::{DEFAULT_DEVICE_TIMEOUT_MS, Engine, EngineConfig, MAX_DEVICE_TIMEOUT_MS};
 pub use error::{Error, ErrorContext, ErrorKind};
 pub use graph::{Diagnostic, Graph, GraphValidateOptions, ValidationReport};
 pub use model::{

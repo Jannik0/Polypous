@@ -585,6 +585,21 @@ impl<const D: usize> Ranked<D> {
     }
 }
 
+/// Runs `job`, a read of tensors on `device` back to host memory (each through
+/// [`host_data`](crate::tensor::host_data), so the device is read inside the job), with the
+/// deadline of a blocking device wait (`device/wait.rs`, placement.md §1 "Devices that stop
+/// responding"). A read error is classified as `device_error` says (runtime.md §5).
+pub(crate) fn device_read<T: Send + 'static>(
+    device: &burn::tensor::Device,
+    job: impl FnOnce() -> std::result::Result<T, String> + Send + 'static,
+) -> Result<T> {
+    let id = crate::device::device_id_of(device).ok_or_else(|| TensorError::Backend {
+        message: format!("{device:?} is not a device Polypous can address"),
+    })?;
+    crate::device::wait::wait(id, "a read", job)?
+        .map_err(|message| crate::tensor::device_error::from_read_message(message, id))
+}
+
 /// Maps a Burn read-back error to [`TensorError::Backend`].
 pub(crate) fn backend_error(err: impl std::fmt::Debug) -> TensorError {
     TensorError::Backend {

@@ -3,7 +3,8 @@
 
 use burn::tensor::{Bool, Int, IntDType, Tensor};
 
-use super::{DTypeClass, backend_error, check_axis, check_same_device, check_shape};
+use super::{DTypeClass, check_axis, check_same_device, check_shape};
+use crate::tensor::host_data;
 use crate::tensor::{DynTensor, Inner, Ranked, Result, TensorError, map_rank, with_rank};
 
 impl DynTensor {
@@ -116,7 +117,8 @@ pub(super) fn check_indices(op: &'static str, index: &DynTensor, size: usize) ->
         Ranked::Int(t) => Tensor::cat(vec![t.clone().min(), t.max()], 0),
         other => return Err(other.kind_error(op)),
     });
-    let data = bounds.try_into_data().map_err(backend_error)?;
+    let device = bounds.device();
+    let data = super::device_read(&device, move || host_data(bounds.try_into_data()))?;
     let values: Vec<i64> = data.iter::<i64>().collect();
     let [min, max] = values[..] else {
         return Err(TensorError::Backend {

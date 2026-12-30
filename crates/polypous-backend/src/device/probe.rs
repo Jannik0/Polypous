@@ -62,12 +62,21 @@ fn guarded(body: impl FnOnce() -> Result<(), String>) -> DeviceStatus {
 fn probe(device: &Device) -> Result<(), String> {
     let a = Tensor::<2>::from_floats([[1.0, 2.0], [3.0, 4.0]], device);
     let b = Tensor::<2>::from_floats([[5.0, 6.0], [7.0, 8.0]], device);
-    let values = a
-        .matmul(b)
-        .add_scalar(1.0)
-        .into_data()
-        .try_to_vec::<f32>()
-        .map_err(|err| format!("could not read the result back: {err:?}"))?;
+    let out = a.matmul(b).add_scalar(1.0);
+    let read = move || {
+        out.into_data()
+            .try_to_vec::<f32>()
+            .map_err(|err| format!("could not read the result back: {err:?}"))
+    };
+    // The read waits for the device: with the deadline of every blocking wait (`wait.rs`, #241),
+    // inside its job (`try_to_vec` copies the lazy bytes there). The prober process has its own
+    // timeout too (ADR-0013); this bounds the in-process probe.
+    let values = match super::discover::device_id_of(device) {
+        Some(DeviceId::Cpu) | None => read()?,
+        Some(id) => {
+            super::wait::wait(id, "the probe's read", read).map_err(|e| e.to_string())??
+        }
+    };
     check_result(&values)
 }
 

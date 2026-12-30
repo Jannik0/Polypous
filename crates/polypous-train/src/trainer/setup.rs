@@ -1098,6 +1098,7 @@ impl Core {
             discard_newer_than: None,
             values: BTreeMap::new(),
             clock: parts.clock,
+            _release: polypous_backend::device::DeviceMemoryRelease::new(device),
         })
     }
 

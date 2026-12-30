@@ -626,6 +626,9 @@ impl Engine {
         mut on_event: impl FnMut(LoadEvent),
     ) -> Result<Model, Error> {
         guard("engine_load", || {
+            // The engine's deadline on blocking device waits; the device is checked once it is
+            // chosen (`load_inner`).
+            let _deadline = polypous_backend::device::device_timeout_scope(self.device_timeout());
             self.load_inner(&source, &options, cancel, &mut on_event)
         })
     }
@@ -835,6 +838,7 @@ impl Engine {
             None,
             runtime_model,
             Some(Pretrained { task, text }),
+            self.device_timeout(),
         );
         emit(LoadEvent::Loaded { info })?;
         Ok(model)

@@ -821,7 +821,8 @@ impl Engine {
             })?;
             Some(id)
         };
-        self.pick_device(requested)
+        let id = self
+            .pick_device(requested)
             .map(device::to_backend_id)
             .map_err(|(id, why)| {
                 TrainError::new(
@@ -829,7 +830,13 @@ impl Engine {
                     format!("device {id} is not available: {why}"),
                 )
                 .with_device(id.to_string())
-            })
+            })?;
+        // A device that stopped responding earlier in the process (placement.md §1).
+        backend::check_device_responding(id).map_err(|error| {
+            TrainError::new(TrainErrorKind::BackendUnavailable, error.to_string())
+                .with_device(id.to_string())
+        })?;
+        Ok(id)
     }
 
     /// Creates a trainer for a new run (public-api.md §1.4): checks the config against the graph
@@ -854,6 +861,7 @@ impl Engine {
         cancel: &CancellationToken,
     ) -> Result<Trainer, Error> {
         train_guard("engine_trainer", CREATE, || {
+            let _deadline = backend::device_timeout_scope(self.device_timeout());
             let TrainerOptions {
                 weights,
                 base_dir,
@@ -882,7 +890,10 @@ impl Engine {
                 step = info.step,
                 "created a trainer"
             );
-            Ok(Trainer { inner })
+            Ok(Trainer {
+                inner,
+                device_timeout: self.device_timeout(),
+            })
         })
     }
 
@@ -905,6 +916,7 @@ impl Engine {
     ) -> Result<Trainer, Error> {
         let path = path.as_ref();
         train_guard("engine_resume_trainer", RESUME, || {
+            let _deadline = backend::device_timeout_scope(self.device_timeout());
             let ResumeOptions {
                 device,
                 base_dir,
@@ -929,7 +941,10 @@ impl Engine {
                 step = info.step,
                 "resumed a trainer"
             );
-            Ok(Trainer { inner })
+            Ok(Trainer {
+                inner,
+                device_timeout: self.device_timeout(),
+            })
         })
     }
 }
@@ -944,6 +959,8 @@ impl Engine {
 #[derive(Clone)]
 pub struct Trainer {
     inner: polypous_train::Trainer,
+    /// The engine's deadline of blocking device waits (`EngineConfig::device_timeout_ms`).
+    device_timeout: std::time::Duration,
 }
 
 impl Trainer {
@@ -975,6 +992,7 @@ impl Trainer {
         mut on_event: impl FnMut(TrainingEvent),
     ) -> Result<TrainingOutcome, Error> {
         train_guard("trainer_run", RUN, || {
+            let _deadline = self.device_scope()?;
             self.inner
                 .run(cancel.runtime(), |event| {
                     if let Some(event) = TrainingEvent::from_train(event) {
@@ -1004,6 +1022,7 @@ impl Trainer {
         let graph_path = graph_path.as_ref();
         let weights_path = weights_path.as_ref();
         train_guard("trainer_export", EXPORT, || {
+            let _deadline = self.device_scope()?;
             self.inner
                 .export(graph_path, weights_path)
                 .map_err(|error| train_error(EXPORT, &error))?;
@@ -1021,9 +1040,17 @@ impl Trainer {
     /// [`ErrorKind::InvalidInput`]; `info` still works. Idempotent.
     pub fn close(&self) {
         let _ = guard("trainer_close", || {
+            // The deadline of the memory cleanup that freeing the params runs.
+            let _deadline = backend::device_timeout_scope(self.device_timeout);
             self.inner.close();
             Ok(())
         });
+    }
+
+    /// The engine's deadline on the trainer's device for the rest of a call
+    /// ([`crate::engine::device_scope`]).
+    fn device_scope(&self) -> Result<backend::DeviceTimeoutScope, Error> {
+        crate::engine::device_scope(self.inner.info().device, self.device_timeout)
     }
 }
 
