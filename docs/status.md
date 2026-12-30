@@ -122,7 +122,10 @@ upstream state in the [upstream findings register](upstream-findings.md); the ID
   isn't covered, so a device thread stuck in the driver can still block a launch made before any
   wait noticed it. A lost device is unusable until the process restarts. The trigger on the
   reference machine was an over-committed card: `cuda:0`'s pools kept 4.7 GiB after `close`, which
-  `close` now returns (M3-16). **Placement's budget check (M4, [placement.md](specs/placement.md))
+  `close` now returns (M3-16). **After a lost GPU, other devices in the same process may fail too**:
+  seen once on the reference machine, where the Iris Xe was lost during its load after the RTX
+  3060's loss (cause unknown, M3-15); each device ended with its own `Backend` error and no hang,
+  and only a process restart recovers them. **Placement's budget check (M4, [placement.md](specs/placement.md))
   would also have refused that load**: it plans against the device's free memory, which the kept
   pages had taken.
 
@@ -342,8 +345,12 @@ Open items to keep in mind:
   destroyed wgpu device and gdb: Burn returns CubeCL's lazy `Bytes`, whose device copy ran on the
   calling thread after the deadline's wait (M3-15). The fix makes the copy inside the wait, turns a
   panicking wait or a failed staging-buffer map into a `Backend` error that fails the device, and
-  stops a drop from aborting the process (`device_destroy.rs`, CI's lavapipe job). The second
-  Windows check is the owner's.
+  stops a drop from aborting the process (`device_destroy.rs`, CI's lavapipe job). **The second
+  Windows check passed (`f1df6b1`):** the default order and the GPU exit test passed again
+  (longest waits 622 / 581 / 796 ms); with the cleanup skipped, the lost RTX 3060's `generate`
+  ended with `Backend` about 60 s after its read hung, later calls were refused at once, no
+  watchdog, exit 0. The Iris Xe was lost in the same process too and its load ended the same way
+  (cause unknown, M3-15).
 - #152, #153 and #154 are done: `polyps/qwen2.polyp` (PR 246), `polyps/gemma2.polyp` (PR 247) and
   `polyps/phi3.polyp` (PR 249) are built-ins, with the tiny models `qwen2_gqa`, `gemma2_swa` and
   `phi3_fused` of PR 245 on the release `fixtures-llm-tiny-v2` (29 assets; created by the Debian

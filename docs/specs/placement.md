@@ -183,7 +183,9 @@ memory cleanup of a `close` (public-api.md §1.3) and the test-only memory queri
   a device that failed to open: every later use of it is refused at once without a new wait
   (`DeviceUnavailable`, the facade's `BackendUnavailable`: a load or trainer on it, a call on a
   model, session or trainer on it, a new tensor, a later wait, a memory cleanup), and its `close`
-  releases nothing. The other devices are not affected.
+  releases nothing. Polypous marks only that device; other devices of the process may still fail
+  on their own (seen once on Windows: the Iris Xe was lost after the RTX 3060, M3-15), each with
+  its own error and no hang. A lost device is only usable again after a process restart.
 - **How it waits.** Polling CubeCL's async read with a deadline would not bound the wait (handing
   the read to CubeCL's device thread blocks, and on CUDA, and in `memory_cleanup` on wgpu, that
   thread blocks in the driver itself). So the wait runs on a **waiter thread** (`polypous-device-wait`)
