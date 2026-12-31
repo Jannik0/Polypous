@@ -216,7 +216,11 @@ fixtures/
 The safetensors file holds every input, every param and every expected output under the names the
 sidecar gives, **in the dtype under test** (`F32`, `F16`, `BF16`, `I64`, `I32`, `BOOL`;
 little-endian, row-major) and with no `__metadata__`. safetensors stores raw bytes, so `-0.0`, NaN,
-infinities and f16/bf16 values round-trip exactly. The sidecar is UTF-8 JSON with exactly these
+infinities and f16/bf16 values round-trip exactly. `gen_ops.py` writes every NaN of an expected
+output (schema 3's too, §3.11) as the canonical positive quiet NaN of its dtype (`0x7fc00000` f32,
+`0x7e00` f16, `0x7fc0` bf16, `0x7ff8000000000000` f64): the NaN bits PyTorch produces depend on the
+CPU kernel it dispatches and aren't part of the semantics (#254). Inputs and params keep the bits
+they are generated with. The sidecar is UTF-8 JSON with exactly these
 keys, in this order (`params` only for ops that have params; 2-space indent, LF line endings,
 written by the generator only):
 

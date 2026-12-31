@@ -11,7 +11,10 @@ Outputs are computed with PyTorch on the CPU; matmul, pow and the transcendental
 f64 and rounded once to the dtype under test, so the bytes don't depend on the BLAS or vectorized
 kernel the CPU picks (see `ref_matmul` and `OpSpec.f64`). PyTorch's own result in the dtype under
 test is checked against the tolerance. Ops with params (the `nn` ops) write them to the sidecar's
-`params` key, after the inputs (`Case.params`, docs/testing-strategy.md §3.2).
+`params` key, after the inputs (`Case.params`, docs/testing-strategy.md §3.2). Every NaN of an
+expected output is written as the canonical positive quiet NaN of its dtype (`canonical_nans`): the
+NaN bits PyTorch produces depend on the vector kernel the CPU dispatches (#254). Inputs and params
+keep the bits they are generated with.
 
 The transformer ops and the model-scale matmul cases use op sidecar schema version 3
 (docs/testing-strategy.md §3.11, `Case3`): expected values from graph-ir.md §3.4's reference functions
@@ -3016,11 +3019,29 @@ def version_problems() -> list[str]:
     return problems + [f"{name} {have[name]} is installed, requirements.txt pins {pins.get(name)}" for name in ("torch", "safetensors", "numpy") if pins.get(name) != have[name]]
 
 
+# The canonical positive quiet NaN of each float dtype, as its bit pattern in the signed integer
+# type of the same width (docs/testing-strategy.md §3.2, #254).
+CANONICAL_NAN_BITS = {"float32": ("int32", 0x7FC00000), "float16": ("int16", 0x7E00),
+                      "bfloat16": ("int16", 0x7FC0), "float64": ("int64", 0x7FF8000000000000)}
+
+
+def canonical_nans(t: Any) -> Any:
+    """`t` with every NaN replaced by the canonical quiet NaN of its dtype, set by bit pattern so the
+    stored bytes don't depend on the CPU kernel that produced the NaN. Other tensors are returned as they are."""
+    if not t.is_floating_point():
+        return t
+    int_name, bits = CANONICAL_NAN_BITS[str(t.dtype).removeprefix("torch.")]
+    out = t.contiguous().clone()
+    out.view(getattr(torch, int_name))[out.isnan()] = bits
+    return out
+
+
 def write_case(case: Case, out_dir: str, versions: dict[str, str]) -> None:
     rng = np.random.Generator(np.random.PCG64(case.seed))
     inputs = [(n, t.contiguous().clone()) for n, t in case.inputs(rng)]
     outputs = [(n, t.contiguous().clone()) for n, t in case.reference([t for _, t in inputs])]
     check_native(case, [t for _, t in inputs], outputs)
+    outputs = [(n, canonical_nans(t)) for n, t in outputs]
     for n, t in inputs + outputs:
         if t.is_floating_point():
             d = t.double()
@@ -3072,8 +3093,8 @@ def write_case3(case: Case3, out_dir: str, versions: dict[str, str], report: lis
     rng = np.random.Generator(np.random.PCG64(case.seed))
     built = case.build(rng)
     inputs = [(n, t.contiguous().clone()) for n, t in built.inputs]
-    outputs = [(n, t.contiguous().clone()) for n, t in built.outputs]
-    scales = [(n, t.contiguous().clone()) for n, t in built.scales]
+    outputs = [(n, canonical_nans(t)) for n, t in built.outputs]
+    scales = [(n, canonical_nans(t)) for n, t in built.scales]
     for n, t in inputs + outputs + scales:
         if t.is_floating_point():
             d = t.double()
