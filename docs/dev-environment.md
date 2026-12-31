@@ -114,8 +114,12 @@ they **fail** when their model is missing, with a message saying how to get it:
 ```bash
 cargo test --release -p polypous --test llama3_8b -- --ignored --exact llm_llama3_8b_matches_llama_cpp_on_the_cpu --nocapture
 export POLYPOUS_LLAMA3_8B_HF_DIR=… POLYPOUS_LLAMA32_1B_DIR=…   # PowerShell: $env:POLYPOUS_LLAMA32_1B_DIR = "…"
-cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan -- --ignored llm --nocapture
+cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan --no-fail-fast -- --ignored llm --nocapture
 ```
+
+`--no-fail-fast` matters here: without it cargo stops at the first failing test binary, and
+`llama32_1b`'s expected miss on `cuda:0` (#64) would keep `llama3_8b`, the M3 exit test, from running
+(#155).
 
 A test binary runs one model at a time (its tests share a lock), and each device's model is closed
 before the next device opens. `nightly.yml` runs the 8B CPU test every day (testing-strategy.md §5).

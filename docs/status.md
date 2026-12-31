@@ -265,7 +265,7 @@ The GGUF reader, the `.polyp` parser with its expression evaluator and weight-ma
 other GGUF type), the transformer opset additions (RoPE, grouped-query attention with a KV cache,
 SwiGLU, sliding window; RMSNorm exists since M1 as `nn.rms_norm`), `polyps/llama.polyp` and the text-generation pipeline, on a single
 device. Exit: a Llama-3-8B Q4_K_M GGUF gives the same greedy tokens as llama.cpp for a fixed prompt
-on CPU and CUDA/Vulkan, and the same model loads from HF safetensors (F16) (validated without
+on CPU and CUDA/Vulkan, and the same model loads from HF safetensors (BF16) (validated without
 running; the HF path runs end to end on smaller models, owner decision D2 in #129).
 
 Specs to refine first: [formats.md](specs/formats.md) (GGUF), [quantization.md](specs/quantization.md),
