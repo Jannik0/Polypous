@@ -162,6 +162,73 @@ class GeneratorCheckTest(unittest.TestCase):
         self.assertIn("changed: transformer.attention/cache_decode_f32.json", err)
 
 
+# A negative quiet NaN and a positive NaN with a payload, as bit patterns, and the canonical NaN
+# gen_ops.py writes for expected outputs (testing-strategy.md §3.2, #254), per dtype.
+ODD_NANS = {"f32": ("int32", [-0x400000, 0x7FC00001], 0x7FC00000),
+            "f16": ("int16", [-0x200, 0x7E01], 0x7E00),
+            "bf16": ("int16", [-0x40, 0x7FC1], 0x7FC0)}
+
+
+@unittest.skipUnless(HAVE_TORCH, "needs the pinned PyTorch environment from tools/reference/requirements.txt")
+class CanonicalNanTest(unittest.TestCase):
+    """Expected outputs hold only the canonical quiet NaN of their dtype; inputs keep their NaN bits."""
+
+    def odd(self, dtype: str) -> object:
+        torch = gen_ops.torch
+        int_name, bits, _ = ODD_NANS[dtype]
+        return torch.tensor(bits + [0x3F80 if dtype == "bf16" else 0x3C00 if dtype == "f16" else 0x3F800000],
+                            dtype=getattr(torch, int_name)).view(gen_ops.torch_dtype(dtype))
+
+    def nan_bits(self, t: object, dtype: str) -> list[int]:
+        int_name = ODD_NANS[dtype][0]
+        return t.view(getattr(gen_ops.torch, int_name))[t.isnan()].tolist()
+
+    def written(self, out: str, op: str, name: str) -> dict[str, object]:
+        return gen_ops.safetensors.torch.load_file(os.path.join(out, op, name + ".safetensors"))
+
+    def test_canonical_nans(self) -> None:
+        for dtype, (_, bits, canon) in ODD_NANS.items():
+            t = gen_ops.canonical_nans(self.odd(dtype))
+            self.assertEqual(self.nan_bits(t, dtype), [canon] * len(bits), dtype)
+            self.assertEqual(t[-1].item(), 1.0, dtype)
+        ints = gen_ops.torch.tensor([1, -2])
+        self.assertIs(gen_ops.canonical_nans(ints), ints)
+
+    def test_written_outputs_canonical_inputs_kept(self) -> None:
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for dtype, (_, bits, canon) in ODD_NANS.items():
+            case = gen_ops.Case(
+                op="core.neg", name="odd_" + dtype, description="", seed=0, attributes={},
+                inputs=lambda rng, d=dtype: [("x", self.odd(d))],
+                reference=lambda xs: [("out", xs[0].clone())],
+                reference_text="", tolerance=gen_ops.EXACT)
+            gen_ops.write_case(case, tmp, {})
+            t = self.written(tmp, "core.neg", case.name)
+            self.assertEqual(self.nan_bits(t["x"], dtype), bits, dtype)
+            self.assertEqual(self.nan_bits(t["out"], dtype), [canon] * len(bits), dtype)
+            case3 = gen_ops.Case3(
+                op="transformer.rope", name="odd_" + dtype, description="", seed=0, attributes={},
+                build=lambda rng, d=dtype: gen_ops.Built([("x", self.odd(d))], [("out", self.odd(d))], []),
+                reference_text="", tolerance=gen_ops.EXACT)
+            gen_ops.write_case3(case3, tmp, {})
+            t = self.written(tmp, "transformer.rope", case3.name)
+            self.assertEqual(self.nan_bits(t["x"], dtype), bits, dtype)
+            self.assertEqual(self.nan_bits(t["out"], dtype), [canon] * len(bits), dtype)
+
+    def test_committed_outputs_hold_canonical_nans(self) -> None:
+        for rel in fixturelib.list_files(OPS):
+            if not rel.endswith(".json"):
+                continue
+            with open(os.path.join(OPS, rel), encoding="utf-8") as f:
+                sidecar = json.load(f)
+            tensors = self.written(OPS, *rel[: -len(".json")].split("/"))
+            for name, t in tensors.items():
+                dtype = gen_ops.dtype_name(t)
+                if dtype in ODD_NANS and name not in {e["name"] for e in sidecar["inputs"] + sidecar.get("params", [])}:
+                    self.assertEqual(set(self.nan_bits(t, dtype)) - {ODD_NANS[dtype][2]}, set(), f"{rel}: {name}")
+
+
 @unittest.skipUnless(HAVE_TORCH, "needs the pinned PyTorch environment from tools/reference/requirements.txt")
 class TransformerReferenceTest(unittest.TestCase):
     """The generator's reference functions against properties graph-ir.md §3.4 states."""
