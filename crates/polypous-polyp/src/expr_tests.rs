@@ -35,6 +35,15 @@ impl Env for TestEnv {
             "dims" => Val::IntArr(Arc::from(vec![1, 5, 3])),
             "empty" => Val::IntArr(Arc::from(Vec::<i64>::new())),
             "fl" => Val::FloatArr(Arc::from(vec![0.5, 2.5])),
+            "lt" => Val::StrArr(Arc::from(
+                ["sliding_attention", "full_attention", "sliding_attention"]
+                    .map(Arc::<str>::from)
+                    .to_vec(),
+            )),
+            "no_strs" => Val::StrArr(Arc::from(Vec::<Arc<str>>::new())),
+            "no_floats" => Val::FloatArr(Arc::from(Vec::<f64>::new())),
+            "seq16" => Val::IntArr((0..40).map(|k| k % 16).collect()),
+            "fcyc" => Val::FloatArr(Arc::from(vec![1.0, -0.0, 1.0, 0.0, 1.5])),
             "big" => Val::Int(i64::MAX),
             "min_int" => Val::Int(i64::MIN),
             _ => return None,
@@ -350,4 +359,130 @@ fn int_float_comparison_helper() {
     );
     assert_eq!(cmp_int_float(i64::MIN, -9.3e18), Ordering::Greater);
     assert_eq!(cmp_int_float(-3, -2.5), Ordering::Less);
+}
+
+#[test]
+fn string_arrays() {
+    let sa = |v: &[&str]| Val::StrArr(v.iter().map(|&s| Arc::<str>::from(s)).collect());
+    assert_eq!(Type::parse("string[]"), Some(Type::StrArr));
+    assert_eq!(Type::StrArr.as_str(), "string[]");
+    assert_eq!(ty("lt"), Ok(Type::StrArr));
+    assert_eq!(ty("lt[0]"), Ok(Type::Str));
+    assert_eq!(ev("lt[1]"), Ok(Val::Str("full_attention".into())));
+    assert_eq!(ev("lt[2] == 'sliding_attention'"), Ok(Val::Bool(true)));
+    assert_eq!(ev("len(lt)"), Ok(Val::Int(3)));
+    assert_eq!(ev("len(no_strs)"), Ok(Val::Int(0)));
+    assert_eq!(ev("len(lt[0])"), Ok(Val::Int(17)));
+    assert_eq!(ev("lt == lt"), Ok(Val::Bool(true)));
+    assert_eq!(ev("lt != no_strs"), Ok(Val::Bool(true)));
+    assert_eq!(ev("no_strs == no_strs"), Ok(Val::Bool(true)));
+    assert_eq!(
+        ev("lt"),
+        Ok(sa(&[
+            "sliding_attention",
+            "full_attention",
+            "sliding_attention"
+        ]))
+    );
+    // Out of range and negative indices.
+    assert_eq!(code("lt[3]"), Code::EvaluationError);
+    assert_eq!(code("lt[-1]"), Code::EvaluationError);
+    assert_eq!(code("no_strs[0]"), Code::EvaluationError);
+    let e = ev("lt[3]").unwrap_err();
+    assert!(
+        e.message.contains("index 3 is out of range for 3 elements"),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("'sliding_attention'"), "{}", e.message);
+    // Misuse: static errors.
+    assert_eq!(ty("min(lt)").unwrap_err().code, Code::InvalidArguments);
+    assert_eq!(ty("max(lt)").unwrap_err().code, Code::InvalidArguments);
+    assert_eq!(ty("sum(lt)").unwrap_err().code, Code::InvalidArguments);
+    assert_eq!(ty("lt == dims").unwrap_err().code, Code::TypeMismatch);
+    assert_eq!(ty("lt == 'a'").unwrap_err().code, Code::TypeMismatch);
+    assert_eq!(ty("lt < lt").unwrap_err().code, Code::TypeMismatch);
+    assert_eq!(ty("lt + lt").unwrap_err().code, Code::TypeMismatch);
+    assert_eq!(ty("lt['a']").unwrap_err().code, Code::TypeMismatch);
+    assert_eq!(ty("lt[0.0]").unwrap_err().code, Code::TypeMismatch);
+    assert_eq!(ty("tied ? lt : dims").unwrap_err().code, Code::TypeMismatch);
+    assert_eq!(ty("tied ? lt : no_strs"), Ok(Type::StrArr));
+    assert!(!Type::StrArr.converts_to(Type::IntArr));
+    assert!(!Type::IntArr.converts_to(Type::StrArr));
+    assert_eq!(sa(&["a"]).convert(Type::FloatArr), None);
+    assert_eq!(sa(&["a"]).describe(), "['a']");
+    let many: Vec<String> = (0..10).map(|k| format!("s{k}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert_eq!(
+        sa(&many).describe(),
+        "['s0', 's1', 's2', 's3', … (10 elements)]"
+    );
+}
+
+#[test]
+fn cycle_mismatch() {
+    // string[]
+    let s2 = "cycle_mismatch(lt, 'sliding_attention', 'full_attention')";
+    assert_eq!(ty(s2), Ok(Type::Int));
+    assert_eq!(ev(s2), Ok(Val::Int(-1)));
+    assert_eq!(
+        ev("cycle_mismatch(lt, 'sliding_attention')"),
+        Ok(Val::Int(1))
+    );
+    assert_eq!(
+        ev("cycle_mismatch(lt, 'full_attention', 'sliding_attention')"),
+        Ok(Val::Int(0))
+    );
+    assert_eq!(
+        ev("cycle_mismatch(lt, 'sliding_attention', 'full_attention', 'full_attention')"),
+        Ok(Val::Int(2))
+    );
+    assert_eq!(ev("cycle_mismatch(no_strs, 'x')"), Ok(Val::Int(-1)));
+    // A pattern longer than the array compares the array's elements only.
+    assert_eq!(
+        ev("cycle_mismatch(lt, 'sliding_attention', 'full_attention', 'sliding_attention', 'x')"),
+        Ok(Val::Int(-1))
+    );
+    // int[]
+    assert_eq!(ev("cycle_mismatch(dims, 1, 5, 3)"), Ok(Val::Int(-1)));
+    assert_eq!(ev("cycle_mismatch(dims, 1, 5)"), Ok(Val::Int(2)));
+    assert_eq!(ev("cycle_mismatch(dims, 2)"), Ok(Val::Int(0)));
+    assert_eq!(ev("cycle_mismatch(empty, 0)"), Ok(Val::Int(-1)));
+    // 16 pattern values, the most; 17 are refused.
+    let pat: Vec<String> = (0..16).map(|k| k.to_string()).collect();
+    let src16 = format!("cycle_mismatch(seq16, {})", pat.join(", "));
+    assert_eq!(ev(&src16), Ok(Val::Int(-1)));
+    let mut off = pat.clone();
+    off[15] = "14".into();
+    assert_eq!(
+        ev(&format!("cycle_mismatch(seq16, {})", off.join(", "))),
+        Ok(Val::Int(15))
+    );
+    let src17 = format!("cycle_mismatch(seq16, {}, 16)", pat.join(", "));
+    let e = ty(&src17).unwrap_err();
+    assert_eq!(e.code, Code::InvalidArguments);
+    assert!(e.message.contains("1-16 values"), "{}", e.message);
+    // float[]: ints convert, -0.0 == 0.0.
+    assert_eq!(ev("cycle_mismatch(fcyc, 1, 0)"), Ok(Val::Int(4)));
+    assert_eq!(ev("cycle_mismatch(fcyc, 1.0, 0.0)"), Ok(Val::Int(4)));
+    assert_eq!(ev("cycle_mismatch(fl, 0.5, 2.5)"), Ok(Val::Int(-1)));
+    assert_eq!(ev("cycle_mismatch(fl, 0.5, 2)"), Ok(Val::Int(1)));
+    assert_eq!(ev("cycle_mismatch(no_floats, 1)"), Ok(Val::Int(-1)));
+    // Misuse.
+    for bad in [
+        "cycle_mismatch(lt)",
+        "cycle_mismatch()",
+        "cycle_mismatch(lt, 1)",
+        "cycle_mismatch(lt, 'a', 1)",
+        "cycle_mismatch(dims, 1.0)",
+        "cycle_mismatch(dims, 'a')",
+        "cycle_mismatch(fl, 'a')",
+        "cycle_mismatch(fl, tied)",
+        "cycle_mismatch('a', 'a')",
+        "cycle_mismatch(n_heads, 1)",
+        "cycle_mismatch(lt, lt)",
+    ] {
+        assert_eq!(ty(bad).unwrap_err().code, Code::InvalidArguments, "{bad}");
+    }
+    assert!(Func::NAMES.contains(&"cycle_mismatch"));
 }

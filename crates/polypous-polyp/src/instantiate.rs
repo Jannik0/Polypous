@@ -161,6 +161,7 @@ impl<'a> Inst<'a> {
                     Val::Str(s) => s.len(),
                     Val::IntArr(a) => a.len() * 8,
                     Val::FloatArr(a) => a.len() * 8,
+                    Val::StrArr(a) => a.iter().map(|s| s.len()).sum(),
                     _ => 0,
                 };
                 self.budget.add(len);

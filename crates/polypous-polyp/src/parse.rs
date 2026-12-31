@@ -646,11 +646,12 @@ fn convert_hyperparameter(v: &Value, p: &str, out: &mut Diagnostics) -> Option<H
             "string" => HyperparameterType::String,
             "int[]" => HyperparameterType::IntArray,
             "float[]" => HyperparameterType::FloatArray,
+            "string[]" => HyperparameterType::StringArray,
             other => {
                 out.error(
                     Code::InvalidValue,
                     tp,
-                    format!("unknown type `{other}` (int, float, bool, string, int[], float[])"),
+                    format!("unknown type `{other}` (int, float, bool, string, int[], float[], string[])"),
                 );
                 return None;
             }

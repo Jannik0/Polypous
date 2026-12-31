@@ -502,6 +502,11 @@ fn val_to_json(v: &polypous_polyp::expr::Val) -> serde_json::Value {
                 })
                 .collect(),
         ),
+        Val::StrArr(a) => serde_json::Value::Array(
+            a.iter()
+                .map(|s| serde_json::Value::String(s.to_string()))
+                .collect(),
+        ),
     }
 }
 

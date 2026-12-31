@@ -7,6 +7,7 @@
 //! evaluation order, which model checks and loading use.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use polypous_ir::json::{Number, Value};
 
@@ -76,6 +77,7 @@ pub(crate) fn hp_type_of(t: HyperparameterType) -> Type {
         HyperparameterType::String => Type::Str,
         HyperparameterType::IntArray => Type::IntArr,
         HyperparameterType::FloatArray => Type::FloatArr,
+        HyperparameterType::StringArray => Type::StrArr,
     }
 }
 
@@ -387,6 +389,22 @@ fn literal_value(v: &Value, ty: Type) -> Option<Val> {
             Number::Float(x) => Some(Val::Float(*x)),
             _ => int(n).map(|x| Val::Float(expr::int_to_float(x))),
         },
+        (Value::Array(items), Type::StrArr) => {
+            if items.len() > MAX_ARRAY_ELEMENTS {
+                return None;
+            }
+            let mut total = 0usize;
+            let mut strs = Vec::with_capacity(items.len());
+            for item in items {
+                let Value::String(s) = item else { return None };
+                total += s.len();
+                if s.len() > MAX_STRING_VALUE_BYTES || total > MAX_STRING_ARRAY_BYTES {
+                    return None;
+                }
+                strs.push(Arc::<str>::from(s.as_str()));
+            }
+            Some(Val::StrArr(strs.into()))
+        }
         (Value::Array(items), Type::IntArr | Type::FloatArr) => {
             if items.len() > MAX_ARRAY_ELEMENTS {
                 return None;

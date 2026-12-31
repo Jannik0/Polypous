@@ -24,8 +24,11 @@ pub const MAX_EXPRESSION_BYTES: usize = 4096;
 pub const MAX_EXPRESSION_DEPTH: usize = 64;
 /// Longest string value an expression may produce (§5.3).
 pub const MAX_STRING_VALUE_BYTES: usize = 65_536;
-/// Most elements of an array value (`int[]`, `float[]`, §5.3, §8.2).
+/// Most elements of an array value (`int[]`, `float[]`, `string[]`, §5.3, §8.2).
 pub const MAX_ARRAY_ELEMENTS: usize = 65_536;
+/// Most string bytes of one `string[]` value, all elements together (§3.3, §8.2); each element is
+/// at most [`MAX_STRING_VALUE_BYTES`].
+pub const MAX_STRING_ARRAY_BYTES: usize = 1024 * 1024;
 /// Most `match` alternatives (§7.1).
 pub const MAX_MATCH_ALTERNATIVES: usize = 64;
 /// Most conditions of one `match` alternative (§7.1).

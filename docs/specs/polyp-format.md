@@ -196,7 +196,7 @@ counts before expanding (§9.4).
 | Weight rules per graph; transforms per rule; `ignore` patterns per source | ≤ 4,096; ≤ 16; ≤ 256 | `too_many_items` |
 | Expressions | ≤ 4,096 bytes, syntax depth ≤ 64 (§5.2) | `expression_too_complex` |
 | String values produced by expressions | ≤ 65,536 bytes | `evaluation_error` |
-| Array hyperparameters (`int[]`, `float[]`) | ≤ 65,536 elements | `metadata_type` |
+| Array hyperparameters (`int[]`, `float[]`, `string[]`) | ≤ 65,536 elements, checked from the array's header (GGUF) or length (`config.json`) before any element is read; a `string[]` also each element ≤ 65,536 bytes and ≤ 1 MiB of string bytes per array, checked element by element while reading | `metadata_type` (a literal `default` past them, §8.1: `invalid_hyperparameter`) |
 | Pipeline components | ≤ 16 | `too_many_items` |
 | Token texts per list of the tokenizer component (`eog_tokens`, each `fim_tokens` group, `strip_after_special.except`; §11.2) | ≤ 64 | `too_many_items` |
 | `pre_tokenizers` entries of the tokenizer component (§11.2); their keys; their patterns | ≤ 64; 1–256 bytes; 1–4,096 bytes, compiled within pipelines.md §2.3.9's limits (NFA ≤ 1 MiB each, nesting ≤ 64) | `too_many_items`; `string_too_long`; `string_too_long`, `invalid_component` |
@@ -321,10 +321,11 @@ assignment and no I/O.
   - **Whole-string expression:** a string that consists of exactly one `${expr}` and nothing else
     (no spaces around it) takes the expression's value and type: an `int` becomes a JSON integer, a
     `float` a JSON number, a `bool` a JSON boolean, a `string` a JSON string, an `int[]` or `float[]`
-    a JSON array. So `"count": "${n_layers}"` is the integer `32`.
+    a JSON array of numbers, a `string[]` a JSON array of strings. So `"count": "${n_layers}"` is the
+    integer `32`.
   - **Interpolation:** otherwise each `${expr}` must have type `int` (written in decimal, with `-`
-    for negatives) or `string` (inserted as is); any other type is `type_mismatch`. The result is
-    a string.
+    for negatives) or `string` (inserted as is); any other type (also an array) is
+    `type_mismatch`. The result is a string.
   - Object keys are never templated.
 - In all other strings `$` has no meaning.
 
@@ -377,14 +378,15 @@ message.
 | `float` | IEEE 754 binary64, always finite |
 | `bool` | `true`, `false` |
 | `string` | UTF-8, ≤ 65,536 bytes |
-| `int[]`, `float[]` | Arrays from model metadata (§8.2), ≤ 65,536 elements; there are no array literals |
+| `int[]`, `float[]`, `string[]` | Arrays from model metadata (§8.2) or a literal `default` (§8.1), ≤ 65,536 elements; a `string[]`'s elements are `string`s, together ≤ 1 MiB of bytes (§3.3). Expressions have no array literals (§15) |
 
 **Implicit conversions:** only `int` → `float` (round to nearest, ties to even; exact up to
 `2^53`), and only where a `float` is expected: an arithmetic operator with a `float` operand, a
 comparison with a `float` operand, a function argument declared `float`, a ternary whose other
 branch is `float`, a `float` hyperparameter, and `int[]` → `float[]` for a `float[]`
-hyperparameter. There is no conversion between strings and numbers, between bools and numbers, or
-from `float` to `int` (use `int`, `floor`, `ceil` or `round`). A type error is `type_mismatch`.
+hyperparameter. There is no conversion between strings and numbers, between bools and numbers,
+between `string[]` and the number arrays, or from `float` to `int` (use `int`, `floor`, `ceil` or
+`round`). A type error is `type_mismatch`.
 
 Every name and function has a known type, so **every expression is type-checked when the
 definition is validated, without a model** (`polyp validate` without `--weights`): each
@@ -403,12 +405,12 @@ checked by the Graph IR or this spec after substitution.
 | `//` `%` | `int`, `int` → `int` | Floor division and its remainder, `a % b = a - b * (a // b)` (Python's; `%` has the sign of `b`). A zero divisor and `i64::MIN // -1` are `evaluation_error`. `float` operands are `type_mismatch` |
 | `**` | `int`, `int` → `int`; with a `float` → `float` | `int`: exponent ≥ 0 (else `evaluation_error`), checked. `float`: `powf` |
 | unary `-` | number → same type | `int`: checked (`-i64::MIN` is `evaluation_error`) |
-| `==` `!=` | two numbers, two strings, two bools, two arrays → `bool` | Numbers compare by mathematical value (an `int` and a `float` are compared exactly, without rounding); `-0.0 == 0.0`. Strings by bytes, arrays element-wise with equal lengths. Other pairs are `type_mismatch` |
+| `==` `!=` | two numbers, two strings, two bools, two number arrays (`int[]`, `float[]`), two `string[]` → `bool` | Numbers compare by mathematical value (an `int` and a `float` are compared exactly, without rounding); `-0.0 == 0.0`. Strings by bytes, arrays element-wise with equal lengths. Other pairs (a `string[]` and a number array, an array and a scalar) are `type_mismatch` |
 | `<` `<=` `>` `>=` | two numbers or two strings → `bool` | Numbers by mathematical value, strings by byte order |
 | `&&` `\|\|` | `bool`, `bool` → `bool` | Short-circuit: the right side isn't evaluated when the left decides |
 | `!` | `bool` → `bool` | |
 | `c ? a : b` | `c`: `bool`; `a`, `b` of the same type, or `int` and `float` (→ `float`) | Only the chosen branch is evaluated |
-| `a[k]` | `int[]` or `float[]`, `int` → element | `0 ≤ k < len(a)`, else `evaluation_error` |
+| `a[k]` | `int[]`, `float[]` or `string[]`, `int` → element (`int`, `float`, `string`) | `0 ≤ k < len(a)`, else `evaluation_error` |
 
 **Floats:** every `float` result must be finite: a result that is NaN or ±∞ is `evaluation_error`
 (so `1.0 / 0.0` and `10.0 ** 400` fail instead of propagating). `+ - * / sqrt` and the conversions
@@ -424,9 +426,10 @@ type of arguments is `invalid_arguments`.
 | Function | Arguments → result | Domain and errors |
 |---|---|---|
 | `min(x1, …, xn)`, `max(x1, …, xn)` | 2–16 numbers → `int` if all are `int`, else `float` | — |
-| `min(a)`, `max(a)` | `int[]` or `float[]` → element type | `a` non-empty, else `evaluation_error` |
-| `sum(a)` | `int[]` → `int` (checked); `float[]` → `float` (left to right) | — |
-| `len(x)` | `int[]`, `float[]` → number of elements; `string` → number of bytes | — |
+| `min(a)`, `max(a)` | `int[]` or `float[]` → element type | `a` non-empty, else `evaluation_error`. A `string[]` is `invalid_arguments` |
+| `sum(a)` | `int[]` → `int` (checked); `float[]` → `float` (left to right) | A `string[]` is `invalid_arguments` |
+| `len(x)` | `int[]`, `float[]`, `string[]` → number of elements; `string` → number of bytes | — |
+| `cycle_mismatch(a, x1, …, xn)` | `int[]`, `float[]` or `string[]`, then 1–16 values of its element type (an `int` converts to `float` for a `float[]`, §5.3) → `int` | The smallest `k` with `a[k] != x[k % n]` (§5.4's `!=`), or `-1` if `a` repeats the pattern `x1, …, xn` (also for an empty `a`, and when `a` is shorter than the pattern and matches its start). It checks a per-layer list against an alternation: `cycle_mismatch(layer_types, 'sliding_attention', 'full_attention') == -1`. No other argument list is valid (`invalid_arguments`), so 17 pattern values, a `float` for an `int[]` or a pattern of another type are static errors |
 | `abs(x)` | `int` → `int` (checked); `float` → `float` | — |
 | `floor(x)`, `ceil(x)`, `round(x)` | number → `int` | `round` rounds half to even (Python 3's `round`). The result must fit in `i64` |
 | `int(x)` | number → `int` | Truncates toward zero (Python's `int`); must fit in `i64` |
@@ -462,7 +465,8 @@ validate` without `--weights`) they are only type-checked.
 
 - Evaluation is **total**: it never panics, never loops and never allocates more than the limits
   allow. Its work is bounded by the size of the syntax tree (≤ 4,096 bytes of source) times the
-  largest array (65,536 elements) for `min`, `max`, `sum` and `==` on arrays.
+  largest array (65,536 elements) for `min`, `max`, `sum`, `cycle_mismatch` and `==` on arrays
+(a `string[]` comparison reads at most its 1 MiB of string bytes).
 - Every failure is `evaluation_error` naming the sub-expression and the values (for example
   `n_heads // n_kv_heads: division by zero (n_kv_heads = 0)`), with the pointer of the field.
 - Evaluation is deterministic: the same expression with the same model and options gives the same
@@ -575,15 +579,18 @@ Each `Engine` has its own registry (no global state, public-api.md §2 rule 9):
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `type` | `"int"`, `"float"`, `"bool"`, `"string"`, `"int[]"`, `"float[]"` | yes | The value's type |
+| `type` | `"int"`, `"float"`, `"bool"`, `"string"`, `"int[]"`, `"float[]"`, `"string[]"` | yes | The value's type |
 | `from` | object: source kind → key or array of 1–8 keys (template strings) | one of `from`, `expr` | Read the value from the model (§8.2) |
 | `default` | JSON value of the type, or a template string | only with `from` | Used when `from` finds nothing for the model's source (§8.2) |
 | `expr` | bare expression | one of `from`, `expr` | Computed from other names |
 
 An entry with both or neither of `from` and `expr`, or `default` without `from`, is
 `invalid_hyperparameter`. A literal `default` must have the entry's type (an integer for a `float`
-is converted, §5.3); a string `default` is a template string, so `"${n_heads}"` is a whole-string
-expression of type `int` and `"llama"` a literal string.
+is converted, §5.3), else `invalid_hyperparameter`; for an array type it is a JSON array of the
+element type (`[]` fits every array type; the strings of a `string[]` are literal, not templated,
+and within §3.3's `string[]` limits). A string `default` is a template string, so `"${n_heads}"` is
+a whole-string expression of type `int` and `"llama"` a literal string (of type `string`, so not a
+default for a `string[]`).
 
 ### 8.2 `from`
 
@@ -603,17 +610,22 @@ default the error is `metadata_missing` naming the keys tried and the source.
 | `STRING` | `string` (≤ 65,536 bytes) |
 | `ARRAY` of an integer type | `int[]`, `float[]` |
 | `ARRAY` of `FLOAT32`/`FLOAT64` | `float[]` |
+| `ARRAY` of `STRING` | `string[]` |
+| An empty `ARRAY` (any element type) | `int[]`, `float[]`, `string[]` |
 
-Any other combination (a `FLOAT32` for an `int`, an array of strings, a nested array, an array of
-more than 65,536 elements, a non-finite float) is `metadata_type` naming the key, its GGUF type and
-the hyperparameter's type. The length of an array is checked from the header before its elements
-are read.
+Any other combination (a `FLOAT32` for an `int`, an array of strings for an `int[]`, an array of
+numbers for a `string[]`, a nested array, an array past §3.3's limits, a non-finite float) is
+`metadata_type` naming the key, its GGUF type and the hyperparameter's type. The length of an array
+is checked from the header before its elements are read; a `string[]`'s element and total byte
+limits are checked element by element, so at most 1 MiB of strings is copied.
 
 **HF `config.json`** key paths (§6.2) → types: a JSON integer gives `int` or `float`; any other
 JSON number gives `float` only (so `4096.0` is not an `int`); `true`/`false` give `bool`; a string
 gives `string`; an array of JSON integers gives `int[]` or `float[]`; an array of numbers with a
-non-integer gives `float[]`. Anything else (an object, a mixed array) is `metadata_type`. An absent
-path (also `null`) is not present, so the next key or the `default` is used.
+non-integer gives `float[]`; an array of strings gives `string[]`; an empty array gives any array
+type. Anything else (an object, a mixed array such as `["a", 1]`, an array with a `null` or a
+nested array, an array past §3.3's limits) is `metadata_type`. An absent path (also `null`) is not
+present, so the next key or the `default` is used.
 
 ### 8.3 Derived values
 
@@ -768,9 +780,16 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   `layers.{i}.b.<name>` (`expand` `${n_layers // 2}`), its body nodes `a_…` and `b_…`, and an odd
   `n_layers` is `check_failed` (`UnsupportedModel`) with the message that the layers can't be
   paired. A GGUF file's `gemma2.attention.sliding_window_pattern` must be absent or `2` (llama.cpp's
-  default for Gemma 2: even layers sliding), else `check_failed`; transformers' `layer_types` can't
-  be checked (expressions have no string arrays, §5.3), and every Gemma 2 checkpoint has the
-  default alternation: a known limitation, #248.
+  default for Gemma 2: even layers sliding), else `check_failed`. transformers' `layer_types` (#248;
+  owner decision 4 on its plan) is the hyperparameter
+  `{ "type": "string[]", "from": { "hf": "layer_types" }, "default": [] }`, and when the config has
+  it (`has_meta('layer_types')`) two checks apply: `len(layer_types) == n_layers` (message
+  `config.json's layer_types has N entries for M layers.`), and `layer_types_mismatch == -1`, where
+  `layer_types_mismatch` is `cycle_mismatch(layer_types, 'sliding_attention', 'full_attention')`
+  (§5.5), the alternation the graph builds and transformers' default; the message names the first
+  layer that differs, its value and the value the alternation needs there. Both fail with
+  `check_failed` (`UnsupportedModel`); a non-string element is `metadata_type`. Other patterns
+  would need another `repeat` body and are out of scope.
 - **Attributes that exist only in some models** (Mistral v0.1's sliding window): the Graph IR rejects `window` without `mask: "sliding"`, so the template has two
   attention nodes, one with `"when": "sliding_window > 0"` and one with `"when": "sliding_window == 0"`,
   each with `else` naming the other.
@@ -800,11 +819,16 @@ How definitions express what M3's families need, with the IR of graph-ir.md §3.
   (by default those from `max_window_layers` on), so a model can mix full and sliding layers.
   No Qwen2 or Qwen2.5 checkpoint enables it (their configs have `use_sliding_window: false` with a
   `sliding_window` value) and llama.cpp ignores it, so the definition has one attention node and a
-  check, `!use_swa || !has_meta('sliding_window') || (!has_meta('layer_types') && swa_from >= n_layers)`
-  (`use_swa` from `use_sliding_window`, default `false`; `swa_from` from `max_window_layers`,
-  default `n_layers`), that refuses every config that could have a sliding layer with
-  `check_failed` (`UnsupportedModel`) instead of computing full attention for it (`layer_types` is
-  an array of strings, which no hyperparameter type reads, so its presence is refused). In the
+  check, `!use_swa || !has_meta('sliding_window') || (has_meta('layer_types') ?
+  cycle_mismatch(layer_types, 'full_attention') == -1 : swa_from >= n_layers)` (`use_swa` from
+  `use_sliding_window`, default `false`; `swa_from` from `max_window_layers`, default `n_layers`;
+  `layer_types` a `string[]` from `layer_types`, default `[]`), that refuses every config that could
+  have a sliding layer with `check_failed` (`UnsupportedModel`) instead of computing full attention
+  for it, naming the first such layer. When the config has `layer_types`, it decides (every entry
+  must be `full_attention`, as transformers 5 writes into re-saved configs, which therefore load);
+  without it, `max_window_layers` does. Whenever `layer_types` is present, a check also requires
+  one entry per layer (`len(layer_types) == n_layers`), with the window on or off (owner decision 4
+  on #248's plan); a non-string element is `metadata_type`. In the
   same way, a RoPE scaling (HF `rope_type`/`rope_scaling.type`, GGUF `${arch}.rope.scaling.type`)
   other than `default`/`none`, such as Qwen2.5's optional YaRN, is `check_failed`. Its `vocab` is
   the embedding's rows when the file has the tensor and `@tokenizer.vocab_size` otherwise, so a
@@ -1201,6 +1225,6 @@ worst case must be a **load error**, never code execution or unbounded resource 
   them (RoPE style is chosen per source, §9.6). They can be added to the catalog later.
 - Source kinds beyond `gguf` and `hf`: a bare safetensors file with embedded metadata, split GGUF
   files, ONNX.
-- `string[]` hyperparameters (for example transformers' `layer_types`), array literals and
-  per-iteration attributes in a `repeat` body (graph-ir.md §3.5).
+- Array literals in expressions (an array value comes from model metadata or a literal `default`,
+  §5.3, §8.1) and per-iteration attributes in a `repeat` body (graph-ir.md §3.5).
 - Tasks other than `text-generation` and `graph` (ASR in M5, image generation in M6).

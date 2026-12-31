@@ -298,6 +298,7 @@ pub fn to_json(v: &Val) -> Value {
         Val::FloatArr(a) => {
             Value::Array(a.iter().map(|&x| Value::Number(Number::Float(x))).collect())
         }
+        Val::StrArr(a) => Value::Array(a.iter().map(|s| Value::String(s.to_string())).collect()),
     }
 }
 

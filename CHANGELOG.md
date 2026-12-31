@@ -7,6 +7,17 @@ All notable changes to Polypous are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `string[]` hyperparameters and `cycle_mismatch` in `.polyp` expressions (#248, polyp-format.md
+  §5.3–§5.5, §8.2): a `string[]` comes from a GGUF `ARRAY` of `STRING`, a `config.json` array of
+  strings or a literal `default` such as `[]` (an empty array fits every array type), with `len`,
+  `a[k]` and `==`/`!=`; at most 65,536 elements, 65,536 bytes per element and 1 MiB of string
+  bytes per array, else `metadata_type`. `cycle_mismatch(a, x1, …, xn)` gives the first index
+  where an `int[]`, `float[]` or `string[]` departs from a repeating pattern of 1–16 values, or
+  `-1`. `polyps/gemma2.polyp` now checks transformers' `layer_types` when present (one entry per
+  layer, the sliding/full alternation, else `UnsupportedModel` naming the first layer that
+  differs), and `polyps/qwen2.polyp` checks its length and, with the sliding window on, loads a
+  `layer_types` that marks every layer `full_attention` (as transformers 5 writes into re-saved
+  configs), which it refused before. `cycle_mismatch` is now a reserved name for hyperparameters.
 - `EngineConfig::device_timeout_ms` (#241, public-api.md §1.2; 300,000 by default, 1 to
   86,400,000): a deadline on every blocking wait on a device (reads, buffer checks, syncs, the
   memory cleanup of `close`). A lost GPU device no longer hangs the process: the operation fails

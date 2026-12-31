@@ -289,6 +289,9 @@ fn hf_variant(name: &str, edit: impl FnOnce(&mut serde_json::Value)) -> PathBuf 
 /// `sliding_window`, and to the layers that `layer_types` marks (by default those from
 /// `max_window_layers` on): `qwen2.polyp` loads full attention and refuses every config that
 /// would have a sliding layer, and RoPE scaling (Qwen2.5's optional YaRN), with `check_failed`.
+/// With the window on, a `layer_types` that marks every layer `full_attention` (as transformers 5
+/// writes into re-saved configs, and as `qwen2_gqa`'s own config has) loads (#248); before #248
+/// any `layer_types` was refused there.
 #[test]
 fn qwen2_refuses_a_sliding_window_and_rope_scaling() {
     if !fetched(&[files("qwen2_gqa")]) {
@@ -296,7 +299,7 @@ fn qwen2_refuses_a_sliding_window_and_rope_scaling() {
     }
     let p = parse("qwen2.polyp");
     type Edit = fn(&mut serde_json::Value);
-    let cases: [(&str, Edit, bool); 6] = [
+    let cases: [(&str, Edit, bool); 7] = [
         // Qwen2.5's published configs: a window, but use_sliding_window false.
         ("swa-off", |c| c["sliding_window"] = 32768.into(), true),
         (
@@ -320,13 +323,29 @@ fn qwen2_refuses_a_sliding_window_and_rope_scaling() {
             },
             true,
         ),
-        // layer_types can't be read (an array of strings): refused when it could slide.
+        // layer_types decides over max_window_layers: every layer full loads (qwen2_gqa's own
+        // list is ["full_attention", "full_attention"]), even with max_window_layers 0.
         (
             "swa-on-layer-types",
+            |c| {
+                assert_eq!(
+                    c["layer_types"],
+                    serde_json::json!(["full_attention", "full_attention"])
+                );
+                c["use_sliding_window"] = true.into();
+                c["sliding_window"] = 16.into();
+                c["max_window_layers"] = 0.into();
+            },
+            true,
+        ),
+        // A sliding entry with the window on: refused.
+        (
+            "swa-on-layer-types-sliding",
             |c| {
                 c["use_sliding_window"] = true.into();
                 c["sliding_window"] = 16.into();
                 c["max_window_layers"] = 2.into();
+                c["layer_types"] = serde_json::json!(["full_attention", "sliding_attention"]);
             },
             false,
         ),
@@ -363,4 +382,79 @@ fn qwen2_refuses_a_sliding_window_and_rope_scaling() {
             assert_eq!(codes, [Code::CheckFailed], "{name}:\n{}", r.diagnostics);
         }
     }
+}
+
+/// `layer_types` (#248): its length is checked whenever it is present (also with the window off),
+/// its contents only when the window could apply; a sliding entry names the layer, and a
+/// non-string element is `metadata_type`.
+#[test]
+fn qwen2_checks_layer_types() {
+    if !fetched(&[files("qwen2_gqa")]) {
+        return;
+    }
+    let p = parse("qwen2.polyp");
+    type Edit = fn(&mut serde_json::Value);
+    let cases: [(&str, Edit, Option<&str>); 5] = [
+        // The window off: the contents don't matter.
+        (
+            "lt-sliding-swa-off",
+            |c| c["layer_types"] = serde_json::json!(["sliding_attention", "sliding_attention"]),
+            None,
+        ),
+        (
+            "lt-short",
+            |c| c["layer_types"] = serde_json::json!(["full_attention"]),
+            Some("config.json's layer_types has 1 entries for 2 layers."),
+        ),
+        (
+            "lt-long-swa-on",
+            |c| {
+                c["use_sliding_window"] = true.into();
+                c["sliding_window"] = 16.into();
+                c["layer_types"] =
+                    serde_json::json!(["full_attention", "full_attention", "full_attention"]);
+            },
+            Some("config.json's layer_types has 3 entries for 2 layers."),
+        ),
+        (
+            "lt-first-sliding",
+            |c| {
+                c["use_sliding_window"] = true.into();
+                c["sliding_window"] = 16.into();
+                c["layer_types"] = serde_json::json!(["full_attention", "sliding_attention"]);
+            },
+            Some("(use_sliding_window, from layer 1 of 2) is not supported"),
+        ),
+        // No window value: transformers applies none.
+        (
+            "lt-sliding-no-window",
+            |c| {
+                c["use_sliding_window"] = true.into();
+                c.as_object_mut().unwrap().remove("sliding_window");
+                c["layer_types"] = serde_json::json!(["sliding_attention", "sliding_attention"]);
+            },
+            None,
+        ),
+    ];
+    for (name, edit, message) in cases {
+        let dir = hf_variant(name, edit);
+        let source = ModelSource::open(&dir, SourceFormat::Auto).unwrap();
+        let r = check(&p, &source, Mode::Load);
+        match message {
+            None => assert!(!r.diagnostics.has_errors(), "{name}:\n{}", r.diagnostics),
+            Some(m) => {
+                let codes: Vec<Code> = r.diagnostics.items.iter().map(|d| d.code).collect();
+                assert_eq!(codes, [Code::CheckFailed], "{name}:\n{}", r.diagnostics);
+                let got = &r.diagnostics.items[0].message;
+                assert!(got.contains(m), "{name}: {got}");
+            }
+        }
+    }
+    let dir = hf_variant("lt-int", |c| {
+        c["layer_types"] = serde_json::json!(["full_attention", null]);
+    });
+    let source = ModelSource::open(&dir, SourceFormat::Auto).unwrap();
+    let r = check(&p, &source, Mode::Load);
+    let codes: Vec<Code> = r.diagnostics.items.iter().map(|d| d.code).collect();
+    assert_eq!(codes, [Code::MetadataType], "{}", r.diagnostics);
 }

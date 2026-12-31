@@ -10,7 +10,9 @@ use polypous_ir::json::{Number, Value};
 use crate::check::{Bare, Compiled, DefaultValue, Hp, Tpl};
 use crate::diag::{Code, Diagnostic, Diagnostics};
 use crate::expr::{self, AtName, Env, ExprError, ModelQuery, Type, Val};
-use crate::limits::{MAX_ARRAY_ELEMENTS, MAX_CHECK_MESSAGE_BYTES, MAX_STRING_VALUE_BYTES};
+use crate::limits::{
+    MAX_ARRAY_ELEMENTS, MAX_CHECK_MESSAGE_BYTES, MAX_STRING_ARRAY_BYTES, MAX_STRING_VALUE_BYTES,
+};
 use crate::model::{Definition, MatchValue, MatchValues, SourceKind};
 use crate::source::ModelSource;
 
@@ -311,6 +313,55 @@ fn checked_string(s: &str) -> Result<Val, String> {
     }
 }
 
+/// An empty array of `ty` (an empty array fits every array type, §8.2).
+fn empty_array(ty: Type) -> Option<Val> {
+    match ty {
+        Type::IntArr => Some(Val::IntArr(Arc::from(Vec::<i64>::new()))),
+        Type::FloatArr => Some(Val::FloatArr(Arc::from(Vec::<f64>::new()))),
+        Type::StrArr => Some(Val::StrArr(Arc::from(Vec::<Arc<str>>::new()))),
+        _ => None,
+    }
+}
+
+/// The count limit of an array (§3.3), checked before any element is read.
+fn check_array_len(len: usize) -> Result<(), String> {
+    if len > MAX_ARRAY_ELEMENTS {
+        Err(format!(" ({len} elements, more than {MAX_ARRAY_ELEMENTS})"))
+    } else {
+        Ok(())
+    }
+}
+
+/// Collects a `string[]` from its elements, checking the per-element and total byte limits of
+/// §3.3 while reading (so at most [`MAX_STRING_ARRAY_BYTES`] are copied). The element count must
+/// already be checked. `None` from `items` is a non-string element.
+fn string_array<'s>(
+    len: usize,
+    items: impl Iterator<Item = Option<&'s str>>,
+) -> Result<Val, String> {
+    let mut out: Vec<Arc<str>> = Vec::with_capacity(len.min(MAX_ARRAY_ELEMENTS));
+    let mut total = 0usize;
+    for (k, item) in items.enumerate() {
+        let Some(s) = item else {
+            return Err(format!(" (element {k} is not a string)"));
+        };
+        if s.len() > MAX_STRING_VALUE_BYTES {
+            return Err(format!(
+                " (element {k} is a string of {} bytes, more than {MAX_STRING_VALUE_BYTES})",
+                s.len()
+            ));
+        }
+        total = total.saturating_add(s.len());
+        if total > MAX_STRING_ARRAY_BYTES {
+            return Err(format!(
+                " (more than {MAX_STRING_ARRAY_BYTES} bytes of strings, at element {k})"
+            ));
+        }
+        out.push(Arc::from(s));
+    }
+    Ok(Val::StrArr(out.into()))
+}
+
 fn finite(x: f64) -> Result<f64, String> {
     if x.is_finite() {
         Ok(x)
@@ -346,13 +397,18 @@ fn from_gguf(v: MetadataValue<'_>, ty: Type) -> Result<Val, String> {
             // An integer of any GGUF type (≤ 64 bits) converts with one rounding.
             Ok(Val::Float(int_to_f64(v.as_int().unwrap_or(0))))
         }
-        (MetadataValue::Array(a), Type::IntArr | Type::FloatArr) => {
+        (MetadataValue::Array(a), Type::IntArr | Type::FloatArr | Type::StrArr) => {
             let et = a.element_type();
-            if a.len() > MAX_ARRAY_ELEMENTS {
-                return Err(format!(
-                    " ({} elements, more than {MAX_ARRAY_ELEMENTS})",
-                    a.len()
-                ));
+            check_array_len(a.len())?;
+            if a.is_empty() {
+                return empty_array(ty).ok_or_else(String::new);
+            }
+            if ty == Type::StrArr {
+                return if et == ValueType::String {
+                    string_array(a.len(), a.iter().map(|e| e.as_str()))
+                } else {
+                    Err(String::new())
+                };
             }
             if is_int_type(et) {
                 if ty == Type::IntArr {
@@ -396,13 +452,18 @@ fn from_config(v: &Value, ty: Type) -> Result<Val, String> {
             .map(Val::Int)
             .ok_or_else(|| " (doesn't fit in an int)".to_string()),
         (Value::Number(n), Type::Float) => finite(n.as_f64()).map(Val::Float),
+        (Value::Array(items), Type::StrArr) => {
+            check_array_len(items.len())?;
+            string_array(
+                items.len(),
+                items.iter().map(|item| match item {
+                    Value::String(s) => Some(s.as_str()),
+                    _ => None,
+                }),
+            )
+        }
         (Value::Array(items), Type::IntArr | Type::FloatArr) => {
-            if items.len() > MAX_ARRAY_ELEMENTS {
-                return Err(format!(
-                    " ({} elements, more than {MAX_ARRAY_ELEMENTS})",
-                    items.len()
-                ));
-            }
+            check_array_len(items.len())?;
             let mut nums = Vec::with_capacity(items.len());
             for item in items {
                 match item {

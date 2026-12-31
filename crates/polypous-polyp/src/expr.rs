@@ -27,6 +27,8 @@ pub enum Type {
     IntArr,
     /// `float[]`.
     FloatArr,
+    /// `string[]`.
+    StrArr,
 }
 
 impl Type {
@@ -39,6 +41,7 @@ impl Type {
             Type::Str => "string",
             Type::IntArr => "int[]",
             Type::FloatArr => "float[]",
+            Type::StrArr => "string[]",
         }
     }
 
@@ -51,6 +54,7 @@ impl Type {
             "string" => Type::Str,
             "int[]" => Type::IntArr,
             "float[]" => Type::FloatArr,
+            "string[]" => Type::StrArr,
             _ => return None,
         })
     }
@@ -59,8 +63,18 @@ impl Type {
         matches!(self, Type::Int | Type::Float)
     }
 
-    fn is_array(self) -> bool {
+    fn is_number_array(self) -> bool {
         matches!(self, Type::IntArr | Type::FloatArr)
+    }
+
+    /// The element type of an array type, `None` for a scalar type.
+    fn element(self) -> Option<Type> {
+        match self {
+            Type::IntArr => Some(Type::Int),
+            Type::FloatArr => Some(Type::Float),
+            Type::StrArr => Some(Type::Str),
+            _ => None,
+        }
     }
 
     /// Whether a value of type `self` may be used where `target` is expected: equal types, or the
@@ -79,7 +93,7 @@ impl fmt::Display for Type {
 }
 
 /// A value (§5.3). Floats are always finite, strings at most 65,536 bytes, arrays at most 65,536
-/// elements.
+/// elements (a `string[]` at most 1 MiB of string bytes).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Val {
     /// An `int`.
@@ -94,6 +108,8 @@ pub enum Val {
     IntArr(Arc<[i64]>),
     /// A `float[]`.
     FloatArr(Arc<[f64]>),
+    /// A `string[]`.
+    StrArr(Arc<[Arc<str>]>),
 }
 
 impl Val {
@@ -106,6 +122,7 @@ impl Val {
             Val::Str(_) => Type::Str,
             Val::IntArr(_) => Type::IntArr,
             Val::FloatArr(_) => Type::FloatArr,
+            Val::StrArr(_) => Type::StrArr,
         }
     }
 
@@ -139,6 +156,22 @@ impl Val {
             Val::Str(s) => format!("a string of {} bytes", s.len()),
             Val::IntArr(a) => list(a),
             Val::FloatArr(a) => list(a),
+            Val::StrArr(a) => {
+                let short = |s: &Arc<str>| {
+                    if s.len() <= 64 {
+                        format!("'{s}'")
+                    } else {
+                        format!("a string of {} bytes", s.len())
+                    }
+                };
+                if a.len() <= 8 {
+                    let items: Vec<String> = a.iter().map(short).collect();
+                    format!("[{}]", items.join(", "))
+                } else {
+                    let items: Vec<String> = a.iter().take(4).map(short).collect();
+                    format!("[{}, … ({} elements)]", items.join(", "), a.len())
+                }
+            }
         }
     }
 }
@@ -213,6 +246,8 @@ pub enum Func {
     HasTensor,
     /// `tensor_dim`
     TensorDim,
+    /// `cycle_mismatch`
+    CycleMismatch,
 }
 
 impl Func {
@@ -233,6 +268,7 @@ impl Func {
         "has_meta",
         "has_tensor",
         "tensor_dim",
+        "cycle_mismatch",
     ];
 
     fn parse(s: &str) -> Option<Func> {
@@ -252,6 +288,7 @@ impl Func {
             "has_meta" => Func::HasMeta,
             "has_tensor" => Func::HasTensor,
             "tensor_dim" => Func::TensorDim,
+            "cycle_mismatch" => Func::CycleMismatch,
             _ => return None,
         })
     }
@@ -984,10 +1021,8 @@ pub fn check(expr: &Expr, src: &str, scope: &Scope<'_>) -> Result<Type, ExprErro
         ExprKind::Index(a, k) => {
             let ta = check(a, src, scope)?;
             let tk = check(k, src, scope)?;
-            let elem = match ta {
-                Type::IntArr => Type::Int,
-                Type::FloatArr => Type::Float,
-                t => return Err(mismatch(a, format!("only arrays can be indexed, not {t}"))),
+            let Some(elem) = ta.element() else {
+                return Err(mismatch(a, format!("only arrays can be indexed, not {ta}")));
             };
             if tk != Type::Int {
                 return Err(mismatch(k, format!("an index must be an int, not {tk}")));
@@ -1085,7 +1120,8 @@ fn binary_type(op: BinOp, a: Type, b: Type) -> Option<Type> {
             let ok = (a.is_number() && b.is_number())
                 || (a == Str && b == Str)
                 || (a == Bool && b == Bool)
-                || (a.is_array() && b.is_array());
+                || (a.is_number_array() && b.is_number_array())
+                || (a == StrArr && b == StrArr);
             ok.then_some(Bool)
         }
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -1118,7 +1154,7 @@ fn call_type(func: Func, args: &[Type]) -> Option<Type> {
             _ => None,
         },
         Func::Len => match args {
-            [IntArr | FloatArr | Str] => Some(Int),
+            [IntArr | FloatArr | StrArr | Str] => Some(Int),
             _ => None,
         },
         Func::Abs => match args {
@@ -1136,14 +1172,24 @@ fn call_type(func: Func, args: &[Type]) -> Option<Type> {
         Func::Source => args.is_empty().then_some(Str),
         Func::HasMeta | Func::HasTensor => one(Str).then_some(Bool),
         Func::TensorDim => matches!(args, [Str, Int]).then_some(Int),
+        Func::CycleMismatch => match args {
+            [a, pattern @ ..] if (1..=MAX_CYCLE_PATTERN).contains(&pattern.len()) => {
+                let elem = a.element()?;
+                pattern.iter().all(|t| t.converts_to(elem)).then_some(Int)
+            }
+            _ => None,
+        },
     }
 }
+
+/// Most pattern values of `cycle_mismatch` (§5.5).
+const MAX_CYCLE_PATTERN: usize = 16;
 
 fn signature(func: Func) -> &'static str {
     match func {
         Func::Min | Func::Max => "2-16 numbers, or one int[] or float[]",
         Func::Sum => "one int[] or float[]",
-        Func::Len => "one int[], float[] or string",
+        Func::Len => "one int[], float[], string[] or string",
         Func::Abs
         | Func::Floor
         | Func::Ceil
@@ -1154,6 +1200,9 @@ fn signature(func: Func) -> &'static str {
         Func::Source => "no arguments",
         Func::HasMeta | Func::HasTensor => "one string",
         Func::TensorDim => "a string and an int",
+        Func::CycleMismatch => {
+            "an int[], float[] or string[] and 1-16 values of its element type (ints for a float[] too)"
+        }
     }
 }
 
@@ -1325,6 +1374,7 @@ impl Evaluator<'_> {
                 let len = match &va {
                     Val::IntArr(x) => x.len(),
                     Val::FloatArr(x) => x.len(),
+                    Val::StrArr(x) => x.len(),
                     _ => return Err(self.unchecked(e)),
                 };
                 let i = usize::try_from(idx)
@@ -1342,6 +1392,7 @@ impl Evaluator<'_> {
                 Ok(match va {
                     Val::IntArr(x) => Val::Int(x[i]),
                     Val::FloatArr(x) => Val::Float(x[i]),
+                    Val::StrArr(x) => Val::Str(x[i].clone()),
                     _ => return Err(self.unchecked(e)),
                 })
             }
@@ -1630,6 +1681,12 @@ impl Evaluator<'_> {
             }
             (Func::Len, [Val::IntArr(a)]) => Ok(Val::Int(a.len() as i64)),
             (Func::Len, [Val::FloatArr(a)]) => Ok(Val::Int(a.len() as i64)),
+            (Func::Len, [Val::StrArr(a)]) => Ok(Val::Int(a.len() as i64)),
+            (Func::CycleMismatch, [a, pattern @ ..])
+                if (1..=MAX_CYCLE_PATTERN).contains(&pattern.len()) =>
+            {
+                self.cycle_mismatch(e, a, pattern)
+            }
             (Func::Len, [Val::Str(s)]) => Ok(Val::Int(s.len() as i64)),
             (Func::Abs, [Val::Int(x)]) => x
                 .checked_abs()
@@ -1684,6 +1741,52 @@ impl Evaluator<'_> {
                 ),
             )),
         }
+    }
+}
+
+impl Evaluator<'_> {
+    /// `cycle_mismatch(a, x1, …, xn)` (§5.5): the smallest `k` with `a[k] != x[k % n]`, or `-1`.
+    /// The pattern values have the array's element type (an `int` converts for a `float[]`).
+    fn cycle_mismatch(&self, e: &Expr, a: &Val, pattern: &[Val]) -> Result<Val, ExprError> {
+        let found = match a {
+            Val::IntArr(xs) => {
+                let p = pattern
+                    .iter()
+                    .map(|v| match v {
+                        Val::Int(x) => Some(*x),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<i64>>>()
+                    .ok_or_else(|| self.unchecked(e))?;
+                xs.iter().zip(p.iter().cycle()).position(|(x, y)| x != y)
+            }
+            Val::FloatArr(xs) => {
+                let p = pattern
+                    .iter()
+                    .map(as_float)
+                    .collect::<Option<Vec<f64>>>()
+                    .ok_or_else(|| self.unchecked(e))?;
+                // Finite floats: `!=` is the mathematical comparison of §5.4 (`-0.0 == 0.0`).
+                xs.iter().zip(p.iter().cycle()).position(|(x, y)| x != y)
+            }
+            Val::StrArr(xs) => {
+                let p = pattern
+                    .iter()
+                    .map(|v| match v {
+                        Val::Str(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<Arc<str>>>>()
+                    .ok_or_else(|| self.unchecked(e))?;
+                xs.iter().zip(p.iter().cycle()).position(|(x, y)| x != y)
+            }
+            _ => return Err(self.unchecked(e)),
+        };
+        Ok(Val::Int(match found {
+            // An index below 65,536 elements always fits.
+            Some(k) => i64::try_from(k).unwrap_or(i64::MAX),
+            None => -1,
+        }))
     }
 }
 
@@ -1783,6 +1886,7 @@ fn values_equal(a: &Val, b: &Val) -> Option<bool> {
         (Val::Int(_) | Val::Float(_), Val::Int(_) | Val::Float(_)) => {
             Some(compare_numbers(a, b)? == Ordering::Equal)
         }
+        (Val::StrArr(x), Val::StrArr(y)) => Some(x == y),
         (Val::IntArr(_) | Val::FloatArr(_), Val::IntArr(_) | Val::FloatArr(_)) => {
             let xs = array_vals(a)?;
             let ys = array_vals(b)?;
