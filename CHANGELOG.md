@@ -836,6 +836,13 @@ All notable changes to Polypous are documented here. The format follows
   (parsing a `Value` from untrusted input can overflow the stack). Same license (MIT OR Apache-2.0).
 
 ### Fixed
+- Wrong results on Vulkan integrated GPUs when a tensor uploaded from the host was freed before
+  any kernel used it (#260, upstream register M3-17): CubeCL could apply that upload on top of a
+  later upload into the same memory, so the later tensor held the earlier one's bytes (seen as
+  `nn.batch_norm` failing on the Iris Xe, its `running_mean` holding its `running_var`). It could
+  happen through the public API, for example after a `Model::run` call rejected for an input of
+  the wrong shape, or with a graph input that no node uses. The backend now launches one small
+  kernel after every host upload to a Vulkan integrated GPU; other devices are unchanged.
 - A device that runs out of memory while a model's weights upload ends `Engine::load` with
   `OutOfMemory` naming the param's tensor and the device, and frees what was uploaded (#240,
   runtime.md §2 step 9). Before, the load succeeded and the first `generate` failed with `Backend`

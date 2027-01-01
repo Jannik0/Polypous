@@ -198,6 +198,8 @@ impl DynTensor {
             Kind::Int => Ranked::<N>::Int(Tensor::from_data(burn_data, options)),
             Kind::Bool => Ranked::<N>::Bool(Tensor::from_data(burn_data, device)),
         });
+        // M3-17: before `inner` can be dropped.
+        super::upload_barrier(device, id);
         Ok(DynTensor {
             inner,
             dtype,
@@ -402,6 +404,10 @@ impl DynTensor {
                 move || map_rank!(&source, t => t.to_device(&target)),
             )?
         };
+        if self.device != id {
+            // M3-17: a copy to another device is an upload to it.
+            super::upload_barrier(device, id);
+        }
         Ok(DynTensor {
             inner,
             dtype,

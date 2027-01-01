@@ -33,7 +33,11 @@
 //! `inputs` (testing-strategy.md §3.2): the params that are present, in catalog order. The harness
 //! uploads them like the inputs and passes them to the run function **after the inputs**, in that
 //! order; [`Case::params`] has their names, so a run function can tell which optional ones are
-//! there. Sidecars without `params` work as before.
+//! there. Sidecars without `params` work as before. A run function that gets the params another
+//! way, from [`Case::params`]'s host data (the runtime's weight loading, `reference_ops`), uses
+//! [`run_cpu_inputs_on`] / [`run_gpu_inputs_on`] instead, and the harness uploads only the
+//! inputs: no test uploads a tensor it then drops unused, the pattern that exposed upstream
+//! register M3-17 (#260).
 //!
 //! A run function may call [`feed_layout`] to get the first input of a case as a non-contiguous
 //! view (permuted, transposed, expanded or a stepped slice) when the case name asks for one
@@ -449,6 +453,23 @@ pub fn run_gpu_on(op: &str, run: RunCaseOn) {
     run_gpu_with(op, &run);
 }
 
+/// [`run_cpu_on`] for a run function that gets the params from [`Case::params`] itself: the
+/// harness uploads only the case's inputs, and the run gets those alone.
+pub fn run_cpu_inputs_on(op: &str, run: RunCaseOn) {
+    run_uploading(op, &[DeviceId::Cpu], &run, Uploads::Inputs);
+}
+
+/// [`run_gpu_on`] for a run function that gets the params from [`Case::params`] itself: the
+/// harness uploads only the case's inputs, and the run gets those alone.
+pub fn run_gpu_inputs_on(op: &str, run: RunCaseOn) {
+    let devices = gpu_devices();
+    if devices.is_empty() {
+        eprintln!("SKIP {op}: no GPU device to test (see the messages above)");
+        return;
+    }
+    run_uploading(op, &devices, &run, Uploads::Inputs);
+}
+
 fn run_gpu_with(op: &str, run: &Runner) {
     let devices = gpu_devices();
     if devices.is_empty() {
@@ -456,6 +477,15 @@ fn run_gpu_with(op: &str, run: &Runner) {
         return;
     }
     run_with(op, &devices, run);
+}
+
+/// What the harness uploads for a run function.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Uploads {
+    /// The inputs, then the params.
+    InputsAndParams,
+    /// The inputs only: the run function gets the params from [`Case::params`].
+    Inputs,
 }
 
 type Runner = dyn Fn(&Case, Vec<DynTensor>, DeviceId) -> Result<Vec<DynTensor>, TensorError>;
@@ -512,13 +542,17 @@ pub fn run_on(op: &str, devices: &[DeviceId], run: RunCase) {
 }
 
 fn run_with(op: &str, devices: &[DeviceId], run: &Runner) {
+    run_uploading(op, devices, run, Uploads::InputsAndParams);
+}
+
+fn run_uploading(op: &str, devices: &[DeviceId], run: &Runner, uploads: Uploads) {
     let cases = load_cases(op);
     let mut failures = Vec::new();
     let mut tally: BTreeMap<(String, String), Tally> = BTreeMap::new();
     for &device in devices {
         for case in &cases {
             let entry = tally.entry((device.to_string(), case.label())).or_default();
-            let (outcome, tracked) = run_case(case, device, run);
+            let (outcome, tracked) = run_case(case, device, run, uploads);
             match tracked {
                 Tracked::NotRun => {}
                 Tracked::Identical => entry.tracked += 1,
@@ -609,7 +643,7 @@ fn inference_only(op: &str) -> bool {
 /// The rerun runs whether or not the untracked outputs meet the fixture (the CUDA f32 `matmul`
 /// cases of #64 don't): tracking must not change a value even where the backend misses the
 /// reference.
-fn run_case(case: &Case, device: DeviceId, run: &Runner) -> (Outcome, Tracked) {
+fn run_case(case: &Case, device: DeviceId, run: &Runner, uploads: Uploads) -> (Outcome, Tracked) {
     let mut dtypes: Vec<DType> = case.inputs.iter().map(|d| d.dtype).collect();
     dtypes.extend(case.params.iter().map(|(_, d)| d.dtype));
     dtypes.extend(case.outputs.iter().map(|(_, d)| d.dtype));
@@ -626,7 +660,7 @@ fn run_case(case: &Case, device: DeviceId, run: &Runner) -> (Outcome, Tracked) {
             }
         }
     }
-    let outputs = match upload_and_run(case, device, run, false) {
+    let outputs = match upload_and_run(case, device, run, uploads, false) {
         Ok(outputs) => outputs,
         Err(outcome) => return (outcome, Tracked::NotRun),
     };
@@ -659,13 +693,10 @@ fn run_case(case: &Case, device: DeviceId, run: &Runner) -> (Outcome, Tracked) {
             }
         }
     }
-    let has_float = case
-        .inputs
-        .iter()
-        .chain(case.params.iter().map(|(_, data)| data))
-        .any(|data| data.dtype.is_float());
+    // Only what the harness uploads can be tracked.
+    let has_float = uploaded(case, uploads).any(|data| data.dtype.is_float());
     let tracked = if has_float && inference_only(&case.op) {
-        match tracked_refused(case, device, run) {
+        match tracked_refused(case, device, run, uploads) {
             Ok(()) => Tracked::Refused,
             Err(message) => {
                 let _ = write!(problems, "\n  tracked inputs: {message}");
@@ -673,7 +704,7 @@ fn run_case(case: &Case, device: DeviceId, run: &Runner) -> (Outcome, Tracked) {
             }
         }
     } else if has_float && read.len() == case.outputs.len() {
-        match tracked_rerun(case, device, run, &read) {
+        match tracked_rerun(case, device, run, uploads, &read) {
             Ok(()) => Tracked::Identical,
             Err(message) => {
                 let _ = write!(
@@ -693,17 +724,25 @@ fn run_case(case: &Case, device: DeviceId, run: &Runner) -> (Outcome, Tracked) {
     }
 }
 
-/// Uploads the case's inputs and params to `device`, marks the float ones as leaves if `track`,
-/// and runs the op. An `UnsupportedDType` from the op is a skip.
+/// The host data the harness uploads for a run: the inputs, then the params unless the run
+/// function gets them itself.
+fn uploaded(case: &Case, uploads: Uploads) -> impl Iterator<Item = &TensorData> {
+    let params = case.params.iter().map(|(_, data)| data);
+    let params = params.filter(move |_| uploads == Uploads::InputsAndParams);
+    case.inputs.iter().chain(params)
+}
+
+/// Uploads the case's inputs and params ([`uploaded`]) to `device`, marks the float ones as
+/// leaves if `track`, and runs the op. An `UnsupportedDType` from the op is a skip.
 fn upload_and_run(
     case: &Case,
     device: DeviceId,
     run: &Runner,
+    uploads: Uploads,
     track: bool,
 ) -> Result<Vec<DynTensor>, Outcome> {
     let mut inputs = Vec::with_capacity(case.inputs.len() + case.params.len());
-    let params = case.params.iter().map(|(_, data)| data);
-    for data in case.inputs.iter().chain(params) {
+    for data in uploaded(case, uploads) {
         let tensor = DynTensor::from_data(data, device).and_then(|t| {
             if track && t.dtype().is_float() {
                 t.require_grad()
@@ -728,10 +767,14 @@ fn upload_and_run(
 
 /// Runs a case of an inference-only op with its float inputs and params tracked, and requires
 /// the op to refuse them with `TensorError::InferenceOnly` (graph-ir.md §3.1.11).
-fn tracked_refused(case: &Case, device: DeviceId, run: &Runner) -> Result<(), String> {
+fn tracked_refused(
+    case: &Case,
+    device: DeviceId,
+    run: &Runner,
+    uploads: Uploads,
+) -> Result<(), String> {
     let mut inputs = Vec::new();
-    let params = case.params.iter().map(|(_, data)| data);
-    for data in case.inputs.iter().chain(params) {
+    for data in uploaded(case, uploads) {
         let t = DynTensor::from_data(data, device).map_err(|e| format!("upload: {e}"))?;
         inputs.push(if t.dtype().is_float() {
             t.require_grad().map_err(|e| format!("require_grad: {e}"))?
@@ -753,9 +796,10 @@ fn tracked_rerun(
     case: &Case,
     device: DeviceId,
     run: &Runner,
+    uploads: Uploads,
     untracked: &[TensorData],
 ) -> Result<(), String> {
-    let outputs = match upload_and_run(case, device, run, true) {
+    let outputs = match upload_and_run(case, device, run, uploads, true) {
         Ok(outputs) => outputs,
         Err(Outcome::Skipped(reason) | Outcome::Failed(reason)) => {
             return Err(format!(" {reason}"));

@@ -302,10 +302,13 @@ pub fn upload_words(mut bytes: Vec<u8>, device: DeviceId) -> Result<DynTensor> {
         .map_err(|err| TensorError::InvalidData {
             reason: err.to_string(),
         })?;
+    let barrier_device = burn_device.clone();
     let create = move |data: burn::tensor::TensorData| -> Tensor<1, Int> {
         Tensor::from_data(data, (&burn_device, burn_dtype))
     };
     let tensor = upload_in_pool(device, burn_data, create)?;
+    // M3-17, outside the persistent window (the barrier's scratch tensor doesn't belong there).
+    crate::tensor::upload_barrier(&barrier_device, device);
     Ok(DynTensor::from_parts(
         Inner::R1(Ranked::Int(tensor)),
         DType::I32,

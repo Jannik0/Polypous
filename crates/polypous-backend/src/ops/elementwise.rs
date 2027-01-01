@@ -725,5 +725,7 @@ fn host_i64<const D: usize>(
     }
     let out: Vec<i64> = lhs.iter().zip(rhs).map(|(&x, &y)| f(x, y)).collect();
     let data = burn::tensor::TensorData::new(out, shape);
-    Ok(Tensor::from_data(data, (&device, BurnDType::I64)))
+    let tensor = Tensor::from_data(data, (&device, BurnDType::I64));
+    super::upload_barrier(&device);
+    Ok(tensor)
 }

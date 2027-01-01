@@ -229,6 +229,18 @@ upstream state in the [upstream findings register](upstream-findings.md); the ID
     takes only the gradient from the indexed pool, so tracked and untracked forwards agree bit for
     bit. Which zero `max_pool2d` returns at such a tie is backend-defined (graph-ir.md §3.3, owner
     decision; the forward fixtures have no such tie).
+- **Uploads to Vulkan integrated GPUs cost one extra kernel each (#260, M3-17).** On a Vulkan
+  integrated GPU, CubeCL 0.11.3 copies an upload straight into mapped memory when the queue looks
+  idle, while an earlier upload to the same memory can still be waiting in wgpu's queue: if that
+  earlier tensor was freed before any kernel used it, its bytes later land on the new tensor. It
+  showed as `nn.batch_norm` failing on the Iris Xe in #155's Windows exit check (its `running_mean`
+  held its `running_var`), in 7 of 30 runs of a six-thread stress test. Such uploads happen through
+  the public API (a call the runtime rejects after the facade uploaded its values, an unused graph
+  input, a dead constant), so the backend launches one fill kernel on a one-element tensor after
+  every host upload to a Vulkan `IntegratedGpu` device, which makes the next upload submit first
+  (`tensor/upload_order.rs`); no other device pays for it. The op reference harness no longer
+  uploads params it drops. Verified on lavapipe only, which can't show the race (no mapped
+  memory); the Iris Xe verification is the local worker's (testing-strategy.md §3.17).
 - **The first open of a Vulkan device still enumerates once inside CubeCL** (M0-7), and on Debian 13 that crashes another thread in a Vulkan call at the same moment (M2-13, which refines M0-6; [placement.md §1, "Remaining window"](specs/placement.md); #26, #118).
   - Since #118 the backend opens every Vulkan device of the open set, once per process, on the first Vulkan open, before any of them computes; the facade limits the set to devices its probe found usable, and a device that fails that open is never opened again. The first Vulkan call costs one device open per extra device.
   - What remains: a Vulkan device outside the set opened later (a software rasterizer a direct backend user opted into, a device a probe rejected and the app addresses through the backend directly), in-process probing while Vulkan compute already runs, and Vulkan instances created outside Polypous.
