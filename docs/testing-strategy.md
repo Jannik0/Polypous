@@ -1358,7 +1358,9 @@ rates); an integrated GPU is information only (#129 D3). **On a GPU where the lo
 `OUT_OF_MEMORY` line and the device's `SUMMARY` line counts it as `out_of_memory`, neither passed nor
 failed: a known limitation until M4's placement, the tolerances and compute dtype unchanged. Any
 other error fails. `cuda:0`'s f32-cache run is expected to miss through TF32 (#64): it prints its
-worst error and fails. Measured for the f32
+worst error and fails. Its f16-cache run misses too, by less (2.6× the tolerance in #155's Windows run,
+no argmax mismatch): every projection is an f32 `nn.linear` on TF32, as in the tiny models'
+`torch_hf_kvf16` cases on `cuda:0`. Measured for the f32
 cache (the runs of #139 on the Debian reference machine, reproduced with `--check`): transformers in
 f32 misses the f64 reference by at most 5.3e-5 on logits up to 28, 0.086 of the tolerance, with all
 3 × 32 greedy tokens identical. The f64 runs need about 11 GB of RAM (about 8 minutes for all three

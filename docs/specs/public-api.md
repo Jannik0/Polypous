@@ -79,6 +79,10 @@ trainer.export("model.graph.json", "model.safetensors")?;     // §1.4
    BackendUnavailable, Backend, Cancelled, Internal`. Messages are suitable to show to end users,
    while `context` carries technical details (node id, file, tensor name, device).
 8. **No panics across the API.** The facade catches panics at the boundary and turns them into `Internal` errors.
+   Catching needs unwinding: an application must build with `panic = "unwind"` (Rust's default). With
+   `panic = "abort"`, any panic ends the process, including the ones Polypous catches on untrusted
+   input in its dependencies (the `tokenizers` crate on some malformed `tokenizer.json` files,
+   register M3-8).
 9. **No global state.** Several `Engine`s may coexist. Logging goes through `tracing`, and the app
    installs its own subscriber, or calls `polypous::logging::init_default()`.
 10. **Strings are UTF-8**; paths are accepted as `&Path` and as UTF-8 strings.

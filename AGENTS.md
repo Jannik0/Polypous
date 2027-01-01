@@ -93,7 +93,7 @@ cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan -
 cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan --test llama3_8b -- --ignored --exact llm_llama3_8b_memory_diagnostic_on_gpus --nocapture   # #239's memory diagnostic (MEMORY lines), every GPU
 cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan --test device_loss -- --ignored --exact llm_device_loss_in_one_process --nocapture   # #241's reproduction: every GPU in ONE process (POLYPOUS_DEVICE_LOSS_CLEANUP=1: memory_cleanup after each close)
 POLYPOUS_LLAMA3_8B_HF_DIR=<Meta-Llama-3-8B-Instruct dir> POLYPOUS_LLAMA32_1B_DIR=<Llama-3.2-1B dir> \
-  cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan -- --ignored llm --nocapture   # every llm test, every device
+  cargo test --release -j 2 -p polypous --features polypous/cuda,polypous/vulkan --no-fail-fast -- --ignored llm --nocapture   # every llm test, every device (--no-fail-fast: cuda:0's #64 misses must not stop the other binaries)
 ```
 
 ## Conventions
