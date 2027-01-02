@@ -449,7 +449,10 @@ device memory in their pools for reuse, so freeing the weights alone gives the d
 model and of every handle and running call that holds them), Polypous also asks the device's
 runtime to release every pool page that nothing uses any more (CubeCL's `memory_cleanup`), so
 **what the closed model held goes back to the driver**. Pages that hold another live model's
-weights or a session's caches stay. The cleanup waits for the device with the engine's
+weights or a session's caches stay. The cleanup also empties the device runtime's shared cache of
+per-shape launch metadata (register M3-10), which belongs to no model. Other models on the device
+rebuild its entries on their next launches, so their results don't change, but the device's bytes
+in use can drop by the size of that cache (about 80 B per launch shape; #261). The cleanup waits for the device with the engine's
 `device_timeout_ms`; if it fails, `close` logs a warning and still succeeds. A load that fails
 returns what it uploaded the same way. Nothing is released on the CPU, whose tensors live on the
 heap. A session's `close` doesn't clean up: its caches go back to the pools for the model's next

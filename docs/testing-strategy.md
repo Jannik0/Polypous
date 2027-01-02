@@ -2108,8 +2108,18 @@ pools hold 11.1 MiB after the close with nothing in use, and 0 after `memory_cle
 **`close` returns the memory** (#241 Part B): `close_returns_the_device_memory`
 (`tests/close_memory.rs`, `#[ignore = "gpu"]`, every available GPU device, lavapipe in the cloud)
 loads `llama_gqa`'s F16 and Q4_K_M files in turn, generates, closes, and requires CubeCL's tensor
-pools (`test_queries::memory_report`) to reserve 0 bytes; with two models on the device, closing one
-leaves the other's bytes in use unchanged and its tokens the same. **The deadline**:
+pools (`test_queries::memory_report`) to reserve 0 bytes. With two models on the device (#261, owner
+decision D1), the kept model's bytes in use are measured after a `test_queries::memory_cleanup`,
+because the cleanup in the other's `close` also empties the shared launch-metadata cache (register
+M3-10) that the kept model's launches filled; the bytes in use after the other's close must equal
+that number exactly (no tolerance: the cache's size depends on the shapes launched), the tensor
+memory's `persistent` pool must keep the same bytes in use and allocations, the kept model must
+generate the same tokens, and after its own close the pools hold 0 / 0. **Measured** on lavapipe
+(cloud, 2027-01-02): the kept Q4_K_M model alone 1,152,640 B in use (the same before and after the
+cleanup: there the cache is in the auxiliary memory, which the check doesn't count), the same after
+the other's close, the persistent pool 1,145,088 B in 22 allocations both times. On `cuda:0` (phase 1
+of #261, the reference machine) the cache is in the tensor pools: 1,154,048 B after the cleanup
+(1,008 B more before it), the persistent pool 1,145,344 B in 22 allocations. **The deadline**:
 `device_timeout.rs` (the CPU, normal CI on every OS) hangs a read with `device::hang_waits` and a
 300 ms `device_timeout_ms`, and requires `Backend` with `context.device` after the deadline, then
 `BackendUnavailable` at once for the next run and load; `device::wait`'s unit tests check the same
