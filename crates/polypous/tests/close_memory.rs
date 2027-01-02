@@ -3,8 +3,16 @@
 //! (upstream register M3-16), so `close` runs it on the model's device after the weights are
 //! freed. Checked with CubeCL's memory report (the backend's test-only `test_queries`):
 //! - after one model's close, the tensor pools of the device reserve **0 bytes**;
-//! - with two models on the device, closing one keeps the other's pages (its bytes in use stay),
-//!   and the other still generates the same tokens.
+//! - with two models on the device, closing one keeps the other's pages, and the other still
+//!   generates the same tokens. Both sides of the comparison are measured after a cleanup (#261,
+//!   owner decision D1): the cleanup also empties CubeCL's shared cache of per-shape launch
+//!   metadata (register M3-10), which the kept model's own launches filled and which belongs to no
+//!   model, so the "kept alone" number is taken after `test_queries::memory_cleanup`. Then the
+//!   bytes in use after the other's close must equal it, and the `persistent` tensor pool (which
+//!   holds the weights) keeps the same bytes in use and allocations. No tolerance: the cache's
+//!   size depends on the shapes launched. On `cuda:0` the cache sits in the tensor pools (1,008 B
+//!   after the kept model's `generate`), on Vulkan in the auxiliary memory, which the check
+//!   doesn't count.
 //!
 //! Needs the tiny models (`python tools/reference/fetch_fixtures.py 'llm-tiny-*'`); without them
 //! it prints `SKIPPED` and passes, as the other tiny-model tests do. A GPU test; in the cloud it
@@ -26,7 +34,7 @@ mod gpu {
         CancellationToken, ComputeDtype, DeviceInfo, Engine, EngineConfig, KvCacheDtype,
         LoadOptions, Model, ModelSource, TextRequest, TextSessionOptions,
     };
-    use polypous_backend::test_queries::{MemoryReport, memory_report};
+    use polypous_backend::test_queries::{MemoryReport, memory_cleanup, memory_report};
 
     fn tiny(file: &str) -> Option<PathBuf> {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -49,6 +57,21 @@ mod gpu {
 
     fn report(device: &DeviceInfo) -> MemoryReport {
         memory_report(backend_id(device)).unwrap().unwrap()
+    }
+
+    /// Bytes in use and allocations of the tensor memory's `persistent` pools (one per stream),
+    /// which hold the weights; `None` if the report has no such pool.
+    fn persistent(report: &MemoryReport) -> Option<(u64, u64)> {
+        let pools: Vec<_> = report
+            .pools
+            .iter()
+            .filter(|p| p.memory == "pools" && p.pool == "persistent")
+            .collect();
+        (!pools.is_empty()).then(|| {
+            pools
+                .iter()
+                .fold((0, 0), |(b, n), p| (b + p.in_use, n + p.allocations))
+        })
     }
 
     fn load(engine: &Engine, device: &DeviceInfo, path: &PathBuf) -> Model {
@@ -134,19 +157,43 @@ mod gpu {
                         .collect::<Vec<_>>()
                 );
             }
-            // Two models: closing one keeps the other's pages.
+            // Two models: closing one keeps the other's pages. The "kept alone" side is measured
+            // after a cleanup, as the other side is after the other's close: the cleanup empties
+            // the shared launch-metadata cache (register M3-10), which belongs to no model.
             let keep = load(&engine, device, &q4);
             let expected = generate(&keep);
-            let (_, kept_in_use) = report(device).totals(false);
+            let (_, before_cleanup) = report(device).totals(false);
+            memory_cleanup(backend_id(device)).unwrap();
+            let alone = report(device);
+            let (_, kept_in_use) = alone.totals(false);
+            let kept_persistent = persistent(&alone)
+                .unwrap_or_else(|| panic!("{}: no persistent pool: {alone:#?}", device.id));
+            eprintln!(
+                "{}: the kept model alone: in use {before_cleanup} after generate, {kept_in_use} after a cleanup; persistent pool {} B in {} allocations",
+                device.id, kept_persistent.0, kept_persistent.1
+            );
+            assert!(
+                kept_persistent.0 > 0,
+                "{}: the weights are not in the persistent pool",
+                device.id
+            );
             let other = load(&engine, device, &f16);
             generate(&other);
             other.close();
-            let (reserved, in_use) = report(device).totals(false);
+            let after = report(device);
+            let (reserved, in_use) = after.totals(false);
+            let after_persistent = persistent(&after)
+                .unwrap_or_else(|| panic!("{}: no persistent pool: {after:#?}", device.id));
             eprintln!(
-                "{}: one of two models closed: reserved {reserved} in use {in_use} (the other alone: {kept_in_use})",
+                "{}: one of two models closed: reserved {reserved} in use {in_use} (the other alone: {kept_in_use}); persistent pool {} B in {} allocations",
+                device.id, after_persistent.0, after_persistent.1
+            );
+            assert_eq!(in_use, kept_in_use, "{}: bytes in use", device.id);
+            assert_eq!(
+                after_persistent, kept_persistent,
+                "{}: the persistent pool's (bytes in use, allocations)",
                 device.id
             );
-            assert_eq!(in_use, kept_in_use, "{}", device.id);
             assert!(reserved >= in_use);
             assert_eq!(generate(&keep), expected, "{}", device.id);
             keep.close();
