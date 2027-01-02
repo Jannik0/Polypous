@@ -2196,12 +2196,16 @@ barrier but can't show the race.
 
 **The negative check** (the reference machine's Iris Xe) is the stress test, not the regression
 test: the test-only `POLYPOUS_TEST_SKIP_UPLOAD_BARRIER=1` (polypous-backend's
-`test-fault-injection`) turns the barrier off, and both tests print which mode they ran in
-(`UPLOAD BARRIER active` or `skipped`; the backend's `tensor::upload_barrier_skipped`). With the
-barrier skipped and `POLYPOUS_STRESS_UPLOAD_PARAMS=1`, the stress test (3 rounds) failed in 7 of 30
-runs in phase 1 and in 12 of 30 at `c7eb073` (2027-01-02, Intel 32.0.101.7092), all on
+`test-fault-injection`) turns the barrier off, and both tests print which mode they ran in (`UPLOAD
+BARRIER active` or `skipped`; the backend's `tensor::upload_barrier_skipped`). With the barrier
+skipped and `POLYPOUS_STRESS_UPLOAD_PARAMS=1`, the stress test (3 rounds) failed in 7 of 30 runs in
+phase 1 and in 12 of 30 at `c7eb073` (2027-01-02, Intel 32.0.101.7092), all on
 `vulkan:integrated_gpu:0`; with the barrier on it failed in 0 of 30, with the current harness in 0
-of 30, and the whole `reference_ops` binary in 0 of 20 runs.
+of 30, and the whole `reference_ops` binary in 0 of 20 runs. The barrier's cost there, on
+Llama-3-8B, was within run-to-run noise: prefill 6.53 tokens/s with the barrier and 6.57 with
+`POLYPOUS_TEST_SKIP_UPLOAD_BARRIER=1`, decode 0.17 in both (572.3 s and 573.3 s for 96 tokens); the
+control, the RTX 3060 over Vulkan, which never takes the barrier, varied more between its own two
+runs (prefill 12.09 and 11.91 tokens/s, decode 0.58 and 0.54).
 
 The op reference harness uploads only what a run function takes: `reference_ops` gets its params
 through `Model::load` alone (`common::run_gpu_inputs_on`), so no reference test drops an upload
