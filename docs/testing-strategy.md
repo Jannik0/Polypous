@@ -2128,7 +2128,13 @@ survives. **A destroyed device** (`device_destroy.rs`, `#[ignore = "gpu"]`, CI's
 backend's test-only `device::open_losable_device` / `lose_device` destroy lavapipe's wgpu device
 after token 3 of a `generate` of `llama_gqa` Q4_K_M; the call must end with `Backend` naming the
 device within the deadline, without an abort, later calls (`generate`, a load) are
-`BackendUnavailable` at once, and the CPU still loads and generates.
+`BackendUnavailable` at once, and the CPU still loads and generates. Like the other GPU tests it
+opens lavapipe only with the software-rasterizer opt-in (#21, #264): without
+`POLYPOUS_TEST_SOFTWARE_VULKAN=1` it prints `SKIP: set POLYPOUS_TEST_SOFTWARE_VULKAN=1 to run on
+lavapipe` and passes, so Debian 13's lavapipe, which crashes on its first compute work (register
+M0-9), isn't opened. CI's lavapipe job sets the variable for its whole `cargo test` step. Command:
+`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json POLYPOUS_TEST_SOFTWARE_VULKAN=1 cargo test -p
+polypous --features vulkan --test device_destroy -- --include-ignored --nocapture`.
 
 The 8B from the publisher's HF safetensors (#129 D2, #151 D4) is `llm_llama3_8b_hf_weights_validate`
 in the same file: `polypous::polyp::validate` of `polyps/llama.polyp` against the directory

@@ -17,10 +17,13 @@
 //! on Windows, M3-15), so this checks the error path of a read, not the deadline.
 //!
 //! Its own test binary: the lost device stays lost for the process. Needs the tiny models
-//! (`python tools/reference/fetch_fixtures.py 'llm-tiny-*'`; `SKIPPED` without them) and lavapipe:
+//! (`python tools/reference/fetch_fixtures.py 'llm-tiny-*'`; `SKIPPED` without them) and lavapipe,
+//! with the software-rasterizer opt-in of the other GPU tests (#21): without
+//! `POLYPOUS_TEST_SOFTWARE_VULKAN=1` it prints a `SKIP` line and passes without opening lavapipe
+//! (#264; Debian 13's lavapipe crashes on its first compute work, register M0-9):
 //!
 //! ```text
-//! VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
+//! VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json POLYPOUS_TEST_SOFTWARE_VULKAN=1 \
 //!   cargo test -p polypous --features vulkan --test device_destroy -- --include-ignored --nocapture
 //! ```
 
@@ -42,6 +45,11 @@ mod destroy {
     static DONE: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn run() {
+        // The software-rasterizer opt-in (#21, #264): lavapipe only when asked for.
+        if !std::env::var("POLYPOUS_TEST_SOFTWARE_VULKAN").is_ok_and(|v| v == "1") {
+            eprintln!("SKIP: set POLYPOUS_TEST_SOFTWARE_VULKAN=1 to run on lavapipe");
+            return;
+        }
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/cache/llm-tiny/llama_gqa/llama_gqa-q4_k_m.gguf");
         if !path.is_file() {
