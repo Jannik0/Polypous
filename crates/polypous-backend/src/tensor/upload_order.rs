@@ -60,7 +60,7 @@
 //!
 //! **TEST ONLY** (feature `test-fault-injection`): with `POLYPOUS_TEST_SKIP_UPLOAD_BARRIER=1` the
 //! barrier is skipped, so the race can be reproduced on an affected device (the negative check of
-//! #260's local verification).
+//! #260's local verification); `upload_barrier_skipped` tells a test which mode it runs in.
 //!
 //! Recheck on every CubeCL upgrade: the barrier becomes unnecessary once `write_mapped` refuses
 //! the direct copy while the queue has pending writes (the one-line guard that fixed the phase 1
@@ -93,7 +93,15 @@ pub(crate) fn upload_barrier(device: &Device, id: DeviceId) {
 /// TEST ONLY (feature `test-fault-injection`): with this variable set to `1`, [`upload_barrier`]
 /// does nothing, so the race of M3-17 can be reproduced.
 #[cfg(feature = "test-fault-injection")]
-pub(crate) const SKIP_BARRIER_VAR: &str = "POLYPOUS_TEST_SKIP_UPLOAD_BARRIER";
+pub const SKIP_BARRIER_VAR: &str = "POLYPOUS_TEST_SKIP_UPLOAD_BARRIER";
+
+/// TEST ONLY (feature `test-fault-injection`): whether this process skips the upload barrier
+/// ([`SKIP_BARRIER_VAR`] is `1`), so that a test can print which mode it ran in (the warning
+/// below goes to `tracing`, which a test without a subscriber doesn't show).
+#[cfg(feature = "test-fault-injection")]
+pub fn upload_barrier_skipped() -> bool {
+    skipped()
+}
 
 /// Whether [`SKIP_BARRIER_VAR`] is set (read once per process). Always `false` without the
 /// test-only feature.

@@ -90,3 +90,7 @@ pub(crate) use dyn_tensor::{
 };
 pub use error::{Result, TensorError};
 pub(crate) use upload_order::upload_barrier;
+// TEST ONLY (feature `test-fault-injection`): the switch that turns the upload barrier off, and
+// whether it is off (M3-17, #260).
+#[cfg(feature = "test-fault-injection")]
+pub use upload_order::{SKIP_BARRIER_VAR, upload_barrier_skipped};

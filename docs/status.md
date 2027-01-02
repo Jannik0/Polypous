@@ -239,8 +239,9 @@ upstream state in the [upstream findings register](upstream-findings.md); the ID
   input, a dead constant), so the backend launches one fill kernel on a one-element tensor after
   every host upload to a Vulkan `IntegratedGpu` device, which makes the next upload submit first
   (`tensor/upload_order.rs`); no other device pays for it. The op reference harness no longer
-  uploads params it drops. Verified on lavapipe only, which can't show the race (no mapped
-  memory); the Iris Xe verification is the local worker's (testing-strategy.md §3.17).
+  uploads params it drops. Verified on the Iris Xe (Windows, 2027-01-02): the stress test with
+  the old harness failed in 12 of 30 runs with the barrier skipped and in 0 of 30 with it, and
+  the barrier cost nothing measurable on Llama-3-8B (testing-strategy.md §3.17).
 - **The first open of a Vulkan device still enumerates once inside CubeCL** (M0-7), and on Debian 13 that crashes another thread in a Vulkan call at the same moment (M2-13, which refines M0-6; [placement.md §1, "Remaining window"](specs/placement.md); #26, #118).
   - Since #118 the backend opens every Vulkan device of the open set, once per process, on the first Vulkan open, before any of them computes; the facade limits the set to devices its probe found usable, and a device that fails that open is never opened again. The first Vulkan call costs one device open per extra device.
   - What remains: a Vulkan device outside the set opened later (a software rasterizer a direct backend user opted into, a device a probe rejected and the app addresses through the backend directly), in-process probing while Vulkan compute already runs, and Vulkan instances created outside Polypous.

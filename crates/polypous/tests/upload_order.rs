@@ -26,8 +26,14 @@
 //! ```
 //!
 //! `POLYPOUS_UPLOAD_ORDER_ROUNDS` sets the rounds per worker thread (default 16). The test-only
-//! `POLYPOUS_TEST_SKIP_UPLOAD_BARRIER=1` turns the barrier off, for the negative check on an
-//! affected device.
+//! `POLYPOUS_TEST_SKIP_UPLOAD_BARRIER=1` turns the barrier off; the test prints which mode it runs
+//! in (`UPLOAD BARRIER …`).
+//!
+//! **Coverage, not a reproduction.** The test covers the library paths, but it doesn't reproduce
+//! the race: on the reference machine's Iris Xe it caught nothing with the barrier skipped (0 of
+//! 20 runs of 64 rounds, 2027-01-02). The negative check stays `reference_ops`'s
+//! `stress_m3_17_ops_with_params_in_parallel` with the old harness and the barrier skipped
+//! (testing-strategy.md §3.17).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
 #![allow(clippy::result_large_err)] // `polypous::Error` is large by design (public-api.md §2 rule 7).
@@ -266,6 +272,14 @@ mod gpu {
             std::env::var("POLYPOUS_TEST_SOFTWARE_VULKAN").is_ok_and(|v| v == "1");
         config.probe_cache_dir = Some(dir.join("probe-cache"));
         let engine = Engine::new(config).unwrap();
+        if polypous_backend::tensor::upload_barrier_skipped() {
+            eprintln!(
+                "UPLOAD BARRIER skipped ({}=1): the M3-17 workaround is off",
+                polypous_backend::tensor::SKIP_BARRIER_VAR
+            );
+        } else {
+            eprintln!("UPLOAD BARRIER active (on Vulkan integrated GPUs)");
+        }
         let devices: Vec<DeviceInfo> = engine
             .devices()
             .into_iter()

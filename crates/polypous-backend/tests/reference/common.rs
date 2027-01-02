@@ -470,6 +470,17 @@ pub fn run_gpu_inputs_on(op: &str, run: RunCaseOn) {
     run_uploading(op, &devices, &run, Uploads::Inputs);
 }
 
+/// Runs every case of `op` on `devices` with a [`RunCaseOn`]. The harness uploads the params too
+/// if `upload_params` (as [`run_gpu_on`]), else only the inputs (as [`run_gpu_inputs_on`]).
+pub fn run_on_devices(op: &str, devices: &[DeviceId], run: RunCaseOn, upload_params: bool) {
+    let uploads = if upload_params {
+        Uploads::InputsAndParams
+    } else {
+        Uploads::Inputs
+    };
+    run_uploading(op, devices, &run, uploads);
+}
+
 fn run_gpu_with(op: &str, run: &Runner) {
     let devices = gpu_devices();
     if devices.is_empty() {
