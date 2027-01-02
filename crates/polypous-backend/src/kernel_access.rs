@@ -11,6 +11,8 @@
 //!   decision 4).
 //! - [`upload_words`]: the upload of a quantized tensor's `i32` words, in CubeCL's persistent pool
 //!   on GPU devices (ADR-0015 decisions 1 and 5).
+//! - [`upload_barrier`]: the upload barrier of upstream register M3-17, for uploads made with
+//!   CubeCL directly.
 //!
 //! Only CubeCL types (`Client`, `Handle`, `cubecl::Device`) appear in these signatures, which
 //! ADR-0007 allows for `polypous-quant`; no Burn type leaves this crate. This file is the upgrade
@@ -314,6 +316,19 @@ pub fn upload_words(mut bytes: Vec<u8>, device: DeviceId) -> Result<DynTensor> {
         DType::I32,
         device,
     ))
+}
+
+/// The upload barrier of upstream register M3-17 (`tensor/upload_order.rs`), for an upload made
+/// with CubeCL directly (`Client::create_from_slice`) on the calling thread: call it after the
+/// upload when the upload may be freed before a kernel reads it. On a Vulkan integrated GPU it
+/// records one small kernel on the calling thread's stream; elsewhere it does nothing.
+///
+/// # Errors
+/// [`TensorError::DeviceUnavailable`] if `device` can't be used.
+pub fn upload_barrier(device: DeviceId) -> Result<()> {
+    let burn_device = crate::tensor::resolve(device)?;
+    crate::tensor::upload_barrier(&burn_device, device);
+    Ok(())
 }
 
 /// Runs `create` on `data`: inside CubeCL's persistent allocation window on a CubeCL device, as

@@ -517,22 +517,39 @@ pub(crate) fn get_rows(
                 continue;
             }
             let (parts, words) = chunk_parts(chunk, layout.row_bytes)?;
-            let pair_bytes: Vec<u8> = pairs.iter().flat_map(|p| p.to_le_bytes()).collect();
-            let pair_handle = parts.client.create_from_slice(&pair_bytes);
             let units = (pairs.len() / 2)
                 .checked_mul(row_len)
                 .ok_or_else(|| Error::overflow("a launch's units"))?;
             let (cubes, dim) = elementwise(&parts.client, units);
+            // Every fallible check before the pairs' upload, so that no error frees the upload
+            // before the kernel reads it (upstream register M3-17: on a Vulkan integrated GPU a
+            // queued upload freed unused can land on a later upload into the same memory).
+            let weights = buffer(&parts.handle, words, 4, "a weight chunk")?;
+            let output = buffer(target, target_len, 4, "the output")?;
+            let units_arg = arg(units, "a launch's units")?;
+            let row_len_arg = arg(row_len, "the row length")?;
+            let blocks_arg = arg(blocks_per_row, "the blocks per row")?;
+            let pair_bytes: Vec<u8> = pairs.iter().flat_map(|p| p.to_le_bytes()).collect();
+            let pair_handle = parts.client.create_from_slice(&pair_bytes);
+            // The handle holds exactly the pairs' bytes and `pairs` is not empty, so this check
+            // can't fail; if it did (a bug), the barrier orders the upload before it is freed.
+            let pair_arg = match buffer(&pair_handle, pairs.len(), 4, "the id pairs") {
+                Ok(pair_arg) => pair_arg,
+                Err(err) => {
+                    let _ = kernel_access::upload_barrier(device);
+                    return Err(err);
+                }
+            };
             kernels::get_rows_kernel::launch(
                 &parts.client,
                 cubes,
                 dim,
-                buffer(&parts.handle, words, 4, "a weight chunk")?,
-                buffer(&pair_handle, pairs.len(), 4, "the id pairs")?,
-                buffer(target, target_len, 4, "the output")?,
-                arg(units, "a launch's units")?,
-                arg(row_len, "the row length")?,
-                arg(blocks_per_row, "the blocks per row")?,
+                weights,
+                pair_arg,
+                output,
+                units_arg,
+                row_len_arg,
+                blocks_arg,
                 format,
             );
         }
