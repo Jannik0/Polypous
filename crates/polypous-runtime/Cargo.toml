@@ -39,8 +39,9 @@ tracing = "0.1.44"
 # parses sidecars with serde_json. MIT OR Apache-2.0; already in the lock file.
 [dev-dependencies]
 # The in-place KV cache test (runtime.md §7.2) reads a cache's buffer identity and the device's
-# memory in use through the backend's test-only queries. Same crate, a test-only feature.
-polypous-backend = { workspace = true, features = ["test-memory-queries"] }
+# memory in use through the backend's test-only queries; the stress test of #260 can turn the
+# upload barrier off (`test-fault-injection`). Same crate, test-only features.
+polypous-backend = { workspace = true, features = ["test-memory-queries", "test-fault-injection"] }
 serde_json = "1.0.157"
 
 [lints]

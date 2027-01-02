@@ -364,9 +364,10 @@ fn positions<const D: usize>(
     let full: [usize; D] = shape
         .try_into()
         .map_err(|_| TensorError::UnsupportedRank { rank: shape.len() })?;
-    Ok(Tensor::<1, Int>::arange(0..end, (device, dtype))
-        .reshape(dims)
-        .expand(full))
+    let positions = Tensor::<1, Int>::arange(0..end, (device, dtype));
+    // Burn 0.22.1's `int_arange` is a host upload (`int_from_data`): M3-17.
+    super::upload_barrier(device);
+    Ok(positions.reshape(dims).expand(full))
 }
 
 impl<const D: usize> Ranked<D> {
@@ -506,7 +507,9 @@ fn host_sum_i64<const D: usize>(x: Tensor<D, Int>, axes: &[usize]) -> Result<Ten
         }
     }
     let data = burn::tensor::TensorData::new(out, out_shape);
-    Ok(Tensor::from_data(data, (&device, BurnDType::I64)))
+    let tensor = Tensor::from_data(data, (&device, BurnDType::I64));
+    super::upload_barrier(&device);
+    Ok(tensor)
 }
 
 /// Integer cumulative sum along `dim` on the host with wrapping arithmetic (`i32` or `i64`).
@@ -532,7 +535,9 @@ fn host_cumsum<const D: usize>(x: Tensor<D, Int>, dim: usize) -> Result<Tensor<D
         }
     };
     let dtype = data.dtype();
-    Ok(Tensor::from_data(data, (&device, dtype)))
+    let tensor = Tensor::from_data(data, (&device, dtype));
+    super::upload_barrier(&device);
+    Ok(tensor)
 }
 
 /// Cumulative sums of row-major `values` along an axis of size `n` with `inner` elements after

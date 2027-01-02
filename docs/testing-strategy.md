@@ -2164,6 +2164,53 @@ match. The run took 386.9 s there (llama.cpp 130 s, the f64 reference 254 s), wi
 in the generator's process. `gen_llm_tiny.py --check` and `test_gen_llama3_8b_ref.py` (5 tests, none
 skipped) passed there too.
 
+### 3.17 Upload-order tests (M3, #260)
+
+Upstream register M3-17: on a Vulkan integrated GPU, CubeCL 0.11.3 can apply a queued upload on top
+of a later upload into the same memory when the first tensor was freed before any kernel used it.
+The backend records one small kernel after every host upload to such a device
+(`crates/polypous-backend/src/tensor/upload_order.rs`). No fixture: every test compares the GPU's
+results with the CPU's, or with the op fixtures, and the params have distinct values, so a buffer
+holding another's bytes shows. All are GPU tests (`#[ignore = "gpu"]`). They can fail only on a
+Vulkan integrated GPU; on lavapipe (a CPU device, no mapped memory) they check the paths and the
+barrier but can't show the race.
+
+- `crates/polypous/tests/upload_order.rs`, `gpu_uploads_freed_unused_leave_later_uploads_intact`:
+  the library paths that free uploads unused (a call the runtime rejects after the facade uploaded
+  its values, an unused graph input followed by `core.constant` and `core.arange`, a model dropped
+  unused), four worker threads while two threads keep the device busy, every result against the
+  CPU's with the `nn.batch_norm` fixture tolerance. `POLYPOUS_UPLOAD_ORDER_ROUNDS` (default 16)
+  sets the rounds per worker. **It covers the library paths but isn't a reproduction:** on the
+  Iris Xe it caught nothing with the barrier skipped (0 of 20 runs of 64 rounds, 2027-01-02).
+- `crates/polypous-runtime/tests/reference_ops.rs`, `stress_m3_17_ops_with_params_in_parallel`:
+  phase 1's reproduction, six threads running the fixtures of the ops with params (`nn.batch_norm`,
+  `nn.conv2d`, `nn.linear`, `nn.layer_norm`, `nn.group_norm`, `nn.conv1d`),
+  `POLYPOUS_STRESS_ROUNDS` times (default 1, short enough for CI's lavapipe job). **Vulkan devices
+  only** (owner decision, 2027-01-02): integrated GPUs are the target, a discrete GPU and lavapipe
+  the controls; other devices get a `SKIP` line (on `cuda:0` the `nn.linear` f32 cases fail
+  through #64).
+  `POLYPOUS_STRESS_UPLOAD_PARAMS=1` restores the harness as it was before #260 (it uploaded the
+  params, and the run function dropped them unused).
+- `crates/polypous-backend/src/tensor/upload_order.rs`, `the_barrier_keeps_uploads_intact_on_every_gpu`:
+  the barrier itself on every GPU device, also on those that don't need it.
+
+**The negative check** (the reference machine's Iris Xe) is the stress test, not the regression
+test: the test-only `POLYPOUS_TEST_SKIP_UPLOAD_BARRIER=1` (polypous-backend's
+`test-fault-injection`) turns the barrier off, and both tests print which mode they ran in (`UPLOAD
+BARRIER active` or `skipped`; the backend's `tensor::upload_barrier_skipped`). With the barrier
+skipped and `POLYPOUS_STRESS_UPLOAD_PARAMS=1`, the stress test (3 rounds) failed in 7 of 30 runs in
+phase 1 and in 12 of 30 at `c7eb073` (2027-01-02, Intel 32.0.101.7092), all on
+`vulkan:integrated_gpu:0`; with the barrier on it failed in 0 of 30, with the current harness in 0
+of 30, and the whole `reference_ops` binary in 0 of 20 runs. The barrier's cost there, on
+Llama-3-8B, was within run-to-run noise: prefill 6.53 tokens/s with the barrier and 6.57 with
+`POLYPOUS_TEST_SKIP_UPLOAD_BARRIER=1`, decode 0.17 in both (572.3 s and 573.3 s for 96 tokens); the
+control, the RTX 3060 over Vulkan, which never takes the barrier, varied more between its own two
+runs (prefill 12.09 and 11.91 tokens/s, decode 0.58 and 0.54).
+
+The op reference harness uploads only what a run function takes: `reference_ops` gets its params
+through `Model::load` alone (`common::run_gpu_inputs_on`), so no reference test drops an upload
+unused.
+
 ## 4. Backends in tests
 
 - Op and kernel tests are written once and run on every compiled-in backend through a test helper

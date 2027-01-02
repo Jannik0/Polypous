@@ -585,6 +585,15 @@ impl<const D: usize> Ranked<D> {
     }
 }
 
+/// Upstream register M3-17: call right after a host upload to `device` made with Burn directly,
+/// before the tensor can be dropped (`tensor/upload_order.rs`). A no-op except on Vulkan
+/// integrated GPUs.
+pub(crate) fn upload_barrier(device: &burn::tensor::Device) {
+    if let Some(id) = crate::device::device_id_of(device) {
+        crate::tensor::upload_barrier(device, id);
+    }
+}
+
 /// Runs `job`, a read of tensors on `device` back to host memory (each through
 /// [`host_data`](crate::tensor::host_data), so the device is read inside the job), with the
 /// deadline of a blocking device wait (`device/wait.rs`, placement.md §1 "Devices that stop

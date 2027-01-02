@@ -168,6 +168,8 @@ impl DynTensor {
         // `end` may not fit i64, so the range ends at `last + 1`, which gives the same values.
         let range = (start as i64)..(last as i64 + 1);
         let ints = Tensor::<1, Int>::arange_step(range, step, (&burn_device, int_dtype.to_burn()));
+        // Burn 0.22.1's `int_arange_step` is a host upload (`int_from_data`): M3-17.
+        super::upload_barrier(&burn_device);
         let ranked = match dtype.kind() {
             Kind::Float => Ranked::Float(ints.cast(dtype.to_burn_float())),
             _ => Ranked::Int(ints.cast(dtype.to_burn_int())),

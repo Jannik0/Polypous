@@ -8,13 +8,18 @@
 //! `crates/polypous-ir/tests/catalog.rs` does (sidecar inputs → graph inputs, `params` → graph
 //! params, attributes as written, one graph output per op output), compiles a [`Plan`] for the
 //! device and the case's compute dtype, loads the params from a safetensors file holding the
-//! case's params (written in memory with `polypous-formats`), and runs it. Cases named
+//! case's params (written in memory with `polypous-formats`), and runs it. The harness uploads
+//! only the case's inputs (`common::run_gpu_inputs_on`): the params reach the device through
+//! `Model::load` alone, as in any load, and no upload is dropped unused (#260). Cases named
 //! `permuted_…` etc. get their first input as a non-contiguous view, as in the backend tests.
 //!
 //! ```text
 //! cargo test -p polypous-runtime --test reference_ops -- --nocapture                       # CPU
 //! cargo test -p polypous-runtime --features vulkan --test reference_ops -- --include-ignored --nocapture
 //! ```
+//!
+//! [`stress_m3_17_ops_with_params_in_parallel`] is #260's reproduction of upstream register M3-17
+//! (testing-strategy.md §3.17).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Test code: a panic is a test failure.
 
@@ -193,8 +198,11 @@ fn run(
     tensors: Vec<DynTensor>,
     device: DeviceId,
 ) -> Result<Vec<DynTensor>, TensorError> {
+    // The harness uploads only the inputs (`run_*_inputs_on`): the params come from the weight
+    // file, as in any load. The stress test's old-harness mode (`POLYPOUS_STRESS_UPLOAD_PARAMS=1`)
+    // also hands over uploaded params, which are dropped here unused, as before #260.
     let mut tensors = common::feed_layout(case, tensors)?;
-    tensors.truncate(case.inputs.len()); // The params come from the weight file.
+    tensors.truncate(case.inputs.len());
     let sidecar = sidecar(case);
     let (doc, compute_dtype) = graph_for(&sidecar);
     let bytes = serde_json::to_vec(&doc).unwrap();
@@ -249,14 +257,14 @@ macro_rules! op_tests {
             #[cfg(feature = "cpu")]
             #[test]
             fn $cpu() {
-                common::run_cpu_on($op, run);
+                common::run_cpu_inputs_on($op, run);
             }
 
             #[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
             #[test]
             #[ignore = "gpu"]
             fn $gpu() {
-                common::run_gpu_on($op, run);
+                common::run_gpu_inputs_on($op, run);
             }
         )*
 
@@ -354,4 +362,98 @@ op_tests! {
     nn_mish_cpu, nn_mish_gpu => "nn.mish";
     transformer_rope_cpu, transformer_rope_gpu => "transformer.rope";
     transformer_attention_cpu, transformer_attention_gpu => "transformer.attention";
+}
+
+/// The ops with params, which the stress test runs.
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+const STRESS_OPS: [&str; 6] = [
+    "nn.batch_norm",
+    "nn.conv2d",
+    "nn.linear",
+    "nn.layer_norm",
+    "nn.group_norm",
+    "nn.conv1d",
+];
+
+/// #260's stress test (upstream register M3-17; testing-strategy.md §3.17): six threads, one per
+/// op with params, each running every case of its op on every Vulkan device
+/// `POLYPOUS_STRESS_ROUNDS` times (default 1), so that one thread's kernels keep the shared queue
+/// busy while another uploads. A GPU test (`#[ignore = "gpu"]`), not named `*_gpu` so that it isn't
+/// mistaken for one op's test.
+///
+/// - **Vulkan devices only** (owner decision, 2027-01-02): integrated GPUs are the target, a
+///   discrete GPU and lavapipe (with `POLYPOUS_TEST_SOFTWARE_VULKAN=1`, as in CI) the controls.
+///   Other devices get a `SKIP` line: on `cuda:0` the `nn.linear` f32 cases fail through #64.
+/// - `POLYPOUS_STRESS_UPLOAD_PARAMS=1` runs the harness as before #260: it uploads the params too,
+///   and [`run`] drops them unused before `Model::load` uploads them again.
+/// - The test-only `POLYPOUS_TEST_SKIP_UPLOAD_BARRIER=1` (polypous-backend's
+///   `test-fault-injection`) turns the backend's workaround off; the test prints which mode it
+///   runs in (`UPLOAD BARRIER …`).
+///
+/// Both set, on a Vulkan integrated GPU, the test is the negative check: on the reference machine's
+/// Iris Xe it failed in 7 of 30 runs of 3 rounds in phase 1 and in 12 of 30 at `c7eb073`
+/// (2027-01-02). With either unset it must never fail (0 of 30 each at `c7eb073`). On a discrete
+/// GPU and lavapipe it can't fail this way (CubeCL maps no buffer there).
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+#[test]
+#[ignore = "gpu"]
+fn stress_m3_17_ops_with_params_in_parallel() {
+    use polypous_backend::device::BackendKind;
+
+    let rounds: usize = std::env::var("POLYPOUS_STRESS_ROUNDS")
+        .ok()
+        .map(|v| v.parse().expect("POLYPOUS_STRESS_ROUNDS is a number"))
+        .unwrap_or(1);
+    let upload_params = std::env::var("POLYPOUS_STRESS_UPLOAD_PARAMS").is_ok_and(|v| v == "1");
+    let (devices, others): (Vec<DeviceId>, Vec<DeviceId>) = common::gpu_devices()
+        .into_iter()
+        .partition(|id| id.backend() == BackendKind::Vulkan);
+    for id in &others {
+        eprintln!("SKIP device {id}: the M3-17 stress test runs on Vulkan devices only");
+    }
+    if devices.is_empty() {
+        eprintln!("SKIP stress_m3_17_ops_with_params_in_parallel: no Vulkan device to test");
+        return;
+    }
+    eprintln!("{}", barrier_mode());
+    let names: Vec<String> = devices.iter().map(ToString::to_string).collect();
+    eprintln!(
+        "STRESS {rounds} round(s), {} threads, params uploaded by the harness: {upload_params}, \
+         devices: {}",
+        STRESS_OPS.len(),
+        names.join(", ")
+    );
+    let threads: Vec<_> = STRESS_OPS
+        .iter()
+        .map(|&op| {
+            let devices = devices.clone();
+            std::thread::spawn(move || {
+                for _ in 0..rounds {
+                    common::run_on_devices(op, &devices, run, upload_params);
+                }
+            })
+        })
+        .collect();
+    let failed: Vec<&str> = threads
+        .into_iter()
+        .zip(STRESS_OPS)
+        .filter_map(|(thread, op)| thread.join().is_err().then_some(op))
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "failed: {failed:?} (see the messages above)"
+    );
+}
+
+/// The line that says whether the upload barrier of M3-17 is on in this process.
+#[cfg(any(feature = "cuda", feature = "vulkan", feature = "metal"))]
+fn barrier_mode() -> String {
+    if polypous_backend::tensor::upload_barrier_skipped() {
+        format!(
+            "UPLOAD BARRIER skipped ({}=1): the M3-17 workaround is off",
+            polypous_backend::tensor::SKIP_BARRIER_VAR
+        )
+    } else {
+        "UPLOAD BARRIER active (on Vulkan integrated GPUs)".to_owned()
+    }
 }

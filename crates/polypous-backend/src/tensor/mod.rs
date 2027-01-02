@@ -57,6 +57,13 @@
 //! marked carry no autodiff context. See `autodiff.rs` for the training-step pattern and the
 //! errors.
 //!
+//! # Uploads to integrated GPUs
+//!
+//! Every host upload to a Vulkan integrated GPU (`from_data`, `to_device`, the quantized words of
+//! `kernel_access::upload_words`, the ops' host computations) is followed by one small kernel on
+//! the same stream, the workaround of upstream register M3-17 for a write-ordering race in
+//! CubeCL's wgpu runtime (`upload_order.rs`, #260).
+//!
 //! [`DeviceId`]: crate::device::DeviceId
 
 mod autodiff;
@@ -65,6 +72,7 @@ pub(crate) mod device_error;
 mod dtype;
 mod dyn_tensor;
 mod error;
+mod upload_order;
 // TEST ONLY (feature `test-fault-injection`): the device memory limit of runtime.md §2 step 9.
 #[cfg(feature = "test-fault-injection")]
 pub mod memory_limit;
@@ -81,3 +89,8 @@ pub(crate) use dyn_tensor::{
     zip_rank,
 };
 pub use error::{Result, TensorError};
+pub(crate) use upload_order::upload_barrier;
+// TEST ONLY (feature `test-fault-injection`): the switch that turns the upload barrier off, and
+// whether it is off (M3-17, #260).
+#[cfg(feature = "test-fault-injection")]
+pub use upload_order::{SKIP_BARRIER_VAR, upload_barrier_skipped};
